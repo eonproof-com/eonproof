@@ -143,7 +143,7 @@ mod tests {
         assert!(serde_json::from_value::<ChainSpec>(v).is_err());
 
         let mut bad = spec.clone();
-        bad.alloc.push(AllocEntry { address: "pq00".into(), balance: 1 });
+        bad.alloc.push(AllocEntry { address: "ep00".into(), balance: 1 });
         assert!(bad.to_params().is_err());
         let mut bad = spec.clone();
         bad.min_difficulty = 0;

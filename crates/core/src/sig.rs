@@ -405,7 +405,7 @@ fn slh_sign<P: ParameterSet>(sk: &[u8], msg: &[u8]) -> Result<Vec<u8>, CryptoErr
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Address(pub [u8; 32]);
 
-const ADDRESS_PREFIX: &str = "pq";
+const ADDRESS_PREFIX: &str = "ep";
 
 impl Address {
     fn checksum(&self) -> [u8; 4] {
@@ -413,10 +413,10 @@ impl Address {
         [h.0[0], h.0[1], h.0[2], h.0[3]]
     }
 
-    /// Parses the text form: `pq`, 64 hex digits, then an 8-digit checksum that
+    /// Parses the text form: `ep`, 64 hex digits, then an 8-digit checksum that
     /// catches typos before funds are sent to a mistyped address.
     pub fn parse(s: &str) -> Result<Address, DecodeError> {
-        let rest = s.strip_prefix(ADDRESS_PREFIX).ok_or(DecodeError::Invalid("address must start with 'pq'"))?;
+        let rest = s.strip_prefix(ADDRESS_PREFIX).ok_or(DecodeError::Invalid("address must start with 'ep'"))?;
         if rest.len() != 72 || !rest.is_ascii() {
             return Err(DecodeError::Invalid("address has the wrong length"));
         }
@@ -563,7 +563,13 @@ mod tests {
         assert!(Address::parse(&typo).is_err());
         assert!(Address::parse(&text.to_uppercase()).is_err());
         assert!(Address::parse(&text[2..]).is_err());
-        assert!(Address::parse("pq").is_err());
+        assert!(Address::parse("ep").is_err());
+
+        // The prefix is fixed: the same digits under any other prefix are refused.
+        assert!(text.starts_with("ep"));
+        for other in ["pq", "EP", "eq", "0x", "e"] {
+            assert!(Address::parse(&format!("{other}{}", &text[2..])).is_err(), "prefix {other:?} was accepted");
+        }
 
         // Same key bytes under a different scheme id give a different address.
         let a = tagged("eonproof/address", &[&[2], pk.as_bytes()]);

@@ -48,7 +48,7 @@ signature under scheme 2. (This is a simple concatenation, not the IETF
 composite-signature format.)
 
 **Address.** `H("eonproof/address", scheme id || public key)`, the full 32
-bytes. Text form: `pq`, 64 lowercase hex digits, then 8 hex digits of
+bytes. Text form: `ep`, 64 lowercase hex digits, then 8 hex digits of
 `H("eonproof/address-checksum", address)`.
 
 **Secret keys** are stored as seeds: 32 bytes for ML-DSA, 32 + 32 for the

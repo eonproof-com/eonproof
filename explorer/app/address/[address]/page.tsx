@@ -13,7 +13,7 @@ export default async function AddressPage({ params }: PageProps<"/address/[addre
     return (
       <Notice title="This is not a valid address">
         <p>
-          Addresses start with <span className="font-mono text-sm">pq</span> and end in a checksum, so a single wrong
+          Addresses start with <span className="font-mono text-sm">ep</span> and end in a checksum, so a single wrong
           character is caught. Compare it with the original, character by character.
         </p>
       </Notice>

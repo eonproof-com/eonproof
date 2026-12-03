@@ -112,7 +112,7 @@ fn explorer_shows_blocks_transactions_and_addresses() {
         ("/block/notablock", 400),
         ("/block/99999999", 404),
         (&*format!("/tx/{}", "00".repeat(32)), 404),
-        ("/address/pq00", 400),
+        ("/address/ep00", 400),
         ("/nothing/here", 404),
     ] {
         let (status, head, body) = get(addr, path);

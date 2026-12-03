@@ -124,7 +124,7 @@ export async function getBlocks(limit: number, before?: number): Promise<BlockSu
 // Everything interpolated below is checked first, so user input never shapes the request path.
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEIGHT = /^[0-9]{1,19}$/;
-const ADDRESS = /^pq[0-9a-f]{72}$/;
+const ADDRESS = /^ep[0-9a-f]{72}$/;
 
 export const getBlock = (ref: string) =>
   HEX64.test(ref) || HEIGHT.test(ref) ? get<Block>(`/api/block/${ref}`) : Promise.resolve(null);
