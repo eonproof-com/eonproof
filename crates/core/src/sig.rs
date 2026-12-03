@@ -156,7 +156,7 @@ pub enum Domain {
     PeerAuth = 3,
 }
 
-const SIG_PREFIX: &[u8; 14] = b"pqchain-sig-v1";
+const SIG_PREFIX: &[u8; 15] = b"eonproof-sig-v1";
 
 /// The exact bytes handed to the signature primitive: a fixed prefix, the
 /// scheme, the purpose, then the payload itself.
@@ -207,12 +207,12 @@ impl PublicKey {
 
     /// The address this key controls when it is an account's first key.
     pub fn address(&self) -> Address {
-        Address(tagged("pqchain/address", &[&[self.scheme.id()], &self.bytes]).0)
+        Address(tagged("eonproof/address", &[&[self.scheme.id()], &self.bytes]).0)
     }
 
     /// Commitment to the key, used in the state tree.
     pub fn digest(&self) -> Hash32 {
-        tagged("pqchain/public-key", &[&[self.scheme.id()], &self.bytes])
+        tagged("eonproof/public-key", &[&[self.scheme.id()], &self.bytes])
     }
 
     pub fn encode(&self, w: &mut Writer) {
@@ -409,7 +409,7 @@ const ADDRESS_PREFIX: &str = "pq";
 
 impl Address {
     fn checksum(&self) -> [u8; 4] {
-        let h = tagged("pqchain/address-checksum", &[&self.0]);
+        let h = tagged("eonproof/address-checksum", &[&self.0]);
         [h.0[0], h.0[1], h.0[2], h.0[3]]
     }
 
@@ -566,8 +566,8 @@ mod tests {
         assert!(Address::parse("pq").is_err());
 
         // Same key bytes under a different scheme id give a different address.
-        let a = tagged("pqchain/address", &[&[2], pk.as_bytes()]);
-        let b = tagged("pqchain/address", &[&[3], pk.as_bytes()]);
+        let a = tagged("eonproof/address", &[&[2], pk.as_bytes()]);
+        let b = tagged("eonproof/address", &[&[3], pk.as_bytes()]);
         assert_ne!(a, b);
     }
 

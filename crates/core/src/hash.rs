@@ -72,9 +72,9 @@ pub fn tagged(tag: &str, parts: &[&[u8]]) -> Hash32 {
     Hash32(out)
 }
 
-const TAG_MERKLE_EMPTY: &str = "pqchain/merkle-empty";
-const TAG_MERKLE_LEAF: &str = "pqchain/merkle-leaf";
-const TAG_MERKLE_NODE: &str = "pqchain/merkle-node";
+const TAG_MERKLE_EMPTY: &str = "eonproof/merkle-empty";
+const TAG_MERKLE_LEAF: &str = "eonproof/merkle-leaf";
+const TAG_MERKLE_NODE: &str = "eonproof/merkle-node";
 
 /// Merkle root over a list of item hashes.
 ///

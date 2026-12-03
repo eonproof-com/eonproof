@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { TxTable } from "@/components/tx-table";
 import { Fact, Facts, Notice, PageTitle, SchemeBadge } from "@/components/ui";
 import { getAddress } from "@/lib/api";
-import { coins, group } from "@/lib/format";
+import { TICKER, coins, group } from "@/lib/format";
 
 export const metadata: Metadata = { title: "Address" };
 
@@ -24,7 +24,7 @@ export default async function AddressPage({ params }: PageProps<"/address/[addre
   return (
     <>
       <PageTitle kind="Address">
-        <span className="tabular-nums">{coins(info.balance_coins)}</span> <span className="text-slate">coins</span>
+        <span className="tabular-nums">{coins(info.balance_coins)}</span> <span className="text-slate">{TICKER}</span>
       </PageTitle>
       <Facts>
         <Fact label="Address">

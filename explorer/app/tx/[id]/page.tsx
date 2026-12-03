@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { AddressLink, Fact, Facts, Notice, PageTitle, SchemeBadge, WorkHash } from "@/components/ui";
 import { getStatus, getTx } from "@/lib/api";
-import { age, bytes, coins, group, utc } from "@/lib/format";
+import { TICKER, age, bytes, coins, group, utc } from "@/lib/format";
 
 export const metadata: Metadata = { title: "Transaction" };
 
@@ -23,7 +23,7 @@ export default async function TxPage({ params }: PageProps<"/tx/[id]">) {
   return (
     <>
       <PageTitle kind="Transaction">
-        {tx.type === "transfer" ? `${coins(tx.amount_coins ?? "0")} coins sent` : "Signing key changed"}
+        {tx.type === "transfer" ? `${coins(tx.amount_coins ?? "0")} {TICKER} sent` : "Signing key changed"}
       </PageTitle>
       <Facts>
         <Fact label="Id">
@@ -57,7 +57,7 @@ export default async function TxPage({ params }: PageProps<"/tx/[id]">) {
         )}
         {tx.amount_coins !== null && (
           <Fact label="Amount">
-            <strong>{coins(tx.amount_coins)} coins</strong>
+            <strong>{coins(tx.amount_coins)} {TICKER}</strong>
           </Fact>
         )}
         {tx.new_scheme && (
@@ -68,7 +68,7 @@ export default async function TxPage({ params }: PageProps<"/tx/[id]">) {
             </p>
           </Fact>
         )}
-        <Fact label="Fee">{coins(tx.fee_coins)} coins</Fact>
+        <Fact label="Fee">{coins(tx.fee_coins)} {TICKER}</Fact>
         {tx.registers_key && (
           <Fact label="First key">
             <SchemeBadge name={tx.registers_key} />

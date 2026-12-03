@@ -71,14 +71,14 @@ fn domain_from(byte: u8) -> Domain {
 
 const DOMAINS: [Domain; 3] = [Domain::Transaction, Domain::RotationProof, Domain::PeerAuth];
 
-/// The 48 bytes handed to the signature primitive, rebuilt independently of
+/// The 49 bytes handed to the signature primitive, rebuilt independently of
 /// the private `sig::message`.
 fn message(scheme: Scheme, domain: Domain, digest: &Hash32) -> Vec<u8> {
-    let mut m = b"pqchain-sig-v1".to_vec();
+    let mut m = b"eonproof-sig-v1".to_vec();
     m.push(scheme.id());
     m.push(domain as u8);
     m.extend_from_slice(&digest.0);
-    assert_eq!(m.len(), 48);
+    assert_eq!(m.len(), 49);
     m
 }
 
@@ -113,7 +113,7 @@ const OPENSSL_FILES: [&str; 5] = [
     "openssl_slh_dsa_shake_256s.txt",
 ];
 
-/// Every signature OpenSSL produced over our 48-byte message verifies with
+/// Every signature OpenSSL produced over our 49-byte message verifies with
 /// `sig::verify`, and nothing near it does.
 #[test]
 fn verify_accepts_openssl_signatures() {
@@ -127,7 +127,7 @@ fn verify_accepts_openssl_signatures() {
             let pk = PublicKey::new(scheme, bytes(&r, "public")).unwrap();
             let what = format!("{file} domain {}", domain as u8);
 
-            // The fixture's message is exactly the documented 48-byte format.
+            // The fixture's message is exactly the documented 49-byte format.
             assert_eq!(bytes(&r, "message"), message(scheme, domain, &d), "{what}");
 
             assert!(verify(&pk, domain, &d, &sig), "{what}: OpenSSL signature must verify");
@@ -566,7 +566,7 @@ fn signatures_are_bound_to_scheme_domain_and_digest() {
             assert!(!verify(&pk, domain, &digest(301), &sig));
         }
     }
-    // The 48-byte messages of all (scheme, domain) pairs are distinct for one digest.
+    // The 49-byte messages of all (scheme, domain) pairs are distinct for one digest.
     let d = digest(1);
     let mut all = Vec::new();
     for scheme in Scheme::ALL {
@@ -663,8 +663,8 @@ fn witness_is_outside_the_id_and_inside_the_witness_hash() {
 /// in length, never share a root.
 #[test]
 fn merkle_root_has_no_structural_second_preimages() {
-    let leaf = |h: &Hash32| tagged("pqchain/merkle-leaf", &[&h.0]);
-    let node = |l: &Hash32, r: &Hash32| tagged("pqchain/merkle-node", &[&l.0, &r.0]);
+    let leaf = |h: &Hash32| tagged("eonproof/merkle-leaf", &[&h.0]);
+    let node = |l: &Hash32, r: &Hash32| tagged("eonproof/merkle-node", &[&l.0, &r.0]);
     let items: Vec<Hash32> = (0..9).map(digest).collect();
 
     let mut roots = Vec::new();

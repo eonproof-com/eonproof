@@ -3,7 +3,7 @@ import { Arrivals } from "@/components/arrivals";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { AddressLink, Pager, WorkHash } from "@/components/ui";
 import { getBlocks, getStatus } from "@/lib/api";
-import { age, bytes, coins, group, hashRate, utc } from "@/lib/format";
+import { TICKER, age, bytes, coins, group, hashRate, utc } from "@/lib/format";
 
 const PAGE = 25;
 
@@ -44,7 +44,7 @@ export default async function Home({ searchParams }: PageProps<"/">) {
           <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 rounded-lg border border-line bg-card px-4 py-4 sm:grid-cols-3 lg:grid-cols-5">
             <Figure label="Network hash rate" value={hashRate(status.hash_rate)} />
             <Figure label="Difficulty" value={group(status.next_difficulty)} />
-            <Figure label="Reward per block" value={`${coins(status.next_reward_coins)} coins`} />
+            <Figure label="Reward per block" value={`${coins(status.next_reward_coins)} ${TICKER}`} />
             <Figure label="Waiting transactions" value={group(status.pending_transactions)} />
             <Figure label="Peers of this node" value={group(status.peers)} />
           </dl>

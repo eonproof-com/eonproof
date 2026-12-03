@@ -364,7 +364,7 @@ fn cmd_balance(args: &Args) -> Result<(), String> {
     let address = args.positional.get(1).ok_or("usage: eonproof balance ADDRESS")?;
     Address::parse(address).map_err(|e| e.to_string())?;
     let a = call(rpc_addr(args)?, "GET", &format!("/account/{address}"), "")?;
-    println!("{} coins", a["balance_coins"].as_str().unwrap_or("?"));
+    println!("{} EPROOF", a["balance_coins"].as_str().unwrap_or("?"));
     Ok(())
 }
 
@@ -425,7 +425,7 @@ fn with_fee(args: &Args, ctx: &Context, build: impl Fn(u64) -> Result<Tx, String
     };
     if minimum > ceiling {
         return Err(format!(
-            "the node says the minimum fee is {} coins, above the limit of {} coins; pass --max-fee to allow it",
+            "the node says the minimum fee is {} EPROOF, above the limit of {} EPROOF; pass --max-fee to allow it",
             format_coins(minimum),
             format_coins(ceiling)
         ));
@@ -435,7 +435,7 @@ fn with_fee(args: &Args, ctx: &Context, build: impl Fn(u64) -> Result<Tx, String
         Some(text) => {
             let fee = parse_coins(text)?;
             if fee < minimum {
-                return Err(format!("--fee is below the network minimum of {} coins for this transaction", format_coins(minimum)));
+                return Err(format!("--fee is below the network minimum of {} EPROOF for this transaction", format_coins(minimum)));
             }
             fee
         }
@@ -467,7 +467,7 @@ fn cmd_send(args: &Args) -> Result<(), String> {
     let total = u128::from(amount) + u128::from(tx.body.fee);
     if total > u128::from(ctx.balance) {
         return Err(format!(
-            "insufficient funds: balance is {} coins, this needs {} + {} fee",
+            "insufficient funds: balance is {} EPROOF, this needs {} + {} fee",
             format_coins(ctx.balance),
             format_coins(amount),
             format_coins(tx.body.fee)
@@ -481,8 +481,8 @@ fn cmd_send(args: &Args) -> Result<(), String> {
         ),
         other => other.message(),
     })?;
-    println!("sent {} coins to {to}", format_coins(amount));
-    println!("fee  {} coins ({} bytes)", format_coins(tx.body.fee), tx.encoded_len());
+    println!("sent {} EPROOF to {to}", format_coins(amount));
+    println!("fee  {} EPROOF ({} bytes)", format_coins(tx.body.fee), tx.encoded_len());
     println!("transaction {id}");
     Ok(())
 }
@@ -509,7 +509,7 @@ fn cmd_rotate(args: &Args) -> Result<(), String> {
             .map_err(|e| e.to_string())
     })?;
     if tx.body.fee > ctx.balance {
-        return Err(format!("insufficient funds for the fee of {} coins", format_coins(tx.body.fee)));
+        return Err(format!("insufficient funds for the fee of {} EPROOF", format_coins(tx.body.fee)));
     }
     // Save the new key before announcing the rotation: if the order were
     // reversed, a crash in between would leave the account controlled by a key
@@ -527,7 +527,7 @@ fn cmd_rotate(args: &Args) -> Result<(), String> {
         ),
     })?;
     println!("rotating {} to a new {} key", wallet.address, scheme.name());
-    println!("fee  {} coins ({} bytes)", format_coins(tx.body.fee), tx.encoded_len());
+    println!("fee  {} EPROOF ({} bytes)", format_coins(tx.body.fee), tx.encoded_len());
     println!("transaction {id}");
     println!("Keep BOTH wallet files until the rotation is confirmed in a block; after that only the new one works.");
     Ok(())

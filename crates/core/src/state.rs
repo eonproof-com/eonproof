@@ -35,7 +35,7 @@ impl Account {
             None => w.u8(0).fixed(&[0u8; 32]),
             Some(key) => w.u8(1).fixed(&key.digest().0),
         };
-        tagged("pqchain/state-leaf", &[&w.finish()])
+        tagged("eonproof/state-leaf", &[&w.finish()])
     }
 }
 
@@ -57,7 +57,7 @@ impl Node {
     }
 
     fn branch(bit: u16, left: Arc<Node>, right: Arc<Node>) -> Arc<Node> {
-        let hash = tagged("pqchain/state-node", &[&bit.to_be_bytes(), &left.hash().0, &right.hash().0]);
+        let hash = tagged("eonproof/state-node", &[&bit.to_be_bytes(), &left.hash().0, &right.hash().0]);
         Arc::new(Node::Branch { bit, left, right, hash })
     }
 }
@@ -142,7 +142,7 @@ impl State {
 
     pub fn root_hash(&self) -> Hash32 {
         match &self.root {
-            None => tagged("pqchain/state-empty", &[]),
+            None => tagged("eonproof/state-empty", &[]),
             Some(node) => node.hash(),
         }
     }

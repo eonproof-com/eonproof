@@ -12,6 +12,9 @@ withstand an attacker with a large quantum computer.
 | Peer connections | X25519 + ML-KEM-768 (FIPS 203) hybrid key exchange, ChaCha20-Poly1305, peers authenticated with post-quantum signatures | Recorded traffic cannot be decrypted later by a quantum computer. |
 | Wallet files | AES-256-GCM, key derived with PBKDF2-HMAC-SHA512 | 256-bit symmetric cryptography. |
 
+The currency's ticker is **EPROOF**. One EPROOF divides into 100,000,000
+base units.
+
 **Status: audit-ready prototype, not production.** It has an extensive test
 suite and has been through internal adversarial review, but it has not had an
 independent external security audit or a public test network. Do not put real
@@ -128,10 +131,6 @@ explorer/     The block explorer web application (Next.js, TypeScript,
 tools/vectors Scripts that regenerate the signature test vectors from
               OpenSSL and from NIST's published ACVP files.
 ```
-
-The byte strings that separate hashes and signatures by purpose (for example
-`pqchain/txid` and `pqchain-sig-v1`) keep an earlier working name. They are
-part of the protocol, not branding: changing them would change every hash.
 
 Both crates forbid `unsafe` code. Arithmetic overflow checks stay on in release
 builds.

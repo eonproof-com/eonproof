@@ -90,7 +90,7 @@ fn derive(password: &str, salt: &[u8], iterations: u32) -> Result<LessSafeKey, S
 /// Metadata bound into the encryption, so editing the file's address or
 /// scheme makes decryption fail instead of silently pointing the key elsewhere.
 fn associated_data(address: &Address, scheme: Scheme) -> Vec<u8> {
-    let mut aad = b"pqchain-keystore-v1".to_vec();
+    let mut aad = b"eonproof-keystore-v1".to_vec();
     aad.push(scheme.id());
     aad.extend_from_slice(&address.0);
     aad

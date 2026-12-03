@@ -89,7 +89,7 @@ impl TxBody {
     /// The transaction id: hash of the body alone. Used to refer to a
     /// transaction; signatures cover the body itself, not this hash.
     pub fn id(&self) -> Hash32 {
-        tagged("pqchain/txid", &[&self.signing_bytes()])
+        tagged("eonproof/txid", &[&self.signing_bytes()])
     }
 }
 
@@ -184,7 +184,7 @@ impl Tx {
     /// Hash of the full transaction, witness included. Blocks commit to these,
     /// so a block's hash pins down the exact signatures it contains.
     pub fn witness_hash(&self) -> Hash32 {
-        tagged("pqchain/wtxid", &[&self.encode()])
+        tagged("eonproof/wtxid", &[&self.encode()])
     }
 
     pub fn encoded_len(&self) -> usize {

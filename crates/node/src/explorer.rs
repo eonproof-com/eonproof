@@ -458,7 +458,7 @@ impl Explorer {
             stat("Height", &group(status.height)),
             stat("Difficulty", &group(status.difficulty)),
             stat("Estimated hash rate", &format!("{} H/s", group(status.difficulty / params.block_time.max(1)))),
-            stat("Block reward", &format!("{} coins", format_coins(params.subsidy(status.height + 1)))),
+            stat("Block reward", &format!("{} EPROOF", format_coins(params.subsidy(status.height + 1)))),
             stat("Pending transactions", &group(status.mempool_txs as u64)),
             stat("Connected peers", &group(status.peers as u64)),
         );
@@ -551,7 +551,7 @@ impl Explorer {
             fact(
                 &mut body,
                 "Reward",
-                &format!("{} coins ({} new + {} fees)", format_coins(subsidy.saturating_add(fees)), format_coins(subsidy), format_coins(fees)),
+                &format!("{} EPROOF ({} new + {} fees)", format_coins(subsidy.saturating_add(fees)), format_coins(subsidy), format_coins(fees)),
             );
         }
         fact(&mut body, "Difficulty", &group(h.difficulty));
@@ -614,13 +614,13 @@ impl Explorer {
         match &tx.body.action {
             TxAction::Transfer { to, amount } => {
                 fact(&mut body, "To", &address_link(to, false));
-                fact(&mut body, "Amount", &format!("{} coins", format_coins(*amount)));
+                fact(&mut body, "Amount", &format!("{} EPROOF", format_coins(*amount)));
             }
             TxAction::RotateKey { new_key } => {
                 fact(&mut body, "Action", &format!("Key rotation to <strong>{}</strong>", esc(new_key.scheme().name())));
             }
         }
-        fact(&mut body, "Fee", &format!("{} coins", format_coins(tx.body.fee)));
+        fact(&mut body, "Fee", &format!("{} EPROOF", format_coins(tx.body.fee)));
         fact(&mut body, "Nonce", &tx.body.nonce.to_string());
         fact(&mut body, "Size", &bytes(tx.encoded_len() as u64));
         if let Some(key) = &tx.auth_key {
@@ -639,7 +639,7 @@ impl Explorer {
         let Ok((found, total)) = self.address_txs(&addr) else { return Page::Unavailable };
         let mut body = String::from("<h2>Address</h2><dl class=\"facts\">");
         fact(&mut body, "Address", &format!("<span class=\"mono\">{addr}</span>"));
-        fact(&mut body, "Balance", &format!("<strong>{} coins</strong>", format_coins(info.balance)));
+        fact(&mut body, "Balance", &format!("<strong>{} EPROOF</strong>", format_coins(info.balance)));
         fact(&mut body, "Transactions sent", &group(info.nonce));
         let scheme = match info.key_scheme {
             Some(scheme) => esc(scheme.name()),

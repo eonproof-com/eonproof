@@ -15,9 +15,9 @@ as a bug and check both. File references are to `crates/core/src` unless noted.
   base units. All arithmetic is checked. The chain parameters are rejected at
   start-up unless total possible supply fits in 64 bits, so no balance can
   overflow.
-- **Merkle root.** Leaves are `H("pqchain/merkle-leaf", item)`, inner nodes
-  `H("pqchain/merkle-node", left || right)`, the empty tree
-  `H("pqchain/merkle-empty")`. An odd node is promoted unchanged, never paired
+- **Merkle root.** Leaves are `H("eonproof/merkle-leaf", item)`, inner nodes
+  `H("eonproof/merkle-node", left || right)`, the empty tree
+  `H("eonproof/merkle-empty")`. An odd node is promoted unchanged, never paired
   with itself.
 
 ## 2. Keys, signatures, addresses (`sig.rs`)
@@ -33,7 +33,7 @@ as a bug and check both. File references are to `crates/core/src` unless noted.
 **Signed message.** Every signature is over
 
 ```
-"pqchain-sig-v1" || scheme id (1 byte) || domain (1 byte) || payload
+"eonproof-sig-v1" || scheme id (1 byte) || domain (1 byte) || payload
 ```
 
 with domains `1` transaction, `2` rotation proof, `3` peer authentication. The
@@ -47,9 +47,9 @@ scheme id is inside the message, neither half can be lifted out and used as a
 signature under scheme 2. (This is a simple concatenation, not the IETF
 composite-signature format.)
 
-**Address.** `H("pqchain/address", scheme id || public key)`, the full 32
+**Address.** `H("eonproof/address", scheme id || public key)`, the full 32
 bytes. Text form: `pq`, 64 lowercase hex digits, then 8 hex digits of
-`H("pqchain/address-checksum", address)`.
+`H("eonproof/address-checksum", address)`.
 
 **Secret keys** are stored as seeds: 32 bytes for ML-DSA, 32 + 32 for the
 hybrid, and the 4n-byte FIPS 205 private key for SLH-DSA (whose public half is
@@ -65,9 +65,9 @@ State is a map from address to account held in a persistent crit-bit tree. Its
 root is:
 
 ```
-empty   H("pqchain/state-empty")
-leaf    H("pqchain/state-leaf", address || balance || nonce || has_key || key digest or zeros)
-branch  H("pqchain/state-node", bit index (u16) || left || right)
+empty   H("eonproof/state-empty")
+leaf    H("eonproof/state-leaf", address || balance || nonce || has_key || key digest or zeros)
+branch  H("eonproof/state-node", bit index (u16) || left || right)
 ```
 
 where a branch records the first bit at which its subtrees differ. The tree's
@@ -85,9 +85,9 @@ witness  key flag (0 or 1) [| scheme id | public key] | signature (var)
          [| rotation proof (var)]                    rotate key only
 ```
 
-- **Transaction id** = `H("pqchain/txid", body)`. The witness is excluded, so
+- **Transaction id** = `H("eonproof/txid", body)`. The witness is excluded, so
   re-signing cannot change the id.
-- **Witness hash** = `H("pqchain/wtxid", body || witness)`. Blocks commit to
+- **Witness hash** = `H("eonproof/wtxid", body || witness)`. Blocks commit to
   these, pinning the exact signatures.
 
 A transaction is valid against a state when, in this order:
@@ -123,7 +123,7 @@ header (168 bytes)
 block   header | tx count (u32) | transactions
 ```
 
-- **Block id** = `H("pqchain/block", header)`; it is also the proof-of-work hash.
+- **Block id** = `H("eonproof/block", header)`; it is also the proof-of-work hash.
 - **Proof of work.** Read the first 16 bytes of the id as a big-endian integer
   `h`. The block is valid if `h <= (2^128 - 1) / difficulty`. A random hash
   passes with probability `1/difficulty`, so difficulty is expected work in
@@ -201,11 +201,11 @@ what validators compute.
 ```
 initiator -> responder   "PQC1" | genesis hash | X25519 public | ML-KEM-768 encapsulation key
 responder -> initiator   X25519 public | ML-KEM-768 ciphertext
-transcript = H("pqchain/p2p-transcript", both messages)
+transcript = H("eonproof/p2p-transcript", both messages)
 keys       = HKDF-SHA512(salt = transcript, ikm = X25519 secret || ML-KEM secret),
              one key per direction
 then, encrypted, initiator first:
-             node public key | signature over H("pqchain/p2p-auth", role || transcript)
+             node public key | signature over H("eonproof/p2p-auth", role || transcript)
 ```
 
 All exchange keys are ephemeral. Records are

@@ -17,7 +17,7 @@ const RECORD_MAGIC: [u8; 4] = *b"PQBK";
 const CHECKSUM_LEN: usize = 8;
 
 fn checksum(data: &[u8]) -> [u8; CHECKSUM_LEN] {
-    let h = tagged("pqchain/store-record", &[data]);
+    let h = tagged("eonproof/store-record", &[data]);
     let mut out = [0u8; CHECKSUM_LEN];
     out.copy_from_slice(&h.0[..CHECKSUM_LEN]);
     out

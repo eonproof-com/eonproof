@@ -176,7 +176,7 @@ impl<R: Read> SecureReader<R> {
 
 /// Identifies a node: the hash of its long-term public key.
 pub fn node_id(key: &PublicKey) -> Hash32 {
-    tagged("pqchain/node-id", &[&[key.scheme().id()], key.as_bytes()])
+    tagged("eonproof/node-id", &[&[key.scheme().id()], key.as_bytes()])
 }
 
 fn auth_digest(role: Role, transcript: &Hash32) -> Hash32 {
@@ -184,7 +184,7 @@ fn auth_digest(role: Role, transcript: &Hash32) -> Hash32 {
         Role::Initiator => b'I',
         Role::Responder => b'R',
     };
-    tagged("pqchain/p2p-auth", &[&[role_byte], &transcript.0])
+    tagged("eonproof/p2p-auth", &[&[role_byte], &transcript.0])
 }
 
 fn x25519_shared(private: EphemeralPrivateKey, peer_public: &[u8]) -> Result<Zeroizing<Vec<u8>>, TransportError> {
@@ -257,13 +257,13 @@ pub fn handshake<R: Read, W: Write>(
 
     // Everything both sides sent in the clear goes into the transcript, so any
     // tampering changes the keys and the signed digest.
-    let transcript = tagged("pqchain/p2p-transcript", &[&hello, &reply]);
+    let transcript = tagged("eonproof/p2p-transcript", &[&hello, &reply]);
     let mut ikm = Zeroizing::new(Vec::with_capacity(64));
     ikm.extend_from_slice(&x_secret);
     ikm.extend_from_slice(&kem_secret);
     let prk = Salt::new(HKDF_SHA512, &transcript.0).extract(&ikm);
-    let initiator_key = derive_key(&prk, b"pqchain p2p initiator to responder")?;
-    let responder_key = derive_key(&prk, b"pqchain p2p responder to initiator")?;
+    let initiator_key = derive_key(&prk, b"eonproof p2p initiator to responder")?;
+    let responder_key = derive_key(&prk, b"eonproof p2p responder to initiator")?;
     let (send_key, recv_key) = match role {
         Role::Initiator => (initiator_key, responder_key),
         Role::Responder => (responder_key, initiator_key),

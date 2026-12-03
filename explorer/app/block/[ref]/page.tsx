@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { TxTable } from "@/components/tx-table";
 import { AddressLink, Fact, Facts, PageTitle, Pager, WorkHash } from "@/components/ui";
 import { getBlock, getStatus } from "@/lib/api";
-import { age, bytes, coins, group, utc } from "@/lib/format";
+import { TICKER, age, bytes, coins, group, utc } from "@/lib/format";
 
 export const metadata: Metadata = { title: "Block" };
 
@@ -39,7 +39,7 @@ export default async function BlockPage({ params }: PageProps<"/block/[ref]">) {
         )}
         {block.height > 0 && (
           <Fact label="Miner received">
-            <strong>{coins(block.reward_coins)} coins</strong>{" "}
+            <strong>{coins(block.reward_coins)} {TICKER}</strong>{" "}
             <span className="text-slate">
               ({coins(block.subsidy_coins)} newly issued + {coins(block.fees_coins)} in fees)
             </span>

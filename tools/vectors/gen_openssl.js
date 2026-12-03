@@ -2,7 +2,7 @@
 // deterministic SLH-DSA signatures). Usage: node gen_openssl.js <outdir> <workdir>
 const c = require('crypto'), fs = require('fs'), cp = require('child_process'), path = require('path');
 const [outdir, work] = process.argv.slice(2);
-const PREFIX = Buffer.from('pqchain-sig-v1');
+const PREFIX = Buffer.from('eonproof-sig-v1');
 const hex = b => Buffer.from(b).toString('hex');
 const message = (scheme, domain, digest) => Buffer.concat([PREFIX, Buffer.from([scheme, domain]), digest]);
 const rawPub = (k, n) => { const d = k.export({ type: 'spki', format: 'der' }); return d.subarray(d.length - n); };
@@ -27,7 +27,7 @@ function secretOf(alg, key) {
 const version = `node ${process.version}, OpenSSL ${process.versions.openssl}`;
 const cli = cp.execFileSync('openssl', ['version']).toString().trim();
 function header(name, extra) {
-  return `# Test vectors for ${name}, produced by OpenSSL as an independent implementation.\n# Generated with ${version} (node:crypto)${extra || ''}.\n# message = "pqchain-sig-v1" || scheme id || domain || digest (48 bytes); the signature is over exactly those bytes,\n# pure mode, empty context. secret is the 32-byte seed (ML-DSA, Ed25519) or the 4n-byte private key (SLH-DSA).\n`;
+  return `# Test vectors for ${name}, produced by OpenSSL as an independent implementation.\n# Generated with ${version} (node:crypto)${extra || ''}.\n# message = "eonproof-sig-v1" || scheme id || domain || digest (49 bytes); the signature is over exactly those bytes,\n# pure mode, empty context. secret is the 32-byte seed (ML-DSA, Ed25519) or the 4n-byte private key (SLH-DSA).\n`;
 }
 function record(o) { return Object.entries(o).map(([k, v]) => `${k} = ${v}`).join('\n') + '\n'; }
 const digestFor = (label) => c.createHash('sha3-256').update(label).digest();
@@ -55,7 +55,7 @@ for (const [alg, id] of plain) {
   }
   fs.writeFileSync(path.join(outdir, `openssl_${alg.replace(/-/g, '_')}.txt`), out);
 }
-// Hybrid (scheme 1): Ed25519 and ML-DSA-65 each sign the same 48-byte message; keys and signatures are concatenated.
+// Hybrid (scheme 1): Ed25519 and ML-DSA-65 each sign the same 49-byte message; keys and signatures are concatenated.
 {
   const ed = c.generateKeyPairSync('ed25519'), ml = c.generateKeyPairSync('ml-dsa-65');
   const pk = Buffer.concat([rawPub(ed.publicKey, 32), rawPub(ml.publicKey, 1952)]);

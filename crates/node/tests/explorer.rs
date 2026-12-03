@@ -73,15 +73,15 @@ fn explorer_shows_blocks_transactions_and_addresses() {
     // Transaction page.
     let (_, _, body) = get(addr, &format!("/tx/{id}"));
     assert!(body.contains(&alice_addr.to_string()) && body.contains(&bob_addr.to_string()));
-    assert!(body.contains("7 coins") && body.contains("Confirmed"));
+    assert!(body.contains("7 EPROOF") && body.contains("Confirmed"));
     assert!(body.contains("hybrid-ed25519-ml-dsa-65"));
 
     // Address pages for both sides.
     let (status, _, body) = get(addr, &format!("/address/{alice_addr}"));
     assert_eq!(status, 200);
-    assert!(body.contains("92.9999 coins") && body.contains(">sent<") && body.contains(&id.to_string()));
+    assert!(body.contains("92.9999 EPROOF") && body.contains(">sent<") && body.contains(&id.to_string()));
     let (_, _, body) = get(addr, &format!("/address/{bob_addr}"));
-    assert!(body.contains("7 coins") && body.contains(">received<"));
+    assert!(body.contains("7 EPROOF") && body.contains(">received<"));
 
     // Blocks by height and by hash agree; the genesis block renders.
     let block = node.block(node::BlockRef::Height(1)).unwrap().unwrap();

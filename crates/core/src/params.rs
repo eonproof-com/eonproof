@@ -161,6 +161,6 @@ impl ChainParams {
         }
         // Checkpoints are local policy about which history to accept, not part
         // of the network's identity, so they are deliberately left out.
-        tagged("pqchain/params", &[&w.finish()])
+        tagged("eonproof/params", &[&w.finish()])
     }
 }

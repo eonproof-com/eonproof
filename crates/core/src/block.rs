@@ -95,7 +95,7 @@ impl BlockHeader {
 }
 
 fn hash_header_bytes(bytes: &[u8; HEADER_LEN]) -> Hash32 {
-    tagged("pqchain/block", &[bytes])
+    tagged("eonproof/block", &[bytes])
 }
 
 /// True if `hash` meets `difficulty`.

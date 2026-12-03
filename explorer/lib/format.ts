@@ -1,3 +1,6 @@
+/** The currency's ticker symbol. */
+export const TICKER = "EPROOF";
+
 /** Groups the digits of a whole number in threes: "1234567" -> "1,234,567". */
 export function group(value: number | string): string {
   return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
