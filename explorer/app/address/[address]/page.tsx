@@ -44,7 +44,7 @@ export default async function AddressPage({ params }: PageProps<"/address/[addre
       {shown === 0 ? (
         <p className="text-slate">
           No confirmed payment has been sent from or to this address. Mining rewards arrive without a transaction, so
-          they change the balance but are not listed here.
+          they change the balance but are not listed here, and they are added only once they can be spent.
         </p>
       ) : (
         <>

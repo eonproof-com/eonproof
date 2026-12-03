@@ -41,6 +41,9 @@ pub struct ChainSpec {
     pub min_fee_per_byte: u64,
     pub max_future_drift_secs: u64,
     pub max_reorg_depth: u64,
+    /// Blocks before a mining reward can be spent; 0 means at once. Required:
+    /// it is a consensus rule, so a file without it is refused, not guessed at.
+    pub reward_maturity_blocks: u64,
     #[serde(default)]
     pub alloc: Vec<AllocEntry>,
     #[serde(default)]
@@ -64,6 +67,7 @@ impl ChainSpec {
             min_fee_per_byte: p.min_fee_per_byte,
             max_future_drift_secs: p.max_future_drift,
             max_reorg_depth: p.max_reorg_depth,
+            reward_maturity_blocks: p.reward_maturity,
             alloc: p.alloc.iter().map(|(a, b)| AllocEntry { address: a.to_string(), balance: *b }).collect(),
             checkpoints: p
                 .checkpoints
@@ -98,6 +102,7 @@ impl ChainSpec {
             min_fee_per_byte: self.min_fee_per_byte,
             max_future_drift: self.max_future_drift_secs,
             max_reorg_depth: self.max_reorg_depth,
+            reward_maturity: self.reward_maturity_blocks,
             alloc,
             checkpoints,
         };

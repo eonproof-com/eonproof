@@ -43,6 +43,13 @@ export default async function BlockPage({ params }: PageProps<"/block/[ref]">) {
             <span className="text-slate">
               ({coins(block.subsidy_coins)} newly issued + {coins(block.fees_coins)} in fees)
             </span>
+            {block.reward_spendable_height > block.height && (
+              <p className="mt-1 text-sm text-slate">
+                {status.height >= block.reward_spendable_height
+                  ? `Spendable since block ${group(block.reward_spendable_height)}.`
+                  : `Held until block ${group(block.reward_spendable_height)}, ${group(block.reward_spendable_height - status.height)} blocks from now. New coins wait ${group(status.reward_maturity_blocks)} blocks before they can be spent.`}
+              </p>
+            )}
           </Fact>
         )}
         <Fact label="Difficulty">

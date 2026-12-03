@@ -287,8 +287,23 @@ These are understood properties of the current design, not undiscovered bugs.
   bound and are rebuilt from the block file at start-up. Fine for a test
   network; a real one needs a state database and snapshots.
 - **No transaction replacement.** A pending transaction cannot be re-priced.
-- **Miner rewards are spendable immediately.** There is no maturity period, so
-  a payment funded by a fresh reward can be undone by a reorganisation.
+- **Reward maturity was added after the main review rounds.** Mining rewards
+  wait `reward_maturity` blocks (500 on a standard network) before they can
+  be spent. The rule had its own independent review: a randomised test built
+  about 77,000 blocks across random block trees (about 1,400 reorganisations)
+  and compared every balance with a separate model of the rule, at maturities
+  from 0 to 20 and several pruning depths. It found no way to create or lose
+  coins, pay the wrong miner, or make an honest miner produce an invalid
+  block; that test is kept in `crates/core/tests/review_maturity.rs`. Its one
+  actionable finding (a chain file without the maturity field loaded silently
+  as "no maturity") is fixed: the field is now required. Not covered: the
+  rule at its real value of 500, and reorganisations between live nodes with
+  maturity on. A reorganisation deeper than the maturity period can still
+  undo spent rewards, as in Bitcoin.
+- **The fair launch is a policy of `init`, not a consensus rule.** `init`
+  refuses a genesis allocation on a standard network, but a hand-written
+  chain file with one is a valid (different) network. Anyone can check a
+  network's file: its `alloc` list must be empty.
 - **Large signatures.** A first transaction is about 5.4 KB and later ones
   about 3.5 KB with the default scheme; hash-based ones are 16 to 30 KB.
   Throughput is correspondingly lower than on classical chains.
@@ -338,8 +353,11 @@ is a consensus change.
 - [ ] Persistent state database, snapshots, and bounded memory.
 - [ ] Peer discovery and more diverse peer selection.
 - [ ] Cost-based rate limiting of peer requests.
-- [ ] Reward maturity period.
-- [ ] Mainnet parameters and launch plan, including how to bootstrap hash power.
+- [x] Reward maturity period (500 blocks on a standard network).
+- [x] Economic parameters: 21 million cap, 2-minute blocks, 10 EPROOF reward
+      halving every 1,050,000 blocks, fair launch with no genesis allocation.
+- [ ] Launch plan: initial difficulty, announced start time, how to bootstrap
+      hash power.
 - [ ] Months of public test network operation.
 - [ ] A vulnerability disclosure process and a bug bounty.
 

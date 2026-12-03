@@ -1,7 +1,7 @@
 //! Block template construction.
 
 use crate::block::{BLOCK_VERSION, Block, BlockHeader, HEADER_LEN};
-use crate::chain::Chain;
+use crate::chain::{Chain, pay_reward};
 use crate::mempool::Mempool;
 use crate::sig::Address;
 use crate::state::apply_tx;
@@ -30,9 +30,11 @@ pub fn build_template(chain: &Chain, mempool: &Mempool, miner: Address, now: u64
             txs.push((*tx).clone());
         }
     }
-    let mut account = state.account(&miner);
-    account.balance = account.balance.saturating_add(reward);
-    state.set(miner, account);
+    // Cannot fail on top of the tip: the reward total was checked above and
+    // every ancestor of the tip is known. If it ever did, the template would
+    // carry a wrong state root and simply be rejected.
+    let matured = chain.matured_miner(&chain.tip_hash(), height).ok().flatten();
+    let _ = pay_reward(params, &mut state, height, &miner, reward, matured.as_ref());
 
     let header = BlockHeader {
         version: BLOCK_VERSION,

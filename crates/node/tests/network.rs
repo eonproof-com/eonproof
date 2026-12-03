@@ -213,3 +213,31 @@ fn a_node_adopts_a_heavier_chain_that_forks_below_its_finality_depth() {
     assert_eq!(b.status().unwrap().tip, target.tip);
     b.stop();
 }
+
+/// With a maturity period, a syncing node and a restarted node both arrive at
+/// the same balances as the miner: rewards are paid a fixed number of blocks late.
+#[test]
+fn reward_maturity_survives_sync_and_restart() {
+    let mut params = fast_params();
+    params.reward_maturity = 4;
+    let dir = temp_dir("maturity");
+    let a = start(&params, |c| {
+        c.data_dir = Some(dir.clone());
+        c.mine_to = Some(miner_addr());
+    });
+    wait_for("blocks", Duration::from_secs(30), || a.status().unwrap().height >= 12);
+    let b = start(&params, |c| c.peers = vec![a.p2p_addr.unwrap().into()]);
+    wait_for("B to catch up", Duration::from_secs(30), || b.status().unwrap().height >= 12);
+    a.stop();
+    // With A gone, B's tip is fixed; its view of the miner's balance must follow the rule.
+    std::thread::sleep(Duration::from_millis(300));
+    let status = b.status().unwrap();
+    assert_eq!(b.account(miner_addr()).unwrap().balance, (status.height - 4) * 50 * COIN);
+    b.stop();
+
+    let a = start(&params, |c| c.data_dir = Some(dir.clone()));
+    let status = a.status().unwrap();
+    assert!(status.height >= 12);
+    assert_eq!(a.account(miner_addr()).unwrap().balance, (status.height - 4) * 50 * COIN);
+    a.stop();
+}

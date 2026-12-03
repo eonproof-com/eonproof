@@ -18,6 +18,7 @@ export type Status = {
   block_time_secs: number;
   next_reward_coins: string;
   min_fee_per_byte: number;
+  reward_maturity_blocks: number;
   pending_transactions: number;
   peers: number;
   indexed_blocks: number;
@@ -73,6 +74,7 @@ export type Block = {
   subsidy_coins: string;
   fees_coins: string;
   reward_coins: string;
+  reward_spendable_height: number;
   transactions: Tx[];
 };
 

@@ -45,6 +45,11 @@ pub struct ChainParams {
     /// A block more than this many blocks below the tip is final: the node
     /// will not switch to a chain that forks below it.
     pub max_reorg_depth: u64,
+    /// Blocks before a mining reward can be spent. A block's reward (new coins
+    /// plus fees) is held aside and paid to its miner this many blocks later,
+    /// so that coins from a block that is later reorganised away have not
+    /// already been spent. Zero pays the miner at once.
+    pub reward_maturity: u64,
     /// Balances that exist at genesis.
     pub alloc: Vec<(Address, u64)>,
     /// Block hashes that must appear at the given heights.
@@ -85,6 +90,8 @@ impl ChainParams {
             min_fee_per_byte: 1,
             max_future_drift: 120,
             max_reorg_depth: 1000,
+            // 500 blocks is about 16 hours 40 minutes, the same waiting time as Bitcoin's 100 blocks.
+            reward_maturity: 500,
             alloc: Vec::new(),
             checkpoints: Vec::new(),
         }
@@ -108,6 +115,7 @@ impl ChainParams {
             min_fee_per_byte: 1,
             max_future_drift: 120,
             max_reorg_depth: 1000,
+            reward_maturity: 0,
             alloc: Vec::new(),
             checkpoints: Vec::new(),
         }
@@ -138,6 +146,10 @@ impl ChainParams {
         }
         if self.max_reorg_depth == 0 {
             return Err(ParamsError("max_reorg_depth must be positive"));
+        }
+        // Each maturity slot is a permanent entry in the state; keep the count modest.
+        if self.reward_maturity > 100_000 {
+            return Err(ParamsError("reward_maturity is unreasonably large"));
         }
         // The largest legal transaction must fit in a block alongside the header.
         if self.max_tx_bytes < 256 || u64::from(self.max_block_bytes) < u64::from(self.max_tx_bytes) + 1024 {
@@ -208,7 +220,8 @@ impl ChainParams {
             .u32(self.max_tx_bytes)
             .u64(self.min_fee_per_byte)
             .u64(self.max_future_drift)
-            .u64(self.max_reorg_depth);
+            .u64(self.max_reorg_depth)
+            .u64(self.reward_maturity);
         let mut alloc = self.alloc.clone();
         alloc.sort();
         w.u32(alloc.len() as u32);
@@ -230,6 +243,9 @@ mod tests {
         let p = ChainParams::standard(1_800_000_000);
         p.validate().unwrap();
         assert_eq!((p.block_time, p.initial_subsidy, p.halving_interval), (120, 10 * COIN, 1_050_000));
+        // A fair launch: nothing exists before the first block is mined.
+        assert!(p.alloc.is_empty());
+        assert_eq!(p.reward_maturity, 500);
 
         // Never more than the cap, and short of it only by halving round-off and the genesis block.
         let issued = p.max_issuance();

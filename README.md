@@ -15,7 +15,10 @@ withstand an attacker with a large quantum computer.
 The currency's ticker is **EPROOF**. One EPROOF divides into 100,000,000
 base units. Supply is capped at 21 million: a block every 2 minutes pays
 10 EPROOF, and the reward halves every 1,050,000 blocks (about four years).
-There are no smart contracts; the chain does payments and key changes only.
+Every coin is mined: a standard network has no premine and no developer
+share, and a mining reward can be spent 500 blocks (about 17 hours) after it
+is mined. There are no smart contracts; the chain does payments and key
+changes only.
 
 **Status: audit-ready prototype, not production.** It has an extensive test
 suite and has been through internal adversarial review, but it has not had an

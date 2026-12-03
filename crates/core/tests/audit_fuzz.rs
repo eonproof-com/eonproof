@@ -1293,7 +1293,7 @@ impl Model {
         let pb = &self.blocks[&parent];
         let height = pb.height + 1;
         let difficulty = next_difficulty(&self.params, pb.height, pb.block.header.timestamp);
-        let state = execute_block(&self.params, &pb.state, height, &miner, &txs).expect("model block must execute");
+        let state = execute_block(&self.params, &pb.state, height, &miner, &txs, None).expect("model block must execute");
         self.counter += 1;
         let mut header = BlockHeader {
             version: BLOCK_VERSION,

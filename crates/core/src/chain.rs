@@ -6,7 +6,7 @@
 //! far more to produce than it costs us to reject.
 
 use crate::block::{BLOCK_VERSION, Block, BlockHeader, next_difficulty, pow_ok};
-use crate::hash::{Hash32, merkle_root};
+use crate::hash::{Hash32, merkle_root, tagged};
 use crate::params::{ChainParams, ParamsError};
 use crate::sig::Address;
 use crate::state::{Account, State, TxError, apply_tx};
@@ -46,6 +46,8 @@ pub enum BlockError {
     BadTx { index: usize, error: TxError },
     BadStateRoot,
     RewardOverflow,
+    /// The block whose reward matures here could not be found among the ancestors.
+    MissingMaturedMiner,
 }
 
 impl fmt::Display for BlockError {
@@ -67,6 +69,7 @@ impl fmt::Display for BlockError {
             BlockError::BadTx { index, error } => write!(f, "transaction {index} is invalid: {error}"),
             BlockError::BadStateRoot => write!(f, "state root does not match the result of execution"),
             BlockError::RewardOverflow => write!(f, "block reward overflows"),
+            BlockError::MissingMaturedMiner => write!(f, "cannot find the block whose reward matures"),
         }
     }
 }
@@ -122,13 +125,66 @@ fn median(times: &VecDeque<u64>) -> u64 {
     v[v.len() / 2]
 }
 
+/// Where the reward of a block waits until it matures. There are
+/// `reward_maturity` such slots, used in rotation: the block at `height` uses
+/// slot `height % reward_maturity`, which is free again by then because its
+/// previous occupant, the block `reward_maturity` earlier, has just matured.
+///
+/// A slot is an ordinary account that nobody can spend from: its address is a
+/// hash under a tag that no public key hashes to.
+pub fn reward_slot(slot: u64) -> Address {
+    Address(tagged("eonproof/reward-slot", &[&slot.to_be_bytes()]).0)
+}
+
+/// Books the reward of the block at `height`.
+///
+/// Without a maturity period the miner is credited at once. With one, the
+/// reward goes into this height's slot, and what the slot held (the reward of
+/// the block `reward_maturity` earlier) is paid to `matured_miner`, the miner
+/// of that earlier block. Coins are only ever moved, never created or lost:
+/// anything sent to a slot by mistake is paid out with the reward it sits beside.
+pub fn pay_reward(
+    params: &ChainParams,
+    state: &mut State,
+    height: u64,
+    miner: &Address,
+    reward: u64,
+    matured_miner: Option<&Address>,
+) -> Result<(), BlockError> {
+    let credit = |state: &mut State, to: &Address, amount: u64| -> Result<(), BlockError> {
+        let mut account = state.account(to);
+        account.balance = account.balance.checked_add(amount).ok_or(BlockError::RewardOverflow)?;
+        state.set(*to, account);
+        Ok(())
+    };
+    let maturity = params.reward_maturity;
+    if maturity == 0 {
+        return credit(state, miner, reward);
+    }
+    let slot = reward_slot(height % maturity);
+    if height > maturity {
+        let to = matured_miner.ok_or(BlockError::MissingMaturedMiner)?;
+        // Empty the slot before crediting, so the books balance even if the
+        // matured miner's address is the slot itself.
+        let mut held = state.account(&slot);
+        let payout = held.balance;
+        held.balance = 0;
+        state.set(slot, held);
+        credit(state, to, payout)?;
+    }
+    credit(state, &slot, reward)
+}
+
 /// Applies a block's transactions and reward to `parent_state`.
+/// `matured_miner` is the miner of the block `reward_maturity` below this one,
+/// when there is such a block (see `Chain::matured_miner`).
 pub fn execute_block(
     params: &ChainParams,
     parent_state: &State,
     height: u64,
     miner: &Address,
     txs: &[Tx],
+    matured_miner: Option<&Address>,
 ) -> Result<State, BlockError> {
     let mut state = parent_state.clone();
     let mut reward = params.subsidy(height);
@@ -136,9 +192,7 @@ pub fn execute_block(
         let fee = apply_tx(&mut state, tx, params).map_err(|error| BlockError::BadTx { index, error })?;
         reward = reward.checked_add(fee).ok_or(BlockError::RewardOverflow)?;
     }
-    let mut account = state.account(miner);
-    account.balance = account.balance.checked_add(reward).ok_or(BlockError::RewardOverflow)?;
-    state.set(*miner, account);
+    pay_reward(params, &mut state, height, miner, reward, matured_miner)?;
     Ok(state)
 }
 
@@ -273,6 +327,35 @@ impl Chain {
         self.median_time_past(&self.tip_hash()).saturating_add(1)
     }
 
+    /// The miner whose reward matures in a block at `height` built on
+    /// `parent`: the miner of that block's ancestor `reward_maturity` below
+    /// it. `None` while the chain is younger than the maturity period, or when
+    /// there is no maturity period.
+    pub fn matured_miner(&self, parent: &Hash32, height: u64) -> Result<Option<Address>, BlockError> {
+        let maturity = self.params.reward_maturity;
+        if maturity == 0 || height <= maturity {
+            return Ok(None);
+        }
+        let target = height - maturity;
+        let mut cursor = *parent;
+        loop {
+            let entry = self.entries.get(&cursor).ok_or(BlockError::MissingMaturedMiner)?;
+            if entry.header.height < target {
+                return Err(BlockError::MissingMaturedMiner);
+            }
+            if entry.header.height == target {
+                return Ok(Some(entry.header.miner));
+            }
+            // Once the walk reaches the main chain, the rest of the way is the main chain.
+            if self.main_hash_at(entry.header.height) == Some(cursor) {
+                let hash = self.main_hash_at(target).ok_or(BlockError::MissingMaturedMiner)?;
+                let found = self.entries.get(&hash).ok_or(BlockError::MissingMaturedMiner)?;
+                return Ok(Some(found.header.miner));
+            }
+            cursor = entry.header.prev_hash;
+        }
+    }
+
     pub fn next_difficulty(&self) -> u64 {
         let tip = self.tip_header();
         next_difficulty(&self.params, tip.height, tip.timestamp)
@@ -308,7 +391,8 @@ impl Chain {
         if Block::tx_root(&block.txs) != header.tx_root {
             return Err(BlockError::BadTxRoot);
         }
-        let state = execute_block(&self.params, parent_state, header.height, &header.miner, &block.txs)?;
+        let matured = self.matured_miner(&header.prev_hash, header.height)?;
+        let state = execute_block(&self.params, parent_state, header.height, &header.miner, &block.txs, matured.as_ref())?;
         if state.root_hash() != header.state_root {
             return Err(BlockError::BadStateRoot);
         }

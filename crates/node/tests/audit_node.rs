@@ -201,7 +201,7 @@ fn mine_on(chain: &mut Chain, miner: Address, ts: u64) -> Block {
 fn mine_with_txs(chain: &mut Chain, txs: Vec<Tx>, miner: Address, ts: u64) -> Block {
     let params = chain.params().clone();
     let height = chain.height() + 1;
-    let state = execute_block(&params, chain.tip_state(), height, &miner, &txs).unwrap();
+    let state = execute_block(&params, chain.tip_state(), height, &miner, &txs, None).unwrap();
     let header = BlockHeader {
         version: BLOCK_VERSION,
         chain_id: params.chain_id,

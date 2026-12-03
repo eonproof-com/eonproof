@@ -337,6 +337,8 @@ overwritten.
 | `min_fee_per_byte` | 1 base unit | same |
 | `max_future_drift` | 120 s | same |
 | `max_reorg_depth` | 1,000 blocks | same |
+| `reward_maturity` | 500 blocks (about 16 h 40 min) | 0 (paid at once) |
+| Genesis allocation | none, and `init` refuses one | allowed, for test balances |
 
 **Supply.** The standard schedule is Bitcoin's shape at a different block
 time: the reward halves every four years and reaches zero after 30 halvings,
@@ -348,12 +350,35 @@ way to create coins: a block's state root commits to balances after crediting
 exactly `subsidy(height)` plus the fees paid in that block. After the last
 halving, miners are paid by fees alone.
 
-A genesis allocation (`alloc`) adds to the total, and `init` prints the
-resulting maximum. Whether a real network has one is not decided.
+**Fair launch.** A standard network has no genesis allocation and no
+developer share of block rewards: every coin is mined, by whoever mines it.
+`init` refuses `--alloc` without `--dev`. (The consensus code still supports
+`alloc`, because test networks need balances to exist at genesis; it counts
+towards `max_supply`, which `init` prints.)
+
+**Reward maturity.** A block's reward (new coins plus the fees it collected)
+cannot be spent for `reward_maturity` blocks, so that coins minted by a block
+which is reorganised away within that many blocks have not already been spent
+onward. A deeper reorganisation can still undo rewards that were spent; as in
+Bitcoin, maturity makes that expensive, not impossible. The rule
+is implemented without a new kind of state: there are `reward_maturity`
+*slot* accounts, `reward_slot(i)`, whose addresses are hashes under the tag
+`eonproof/reward-slot` (no public key hashes to them, so nothing can be spent
+from them). The block at height `h`:
+
+1. if `h > reward_maturity`, pays the whole balance of slot `h mod
+   reward_maturity` to the miner of its ancestor at height `h -
+   reward_maturity` (`Chain::matured_miner`), which empties the slot;
+2. credits its own reward to that same slot.
+
+Because the state root commits to every balance, a block that pays the wrong
+miner, pays early, or pays a different amount has a wrong state root and is
+rejected. Coins sent to a slot by mistake are paid out with the reward they
+sit beside; nothing is created or destroyed. A miner's visible balance
+therefore trails its mining by `reward_maturity` blocks.
 
 Still open for a real network: the initial difficulty (set it from the hash
-power expected at launch), a maturity period for mining rewards, and the
-launch plan.
+power expected at launch) and the launch plan.
 
 ## 12. Not in this version
 

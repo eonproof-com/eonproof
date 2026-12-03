@@ -29,12 +29,16 @@ USAGE
   eonproof <command> [options]
 
 NETWORK SETUP
-  init --out FILE [--name NAME] [--chain-id N] [--alloc ADDRESS=COINS]... [--dev]
+  init --out FILE [--name NAME] [--chain-id N]
+       [--dev [--alloc ADDRESS=COINS]... [--reward-maturity BLOCKS]]
       Create a chain specification for a new network. Every node on the
       network must use an identical copy of this file. The default economics
       are a block every 2 minutes paying 10 EPROOF, halving every 1,050,000
-      blocks, for at most 21 million EPROOF. --dev makes a fast local test
-      network instead (a block every 10 seconds).
+      blocks, for at most 21 million EPROOF, with no coins at genesis and
+      mining rewards spendable after 500 blocks. --dev makes a fast local
+      test network instead (a block every 10 seconds, rewards spendable at
+      once), where --alloc may create test balances at genesis and
+      --reward-maturity sets a waiting period to test with.
 
 RUNNING A NODE
   node --chain FILE [--data DIR] [--listen ADDR] [--peer ADDR[@NODEID]]...
@@ -211,7 +215,7 @@ fn scheme_arg(args: &Args) -> Result<Scheme, String> {
 }
 
 fn cmd_init(args: &Args) -> Result<(), String> {
-    args.allow(&["out", "name", "chain-id", "alloc", "dev"])?;
+    args.allow(&["out", "name", "chain-id", "alloc", "dev", "reward-maturity"])?;
     let out = PathBuf::from(args.require("out")?);
     if out.exists() {
         return Err(format!("{} already exists", out.display()));
@@ -229,6 +233,18 @@ fn cmd_init(args: &Args) -> Result<(), String> {
             u32::from_be_bytes(bytes)
         }
     };
+    if let Some(text) = args.get("reward-maturity") {
+        if !dev {
+            return Err("--reward-maturity is only for test networks (add --dev); a standard network uses 500 blocks".into());
+        }
+        params.reward_maturity = text.parse().map_err(|_| "--reward-maturity must be a number of blocks".to_string())?;
+    }
+    // A network meant to carry value starts with nothing: every coin is mined.
+    if !dev && !args.all("alloc").is_empty() {
+        return Err("--alloc is only for test networks (add --dev). A standard network has no genesis \
+                    allocation: every coin is mined."
+            .into());
+    }
     for entry in args.all("alloc") {
         let (address, coins) = entry.split_once('=').ok_or("--alloc expects ADDRESS=COINS")?;
         let address = Address::parse(address).map_err(|e| format!("--alloc address: {e}"))?;
@@ -248,6 +264,9 @@ fn cmd_init(args: &Args) -> Result<(), String> {
     let allocated: u128 = params.alloc.iter().map(|(_, amount)| u128::from(*amount)).sum();
     let supply = u64::try_from(params.max_supply()).map_err(|_| "supply does not fit in 64 bits".to_string())?;
     println!("maximum supply {} EPROOF, of which {} allocated at genesis", format_coins(supply), format_coins(allocated as u64));
+    if params.reward_maturity > 0 {
+        println!("mining rewards can be spent {} blocks after they are mined", params.reward_maturity);
+    }
     if dev {
         println!("This is a development network (--dev): fast blocks, test economics. Not for real value.");
     }

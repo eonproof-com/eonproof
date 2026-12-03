@@ -269,6 +269,7 @@ impl Explorer {
             "block_time_secs": params.block_time,
             "next_reward_coins": format_coins(params.subsidy(status.height + 1)),
             "min_fee_per_byte": params.min_fee_per_byte,
+            "reward_maturity_blocks": params.reward_maturity,
             "pending_transactions": status.mempool_txs,
             "peers": status.peers,
             "indexed_blocks": indexed,
@@ -336,6 +337,8 @@ impl Explorer {
             "subsidy_coins": format_coins(subsidy),
             "fees_coins": format_coins(fees),
             "reward_coins": format_coins(subsidy.saturating_add(fees)),
+            // The height at which the miner can spend this block's reward.
+            "reward_spendable_height": h.height.saturating_add(self.client.params.reward_maturity),
             "transactions": block.txs.iter().map(|tx| tx_summary(tx, h.height, h.timestamp)).collect::<Vec<_>>(),
         }))
     }
