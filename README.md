@@ -13,7 +13,9 @@ withstand an attacker with a large quantum computer.
 | Wallet files | AES-256-GCM, key derived with PBKDF2-HMAC-SHA512 | 256-bit symmetric cryptography. |
 
 The currency's ticker is **EPROOF**. One EPROOF divides into 100,000,000
-base units.
+base units. Supply is capped at 21 million: a block every 2 minutes pays
+10 EPROOF, and the reward halves every 1,050,000 blocks (about four years).
+There are no smart contracts; the chain does payments and key changes only.
 
 **Status: audit-ready prototype, not production.** It has an extensive test
 suite and has been through internal adversarial review, but it has not had an
@@ -39,8 +41,10 @@ alias eonproof=target/release/eonproof
 eonproof keygen --out alice.wallet.json
 eonproof keygen --out miner.wallet.json
 
-# 2. A new network, giving Alice 1000 coins at genesis.
-eonproof init --out chain.json --name mynet \
+# 2. A new local test network (--dev: a block every 10 seconds, test
+#    economics), giving Alice 1000 EPROOF at genesis. Without --dev, `init`
+#    uses the real economics: 2-minute blocks and the 21 million cap.
+eonproof init --out chain.json --name mynet --dev \
     --alloc "$(eonproof address --wallet alice.wallet.json)=1000"
 
 # 3. A mining node, and a second node that connects to it.

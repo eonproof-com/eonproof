@@ -9,6 +9,11 @@ use crate::sig::Address;
 /// Base units per coin.
 pub const COIN: u64 = 100_000_000;
 
+/// The supply cap of a network using the standard economics, in base units:
+/// 21 million coins. Mining issues slightly less than this in total, because
+/// each halving rounds the reward down to a whole base unit.
+pub const MAX_SUPPLY: u64 = 21_000_000 * COIN;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChainParams {
     /// Signed into every transaction, so a transaction for one network is not
@@ -58,7 +63,35 @@ impl std::fmt::Display for ParamsError {
 impl std::error::Error for ParamsError {}
 
 impl ChainParams {
-    /// A local development network. `genesis_time` should be the moment the
+    /// The standard economics, for a network meant to carry value.
+    ///
+    /// A block every two minutes pays 10 coins, and the reward halves every
+    /// 1,050,000 blocks (about four years), so no more than 21 million coins
+    /// can ever be mined (`MAX_SUPPLY`). `genesis_time` should be the moment
+    /// the network is created: difficulty follows an absolute schedule from it.
+    pub fn standard(genesis_time: u64) -> ChainParams {
+        ChainParams {
+            chain_id: 7700,
+            genesis_time,
+            block_time: 120,
+            initial_difficulty: 1 << 24,
+            min_difficulty: 1 << 16,
+            // Twelve hours (360 blocks) off schedule doubles or halves the difficulty.
+            difficulty_half_life: 12 * 3600,
+            initial_subsidy: 10 * COIN,
+            halving_interval: 1_050_000,
+            max_block_bytes: 2 * 1024 * 1024,
+            max_tx_bytes: 100 * 1024,
+            min_fee_per_byte: 1,
+            max_future_drift: 120,
+            max_reorg_depth: 1000,
+            alloc: Vec::new(),
+            checkpoints: Vec::new(),
+        }
+    }
+
+    /// A local development network: fast blocks and large rewards, for
+    /// testing. Not the economics of a real network; see `standard`. `genesis_time` should be the moment the
     /// network is created: difficulty follows an absolute schedule from it.
     pub fn dev(genesis_time: u64) -> ChainParams {
         ChainParams {
@@ -136,6 +169,29 @@ impl ChainParams {
         if halvings >= 64 { 0 } else { self.initial_subsidy >> halvings }
     }
 
+    /// Everything mining will ever issue, in base units: the sum of the block
+    /// reward over every height. Exact, not an estimate.
+    pub fn max_issuance(&self) -> u128 {
+        let interval = u128::from(self.halving_interval);
+        let mut total: u128 = 0;
+        for halvings in 0..64u32 {
+            let reward = u128::from(self.initial_subsidy >> halvings);
+            if reward == 0 {
+                break;
+            }
+            // The first era is one block short: the genesis block mints nothing.
+            let blocks = if halvings == 0 { interval - 1 } else { interval };
+            total += reward * blocks;
+        }
+        total
+    }
+
+    /// The most coins that can ever exist on this network, in base units:
+    /// the genesis allocation plus everything mining will issue.
+    pub fn max_supply(&self) -> u128 {
+        self.alloc.iter().map(|(_, amount)| u128::from(*amount)).sum::<u128>() + self.max_issuance()
+    }
+
     /// Commitment to every parameter; placed in the genesis block so that it
     /// is part of the genesis hash.
     pub fn digest(&self) -> Hash32 {
@@ -162,5 +218,64 @@ impl ChainParams {
         // Checkpoints are local policy about which history to accept, not part
         // of the network's identity, so they are deliberately left out.
         tagged("eonproof/params", &[&w.finish()])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_economics_cap_supply_at_21_million() {
+        let p = ChainParams::standard(1_800_000_000);
+        p.validate().unwrap();
+        assert_eq!((p.block_time, p.initial_subsidy, p.halving_interval), (120, 10 * COIN, 1_050_000));
+
+        // Never more than the cap, and short of it only by halving round-off and the genesis block.
+        let issued = p.max_issuance();
+        assert!(issued <= u128::from(MAX_SUPPLY));
+        assert!(u128::from(MAX_SUPPLY) - issued < u128::from(11 * COIN), "issuance {issued} is far below the cap");
+        assert_eq!(p.max_supply(), issued);
+
+        // The reward schedule: 10, 5, 2.5, ... and eventually nothing, forever.
+        assert_eq!(p.subsidy(0), 0);
+        assert_eq!(p.subsidy(1), 10 * COIN);
+        assert_eq!(p.subsidy(1_049_999), 10 * COIN);
+        assert_eq!(p.subsidy(1_050_000), 5 * COIN);
+        assert_eq!(p.subsidy(2 * 1_050_000), 250_000_000);
+        assert_eq!(p.subsidy(29 * 1_050_000), 1);
+        assert_eq!(p.subsidy(30 * 1_050_000), 0);
+        assert_eq!(p.subsidy(u64::MAX), 0);
+        // About four years per halving.
+        let years = (p.halving_interval * p.block_time) as f64 / (365.25 * 86_400.0);
+        assert!((3.9..4.1).contains(&years));
+    }
+
+    /// `max_issuance` agrees with adding up `subsidy` height by height.
+    #[test]
+    fn max_issuance_matches_the_reward_schedule() {
+        let mut p = ChainParams::dev(1_800_000_000);
+        p.initial_subsidy = 1000;
+        p.halving_interval = 7;
+        let mut sum: u128 = 0;
+        for height in 0..1000 {
+            sum += u128::from(p.subsidy(height));
+        }
+        assert_eq!(p.subsidy(999), 0);
+        assert_eq!(p.max_issuance(), sum);
+
+        // A genesis allocation counts towards the total supply.
+        p.alloc = vec![(Address([1; 32]), 500), (Address([2; 32]), 250)];
+        assert_eq!(p.max_supply(), sum + 750);
+
+        // The era-by-era sum is exact for the standard schedule too.
+        let standard = ChainParams::standard(1_800_000_000);
+        let mut by_era: u128 = 0;
+        for era in 0..64u64 {
+            let first = (era * standard.halving_interval).max(1);
+            let blocks = (era + 1) * standard.halving_interval - first;
+            by_era += u128::from(standard.subsidy(first)) * u128::from(blocks);
+        }
+        assert_eq!(standard.max_issuance(), by_era);
     }
 }

@@ -325,19 +325,35 @@ overwritten.
 
 ## 11. Parameters (`params.rs`)
 
-| Parameter | Development default |
-|---|---|
-| `block_time` | 10 s |
-| `difficulty_half_life` | 600 s |
-| `initial_difficulty` / `min_difficulty` | 2^18 / 2^12 hashes |
-| `initial_subsidy` / `halving_interval` | 50 coins / 2,100,000 blocks |
-| `max_block_bytes` / `max_tx_bytes` | 2 MiB / 100 KiB |
-| `min_fee_per_byte` | 1 base unit |
-| `max_future_drift` | 120 s |
-| `max_reorg_depth` | 1,000 blocks |
+| Parameter | Standard (`init`) | Development (`init --dev`) |
+|---|---|---|
+| `block_time` | 120 s | 10 s |
+| `difficulty_half_life` | 12 h | 600 s |
+| `initial_difficulty` / `min_difficulty` | 2^24 / 2^16 hashes | 2^18 / 2^12 hashes |
+| `initial_subsidy` | 10 EPROOF | 50 |
+| `halving_interval` | 1,050,000 blocks (about 4 years) | 2,100,000 blocks |
+| Most that mining can ever issue | 20,999,989.8635 EPROOF | about 210 million |
+| `max_block_bytes` / `max_tx_bytes` | 2 MiB / 100 KiB | same |
+| `min_fee_per_byte` | 1 base unit | same |
+| `max_future_drift` | 120 s | same |
+| `max_reorg_depth` | 1,000 blocks | same |
 
-These are development values. Parameters for a real network (block time,
-initial difficulty, issuance) are economic decisions that have not been made.
+**Supply.** The standard schedule is Bitcoin's shape at a different block
+time: the reward halves every four years and reaches zero after 30 halvings,
+so issuance is a finite sum, `ChainParams::max_issuance`, which is computed
+exactly and tested to be at most `MAX_SUPPLY` (21,000,000 EPROOF). It falls
+about 10.14 EPROOF short of the round number because the genesis block mints
+nothing and each halving rounds down to a whole base unit. There is no other
+way to create coins: a block's state root commits to balances after crediting
+exactly `subsidy(height)` plus the fees paid in that block. After the last
+halving, miners are paid by fees alone.
+
+A genesis allocation (`alloc`) adds to the total, and `init` prints the
+resulting maximum. Whether a real network has one is not decided.
+
+Still open for a real network: the initial difficulty (set it from the hash
+power expected at launch), a maturity period for mining rewards, and the
+launch plan.
 
 ## 12. Not in this version
 

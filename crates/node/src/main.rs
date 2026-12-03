@@ -29,9 +29,12 @@ USAGE
   eonproof <command> [options]
 
 NETWORK SETUP
-  init --out FILE [--name NAME] [--chain-id N] [--alloc ADDRESS=COINS]...
+  init --out FILE [--name NAME] [--chain-id N] [--alloc ADDRESS=COINS]... [--dev]
       Create a chain specification for a new network. Every node on the
-      network must use an identical copy of this file.
+      network must use an identical copy of this file. The default economics
+      are a block every 2 minutes paying 10 EPROOF, halving every 1,050,000
+      blocks, for at most 21 million EPROOF. --dev makes a fast local test
+      network instead (a block every 10 seconds).
 
 RUNNING A NODE
   node --chain FILE [--data DIR] [--listen ADDR] [--peer ADDR[@NODEID]]...
@@ -70,7 +73,7 @@ struct Args {
 }
 
 /// Options that are flags and take no value.
-const FLAGS: &[&str] = &["quiet", "help", "verify"];
+const FLAGS: &[&str] = &["quiet", "help", "verify", "dev"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Args, String> {
@@ -208,12 +211,14 @@ fn scheme_arg(args: &Args) -> Result<Scheme, String> {
 }
 
 fn cmd_init(args: &Args) -> Result<(), String> {
-    args.allow(&["out", "name", "chain-id", "alloc"])?;
+    args.allow(&["out", "name", "chain-id", "alloc", "dev"])?;
     let out = PathBuf::from(args.require("out")?);
     if out.exists() {
         return Err(format!("{} already exists", out.display()));
     }
-    let mut params = ChainParams::dev(unix_now());
+    // Standard economics unless a fast local test network is asked for.
+    let dev = args.flag("dev");
+    let mut params = if dev { ChainParams::dev(unix_now()) } else { ChainParams::standard(unix_now()) };
     params.chain_id = match args.get("chain-id") {
         Some(text) => text.parse().map_err(|_| "--chain-id must be a number below 4294967296".to_string())?,
         None => {
@@ -234,6 +239,18 @@ fn cmd_init(args: &Args) -> Result<(), String> {
     let genesis = eonproof_core::chain::genesis_block(&params).0.hash();
     println!("wrote {}", out.display());
     println!("chain id {}   genesis {genesis}", params.chain_id);
+    println!(
+        "block every {} s, reward {} EPROOF, halving every {} blocks",
+        params.block_time,
+        format_coins(params.initial_subsidy),
+        params.halving_interval
+    );
+    let allocated: u128 = params.alloc.iter().map(|(_, amount)| u128::from(*amount)).sum();
+    let supply = u64::try_from(params.max_supply()).map_err(|_| "supply does not fit in 64 bits".to_string())?;
+    println!("maximum supply {} EPROOF, of which {} allocated at genesis", format_coins(supply), format_coins(allocated as u64));
+    if dev {
+        println!("This is a development network (--dev): fast blocks, test economics. Not for real value.");
+    }
     println!("Start the first node soon: difficulty follows a schedule that began when this file was created.");
     Ok(())
 }
