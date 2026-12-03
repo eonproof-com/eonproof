@@ -1,0 +1,215 @@
+//! Multi-node tests over real TCP connections on localhost.
+
+use eonproof::node::{self, BlockRef, NodeConfig, NodeHandle, unix_now};
+use eonproof_core::params::{COIN, ChainParams};
+use eonproof_core::sig::{Address, Scheme, SecretKey};
+use eonproof_core::tx::Tx;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// Parameters under which mining is nearly instant: the genesis is dated in
+/// the past, so the chain is "behind schedule" and stays at minimum difficulty.
+fn fast_params() -> ChainParams {
+    let mut p = ChainParams::dev(unix_now() - 1_000_000);
+    p.chain_id = 424242;
+    p.initial_difficulty = 64;
+    p.min_difficulty = 64;
+    p
+}
+
+fn local() -> Option<SocketAddr> {
+    Some("127.0.0.1:0".parse().unwrap())
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("eonproof-net-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn wait_for(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < timeout, "timed out waiting for: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn miner_addr() -> Address {
+    Address([0x11; 32])
+}
+
+fn start(params: &ChainParams, configure: impl FnOnce(&mut NodeConfig)) -> NodeHandle {
+    let mut config = NodeConfig::new(params.clone());
+    config.listen = local();
+    configure(&mut config);
+    node::start(config).unwrap()
+}
+
+#[test]
+fn nodes_sync_relay_transactions_and_agree_on_balances() {
+    let alice = SecretKey::generate(Scheme::HybridEd25519MlDsa65).unwrap();
+    let alice_addr = alice.public_key().unwrap().address();
+    let bob_addr = Address([0x22; 32]);
+    let mut params = fast_params();
+    params.alloc = vec![(alice_addr, 100 * COIN)];
+
+    // A mines alone for a while.
+    let a = start(&params, |c| c.mine_to = Some(miner_addr()));
+    wait_for("A to mine some blocks", Duration::from_secs(30), || a.status().unwrap().height >= 5);
+
+    // B and C join later; C only knows B, so everything C learns is relayed.
+    let b = start(&params, |c| c.peers = vec![a.p2p_addr.unwrap().into()]);
+    let c = start(&params, |c| c.peers = vec![b.p2p_addr.unwrap().into()]);
+    wait_for("B and C to connect", Duration::from_secs(20), || {
+        b.status().unwrap().peers == 2 && c.status().unwrap().peers == 1
+    });
+    wait_for("C to catch up through B", Duration::from_secs(30), || {
+        let (sa, sc) = (a.status().unwrap(), c.status().unwrap());
+        sc.height + 3 >= sa.height && sc.height >= 5
+    });
+    assert_eq!(a.status().unwrap().genesis, c.status().unwrap().genesis);
+
+    // Alice submits a payment to C, which does not mine: it must travel C -> B -> A.
+    let info = c.account(alice_addr).unwrap();
+    assert_eq!(info.balance, 100 * COIN);
+    assert!(!info.key_known);
+    let fee = 10_000;
+    let tx = Tx::transfer(params.chain_id, &alice, alice_addr, info.next_nonce, fee, bob_addr, 7 * COIN, true).unwrap();
+    let id = c.submit_tx(tx.clone()).unwrap();
+    assert_eq!(id, tx.id());
+    // Submitting twice is harmless.
+    assert_eq!(c.submit_tx(tx).unwrap(), id);
+
+    wait_for("the payment to be mined and seen by every node", Duration::from_secs(30), || {
+        [&a, &b, &c].iter().all(|n| n.account(bob_addr).unwrap().balance == 7 * COIN)
+    });
+    for n in [&a, &b, &c] {
+        let alice_info = n.account(alice_addr).unwrap();
+        assert_eq!(alice_info.balance, 93 * COIN - fee);
+        assert_eq!(alice_info.nonce, 1);
+        assert_eq!(alice_info.key_scheme, Some(Scheme::HybridEd25519MlDsa65));
+    }
+
+    // An invalid transaction is refused with a reason and changes nothing.
+    let overdraft = Tx::transfer(params.chain_id, &alice, alice_addr, 1, fee, bob_addr, 1000 * COIN, false).unwrap();
+    let err = c.submit_tx(overdraft).unwrap_err();
+    assert!(err.contains("balance"), "unexpected error: {err}");
+
+    // Blocks can be fetched by height and by hash, and agree across nodes.
+    let block = a.block(BlockRef::Height(3)).unwrap().unwrap();
+    wait_for("C to have block 3", Duration::from_secs(10), || c.block(BlockRef::Height(3)).unwrap().is_some());
+    assert_eq!(c.block(BlockRef::Hash(block.hash())).unwrap().unwrap(), block);
+    assert!(a.block(BlockRef::Height(u64::MAX)).unwrap().is_none());
+
+    for n in [a, b, c] {
+        n.stop();
+    }
+}
+
+#[test]
+fn chain_survives_a_restart() {
+    let params = fast_params();
+    let dir = temp_dir("restart");
+    let a = start(&params, |c| {
+        c.data_dir = Some(dir.clone());
+        c.mine_to = Some(miner_addr());
+    });
+    wait_for("blocks", Duration::from_secs(30), || a.status().unwrap().height >= 10);
+    let node_id = a.status().unwrap().node_id;
+    a.stop();
+
+    // Restart without mining: the chain and the node identity come back from disk.
+    let a = start(&params, |c| c.data_dir = Some(dir.clone()));
+    let status = a.status().unwrap();
+    assert!(status.height >= 10);
+    assert_eq!(status.node_id, node_id);
+    let reward = a.account(miner_addr()).unwrap().balance;
+    assert_eq!(reward, status.height * 50 * COIN);
+    let tip = status.tip;
+    a.stop();
+
+    // A truncated block file (crash mid-write) loses only the torn block.
+    let log = dir.join("blocks.log");
+    let bytes = std::fs::read(&log).unwrap();
+    std::fs::write(&log, &bytes[..bytes.len() - 20]).unwrap();
+    let a = start(&params, |c| c.data_dir = Some(dir.clone()));
+    let after = a.status().unwrap();
+    assert_eq!(after.height, status.height - 1);
+    assert_ne!(after.tip, tip);
+    a.stop();
+}
+
+#[test]
+fn nodes_on_different_networks_refuse_each_other() {
+    let params = fast_params();
+    let mut other = params.clone();
+    other.initial_subsidy += 1; // any difference in parameters is a different network
+    let a = start(&params, |_| {});
+    let b = start(&other, |c| c.peers = vec![a.p2p_addr.unwrap().into()]);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(a.status().unwrap().peers, 0);
+    assert_eq!(b.status().unwrap().peers, 0);
+    assert_ne!(a.status().unwrap().genesis, b.status().unwrap().genesis);
+    a.stop();
+    b.stop();
+}
+
+/// Two nodes built separate histories far longer than the finality depth. When
+/// they meet, the one with less work must verify the other's headers, rebuild
+/// the heavier chain beside its own, and switch.
+#[test]
+fn a_node_adopts_a_heavier_chain_that_forks_below_its_finality_depth() {
+    let mut params = fast_params();
+    params.max_reorg_depth = 3;
+    let (dir_a, dir_b) = (temp_dir("heavy"), temp_dir("light"));
+
+    let mine_to_height = |dir: &PathBuf, height: u64, miner: Address| {
+        let n = start(&params, |c| {
+            c.data_dir = Some(dir.clone());
+            c.mine_to = Some(miner);
+        });
+        wait_for("mining", Duration::from_secs(60), || n.status().unwrap().height >= height);
+        n.stop();
+    };
+    mine_to_height(&dir_b, 10, Address([0xbb; 32]));
+    // Mine A well past wherever B stopped.
+    let b_height = {
+        let b = start(&params, |c| c.data_dir = Some(dir_b.clone()));
+        let h = b.status().unwrap().height;
+        b.stop();
+        h
+    };
+    mine_to_height(&dir_a, b_height + 40, Address([0xaa; 32]));
+
+    let a = start(&params, |c| c.data_dir = Some(dir_a.clone()));
+    let b = start(&params, |c| {
+        c.data_dir = Some(dir_b.clone());
+        c.peers = vec![a.p2p_addr.unwrap().into()];
+    });
+    let target = a.status().unwrap();
+    assert!(target.total_work > b.status().unwrap().total_work);
+    assert_ne!(b.block(BlockRef::Height(1)).unwrap().unwrap().hash(), a.block(BlockRef::Height(1)).unwrap().unwrap().hash());
+
+    wait_for("B to switch to A's chain", Duration::from_secs(60), || b.status().unwrap().tip == target.tip);
+    assert_eq!(b.status().unwrap().height, target.height);
+    assert_eq!(b.account(Address([0xbb; 32])).unwrap().balance, 0, "B's own rewards were on the abandoned chain");
+    assert_eq!(b.account(Address([0xaa; 32])).unwrap().balance, target.height * 50 * COIN);
+    // A, which had the heavier chain all along, is unmoved.
+    assert_eq!(a.status().unwrap().tip, target.tip);
+    let backups = std::fs::read_dir(&dir_b)
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("blocks.replaced."))
+        .count();
+    assert_eq!(backups, 1, "the replaced chain is kept as a backup");
+    assert!(!dir_b.join("blocks.candidate.log").exists(), "no leftover download file");
+    a.stop();
+    b.stop();
+
+    // The switch is durable.
+    let b = start(&params, |c| c.data_dir = Some(dir_b.clone()));
+    assert_eq!(b.status().unwrap().tip, target.tip);
+    b.stop();
+}

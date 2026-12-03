@@ -1,0 +1,907 @@
+//! A read-only block explorer served as plain HTML.
+//!
+//! It is a separate listener from the wallet interface (`rpc`), because the two
+//! have opposite audiences: the wallet interface accepts transactions and must
+//! stay private, while the explorer only shows public chain data and is meant
+//! to be opened in a browser. It accepts nothing but `GET`, never changes node
+//! state, and its pages contain no scripts.
+//!
+//! ```text
+//! GET /                    network summary and recent blocks (?before=HEIGHT pages back)
+//! GET /block/<height|hash> one block and its transactions
+//! GET /tx/<id>             one confirmed transaction
+//! GET /address/<address>   balance, key scheme and recent transactions
+//! GET /search?q=...        height, block hash, transaction id or address
+//! ```
+//!
+//! The same data is available as JSON for a separate web front end (the one in
+//! `explorer/`), under `/api`:
+//!
+//! ```text
+//! GET /api/status                    tip, difficulty, parameters, index progress
+//! GET /api/blocks?before=H&limit=N   block summaries, newest first (N <= 100)
+//! GET /api/block/<height|hash>       a block with its transactions
+//! GET /api/tx/<id>                   a confirmed transaction
+//! GET /api/address/<address>         balance, key scheme, recent transactions
+//! GET /api/search?q=...              {"type": "block"|"tx"|"address", "value": ...}
+//! ```
+//!
+//! Amounts are given as decimal strings (`*_coins`), because base units can
+//! exceed what a JavaScript number holds exactly.
+//!
+//! Transactions and addresses are found through an index the explorer builds
+//! by reading main-chain blocks from the node. The index is a convenience, not
+//! a source of truth: every page re-reads the blocks it shows from the node
+//! and checks that they still say what the index claimed, so a reorganisation
+//! can make an entry disappear but cannot make a page show stale data.
+
+use crate::node::{BlockRef, NodeClient, unix_now};
+use crate::rpc::{Handler, HttpRequest, Reply, format_coins, serve_http};
+use eonproof_core::block::Block;
+use eonproof_core::hash::Hash32;
+use eonproof_core::sig::Address;
+use eonproof_core::tx::{Tx, TxAction};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+const BLOCKS_PER_PAGE: u64 = 25;
+/// Most transactions listed on an address page.
+const ADDRESS_TXS_SHOWN: usize = 50;
+/// Blocks indexed per pass, so that a long catch-up never holds the index lock
+/// or monopolises the node for long.
+const INDEX_BATCH: u64 = 200;
+
+const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\
+X-Content-Type-Options: nosniff\r\n\
+Referrer-Policy: no-referrer\r\n\
+Cache-Control: no-store\r\n";
+
+/// What the index remembers about a main-chain block.
+#[derive(Clone)]
+struct BlockRow {
+    hash: Hash32,
+    timestamp: u64,
+    miner: Address,
+    difficulty: u64,
+    txs: u32,
+    size: u32,
+}
+
+/// Position of a transaction: block height and index within the block.
+type TxPos = (u64, u32);
+
+#[derive(Default)]
+struct Index {
+    /// Main-chain blocks; the position in the vector is the height.
+    blocks: Vec<BlockRow>,
+    by_tx: HashMap<Hash32, TxPos>,
+    /// Transactions an address sent or received, oldest first.
+    by_address: HashMap<Address, Vec<TxPos>>,
+}
+
+impl Index {
+    fn push(&mut self, block: &Block) {
+        let height = self.blocks.len() as u64;
+        for (i, tx) in block.txs.iter().enumerate() {
+            let pos = (height, i as u32);
+            self.by_tx.insert(tx.id(), pos);
+            let mut note = |addr: Address| {
+                let list = self.by_address.entry(addr).or_default();
+                if list.last() != Some(&pos) {
+                    list.push(pos);
+                }
+            };
+            note(tx.body.from);
+            if let TxAction::Transfer { to, .. } = &tx.body.action {
+                note(*to);
+            }
+        }
+        self.blocks.push(BlockRow {
+            hash: block.hash(),
+            timestamp: block.header.timestamp,
+            miner: block.header.miner,
+            difficulty: block.header.difficulty,
+            txs: block.txs.len() as u32,
+            size: block.encode().len() as u32,
+        });
+    }
+}
+
+/// Brings the index up to date with the node's main chain. Returns true if it
+/// stopped early because there is more to do.
+fn update_index(client: &NodeClient, index: &Mutex<Index>) -> bool {
+    let Ok(status) = client.status() else { return false };
+    // Drop blocks that are no longer on the main chain. Entries in the lookup
+    // maps that pointed at them are left behind and filtered when read.
+    loop {
+        let top = {
+            let Ok(guard) = index.lock() else { return false };
+            match guard.blocks.last() {
+                None => break,
+                Some(row) => (guard.blocks.len() as u64 - 1, row.hash),
+            }
+        };
+        match client.block(BlockRef::Height(top.0)) {
+            Err(_) => return false,
+            Ok(Some(block)) if block.hash() == top.1 => break,
+            Ok(_) => {
+                if let Ok(mut guard) = index.lock() {
+                    // Only pop if nothing changed while the lock was released.
+                    if guard.blocks.len() as u64 == top.0 + 1 {
+                        guard.blocks.pop();
+                    }
+                }
+            }
+        }
+    }
+    for _ in 0..INDEX_BATCH {
+        let (next, parent) = {
+            let Ok(guard) = index.lock() else { return false };
+            (guard.blocks.len() as u64, guard.blocks.last().map(|row| row.hash))
+        };
+        if next > status.height {
+            return false;
+        }
+        let Ok(Some(block)) = client.block(BlockRef::Height(next)) else { return false };
+        // The chain moved between reads; start over on the next pass.
+        if parent.is_some_and(|p| p != block.header.prev_hash) {
+            return true;
+        }
+        if let Ok(mut guard) = index.lock() {
+            if guard.blocks.len() as u64 == next {
+                guard.push(&block);
+            }
+        }
+    }
+    true
+}
+
+/// Starts the explorer. Returns the bound address and the server thread.
+pub fn serve(
+    addr: SocketAddr,
+    client: NodeClient,
+    network: String,
+    stop: Arc<AtomicBool>,
+) -> io::Result<(SocketAddr, JoinHandle<()>)> {
+    let index = Arc::new(Mutex::new(Index::default()));
+    {
+        let (client, index, stop) = (client.clone(), index.clone(), stop.clone());
+        thread::Builder::new().name("explorer-index".into()).spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                if !update_index(&client, &index) {
+                    thread::sleep(Duration::from_millis(500));
+                }
+            }
+        })?;
+    }
+    let explorer = Explorer { client, index, network };
+    let handler: Handler = Arc::new(move |request| explorer.reply(request));
+    // Requests carry no body.
+    serve_http(addr, stop, 0, "explorer", handler)
+}
+
+struct Explorer {
+    client: NodeClient,
+    index: Arc<Mutex<Index>>,
+    network: String,
+}
+
+/// A page, or the reason there is none.
+enum Page {
+    Html { title: String, body: String },
+    Json(Value),
+    Redirect(String),
+    NotFound(String),
+    BadRequest(String),
+    Unavailable,
+}
+
+impl Explorer {
+    fn reply(&self, request: Result<HttpRequest, u16>) -> Reply {
+        let page = match request {
+            Err(status) => return self.render(status, "Bad request", &notice("The request could not be read.")),
+            Ok(r) if r.method != "GET" => {
+                return self.render(405, "Not allowed", &notice("The explorer is read-only."));
+            }
+            Ok(r) if r.path.starts_with("/api/") => return self.api_reply(&r.path),
+            Ok(r) => self.route(&r.path),
+        };
+        match page {
+            Page::Json(value) => Reply::json(200, &value),
+            Page::Html { title, body } => self.render(200, &title, &body),
+            Page::Redirect(location) => {
+                // `location` is built only from values this module formatted itself.
+                let mut reply = self.render(302, "Redirect", "");
+                reply.extra_headers = format!("Location: {location}\r\n{SECURITY_HEADERS}");
+                reply
+            }
+            Page::NotFound(what) => self.render(404, "Not found", &notice(&what)),
+            Page::BadRequest(what) => self.render(400, "Bad request", &notice(&what)),
+            Page::Unavailable => self.render(503, "Unavailable", &notice("The node did not answer. Try again in a moment.")),
+        }
+    }
+
+    /// Answers an `/api` request. Every outcome, including errors, is JSON.
+    fn api_reply(&self, path: &str) -> Reply {
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+        let page = match segments.as_slice() {
+            ["api", "status"] => self.api_status(),
+            ["api", "blocks"] => self.api_blocks(query),
+            ["api", "block", which] => self.api_block(which),
+            ["api", "tx", id] => self.api_tx(id),
+            ["api", "address", addr] => self.api_address(addr),
+            ["api", "search"] => self.api_search(query),
+            _ => Page::NotFound("unknown endpoint".into()),
+        };
+        let (status, value) = match page {
+            Page::Json(value) => (200, value),
+            Page::NotFound(what) => (404, json!({ "error": what })),
+            Page::BadRequest(what) => (400, json!({ "error": what })),
+            Page::Unavailable => (503, json!({ "error": "the node did not answer" })),
+            Page::Html { .. } | Page::Redirect(_) => (500, json!({ "error": "internal error" })),
+        };
+        let mut reply = Reply::json(status, &value);
+        reply.extra_headers = "X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n".to_string();
+        reply
+    }
+
+    fn api_status(&self) -> Page {
+        let Ok(status) = self.client.status() else { return Page::Unavailable };
+        let Ok(indexed) = self.index.lock().map(|index| index.blocks.len() as u64) else { return Page::Unavailable };
+        let params = &self.client.params;
+        Page::Json(json!({
+            "network": self.network,
+            "chain_id": params.chain_id,
+            "height": status.height,
+            "tip": status.tip.to_hex(),
+            "genesis": status.genesis.to_hex(),
+            "next_difficulty": status.difficulty.to_string(),
+            "hash_rate": (status.difficulty / params.block_time.max(1)).to_string(),
+            "total_work": status.total_work.to_string(),
+            "block_time_secs": params.block_time,
+            "next_reward_coins": format_coins(params.subsidy(status.height + 1)),
+            "min_fee_per_byte": params.min_fee_per_byte,
+            "pending_transactions": status.mempool_txs,
+            "peers": status.peers,
+            "indexed_blocks": indexed,
+            "time": unix_now(),
+        }))
+    }
+
+    fn api_blocks(&self, query: &str) -> Page {
+        let before = query_value(query, "before").and_then(|v| v.parse::<u64>().ok());
+        let limit = query_value(query, "limit").and_then(|v| v.parse::<u64>().ok()).unwrap_or(BLOCKS_PER_PAGE).clamp(1, 100);
+        let Ok(index) = self.index.lock() else { return Page::Unavailable };
+        let end = before.unwrap_or(u64::MAX).min(index.blocks.len() as u64);
+        let start = end.saturating_sub(limit);
+        let blocks: Vec<Value> = (start..end)
+            .rev()
+            .map(|height| {
+                let row = &index.blocks[height as usize];
+                json!({
+                    "height": height,
+                    "hash": row.hash.to_hex(),
+                    "timestamp": row.timestamp,
+                    "miner": row.miner.to_string(),
+                    "difficulty": row.difficulty.to_string(),
+                    "transactions": row.txs,
+                    "size_bytes": row.size,
+                })
+            })
+            .collect();
+        Page::Json(json!({ "blocks": blocks, "indexed_blocks": index.blocks.len() }))
+    }
+
+    fn api_block(&self, which: &str) -> Page {
+        let reference = if let Ok(height) = which.parse::<u64>() {
+            BlockRef::Height(height)
+        } else if let Ok(hash) = Hash32::from_hex(which) {
+            BlockRef::Hash(hash)
+        } else {
+            return Page::BadRequest("expected a block height or a 64-digit block hash".into());
+        };
+        let by_height = matches!(reference, BlockRef::Height(_));
+        let block = match self.client.block(reference) {
+            Err(_) => return Page::Unavailable,
+            Ok(None) => return Page::NotFound("block not found".into()),
+            Ok(Some(block)) => block,
+        };
+        let Ok(status) = self.client.status() else { return Page::Unavailable };
+        let h = &block.header;
+        let on_main = by_height || self.main_chain_height(&block).is_some();
+        let fees = block.txs.iter().fold(0u64, |sum, tx| sum.saturating_add(tx.body.fee));
+        let subsidy = if h.height == 0 { 0 } else { self.client.params.subsidy(h.height) };
+        Page::Json(json!({
+            "height": h.height,
+            "hash": block.hash().to_hex(),
+            "prev_hash": if h.height == 0 { Value::Null } else { json!(h.prev_hash.to_hex()) },
+            "timestamp": h.timestamp,
+            "miner": if h.height == 0 { Value::Null } else { json!(h.miner.to_string()) },
+            "difficulty": h.difficulty.to_string(),
+            "nonce": h.nonce.to_string(),
+            "tx_root": h.tx_root.to_hex(),
+            "state_root": h.state_root.to_hex(),
+            "size_bytes": block.encode().len(),
+            "main_chain": on_main,
+            "confirmations": if on_main { status.height.saturating_sub(h.height) + 1 } else { 0 },
+            "has_next": on_main && h.height < status.height,
+            "subsidy_coins": format_coins(subsidy),
+            "fees_coins": format_coins(fees),
+            "reward_coins": format_coins(subsidy.saturating_add(fees)),
+            "transactions": block.txs.iter().map(|tx| tx_summary(tx, h.height, h.timestamp)).collect::<Vec<_>>(),
+        }))
+    }
+
+    fn api_tx(&self, id: &str) -> Page {
+        let Ok(id) = Hash32::from_hex(id) else {
+            return Page::BadRequest("expected a 64-digit transaction id".into());
+        };
+        let (block, i) = match self.find_tx(&id) {
+            Err(()) => return Page::Unavailable,
+            Ok(None) => return Page::NotFound("no confirmed transaction with this id is known".into()),
+            Ok(Some(found)) => found,
+        };
+        let Ok(status) = self.client.status() else { return Page::Unavailable };
+        let tx = &block.txs[i];
+        let mut value = tx_summary(tx, block.header.height, block.header.timestamp);
+        if let Some(object) = value.as_object_mut() {
+            object.insert("block_hash".into(), json!(block.hash().to_hex()));
+            object.insert("position".into(), json!(i));
+            object.insert("confirmations".into(), json!(status.height.saturating_sub(block.header.height) + 1));
+            object.insert("nonce".into(), json!(tx.body.nonce.to_string()));
+            object.insert("signature_bytes".into(), json!(tx.signature.len()));
+            object.insert("registers_key".into(), json!(tx.auth_key.as_ref().map(|key| key.scheme().name())));
+        }
+        Page::Json(value)
+    }
+
+    fn api_address(&self, text: &str) -> Page {
+        let Ok(addr) = Address::parse(text) else {
+            return Page::BadRequest("not a valid address".into());
+        };
+        let Ok(info) = self.client.account(addr) else { return Page::Unavailable };
+        let Ok((found, total)) = self.address_txs(&addr) else { return Page::Unavailable };
+        Page::Json(json!({
+            "address": addr.to_string(),
+            "balance_coins": format_coins(info.balance),
+            "transactions_sent": info.nonce.to_string(),
+            "key_scheme": info.key_scheme.map(|scheme| scheme.name()),
+            "transaction_count": total,
+            "transactions": found.iter().map(|(height, time, tx)| tx_summary(tx, *height, *time)).collect::<Vec<_>>(),
+        }))
+    }
+
+    fn api_search(&self, query: &str) -> Page {
+        match self.search(query) {
+            Page::Redirect(location) => {
+                let mut parts = location.trim_matches('/').splitn(2, '/');
+                match (parts.next(), parts.next()) {
+                    (Some(kind @ ("block" | "tx" | "address")), Some(value)) => Page::Json(json!({ "type": kind, "value": value })),
+                    _ => Page::BadRequest("empty search".into()),
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// The most recent confirmed transactions involving an address, newest
+    /// first, each with its block height and time, and the total the index
+    /// knows of. Every block is re-read: an index entry may describe a block
+    /// that has since been replaced.
+    #[allow(clippy::type_complexity)]
+    fn address_txs(&self, addr: &Address) -> Result<(Vec<(u64, u64, Tx)>, usize), ()> {
+        let (positions, total) = {
+            let index = self.index.lock().map_err(|_| ())?;
+            let list = index.by_address.get(addr).map(Vec::as_slice).unwrap_or(&[]);
+            let mut recent: Vec<TxPos> = list.iter().rev().take(ADDRESS_TXS_SHOWN).copied().collect();
+            recent.dedup();
+            (recent, list.len())
+        };
+        let mut blocks: HashMap<u64, Block> = HashMap::new();
+        let mut found = Vec::new();
+        for (height, i) in positions {
+            if !blocks.contains_key(&height) {
+                match self.client.block(BlockRef::Height(height)).map_err(|_| ())? {
+                    None => continue,
+                    Some(block) => {
+                        blocks.insert(height, block);
+                    }
+                }
+            }
+            let Some(block) = blocks.get(&height) else { continue };
+            let Some(tx) = block.txs.get(i as usize) else { continue };
+            let involved = tx.body.from == *addr || matches!(&tx.body.action, TxAction::Transfer { to, .. } if to == addr);
+            if involved {
+                found.push((height, block.header.timestamp, tx.clone()));
+            }
+        }
+        Ok((found, total))
+    }
+
+    fn route(&self, path: &str) -> Page {
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+        match segments.as_slice() {
+            [""] => self.home(query),
+            ["block", which] => self.block(which),
+            ["tx", id] => self.tx(id),
+            ["address", addr] => self.address(addr),
+            ["search"] => self.search(query),
+            _ => Page::NotFound("There is no such page.".into()),
+        }
+    }
+
+    fn home(&self, query: &str) -> Page {
+        let Ok(status) = self.client.status() else { return Page::Unavailable };
+        let before = query_value(query, "before").and_then(|v| v.parse::<u64>().ok());
+        let rows: Vec<(u64, BlockRow)> = {
+            let Ok(index) = self.index.lock() else { return Page::Unavailable };
+            let end = before.unwrap_or(u64::MAX).min(index.blocks.len() as u64);
+            let start = end.saturating_sub(BLOCKS_PER_PAGE);
+            (start..end).rev().map(|h| (h, index.blocks[h as usize].clone())).collect()
+        };
+        let indexed = rows.first().map(|(h, _)| h + 1).unwrap_or(0);
+        let params = &self.client.params;
+        let now = unix_now();
+        let mut body = String::new();
+        let _ = write!(
+            body,
+            "<div class=\"stats\">{}{}{}{}{}{}</div>",
+            stat("Height", &group(status.height)),
+            stat("Difficulty", &group(status.difficulty)),
+            stat("Estimated hash rate", &format!("{} H/s", group(status.difficulty / params.block_time.max(1)))),
+            stat("Block reward", &format!("{} coins", format_coins(params.subsidy(status.height + 1)))),
+            stat("Pending transactions", &group(status.mempool_txs as u64)),
+            stat("Connected peers", &group(status.peers as u64)),
+        );
+        let _ = write!(
+            body,
+            "<dl class=\"facts\"><dt>Chain id</dt><dd>{}</dd><dt>Genesis</dt><dd class=\"mono\">{}</dd>\
+             <dt>Target block time</dt><dd>{} s</dd></dl>",
+            params.chain_id, status.genesis, params.block_time
+        );
+        body.push_str("<h2>Blocks</h2>");
+        if before.is_none() && indexed <= status.height {
+            let _ = write!(body, "<p class=\"muted\">Indexing: {} of {} blocks.</p>", group(indexed), group(status.height + 1));
+        }
+        body.push_str(
+            "<div class=\"scroll\"><table><thead><tr><th>Height</th><th>Hash</th><th>Age</th><th>Mined by</th>\
+             <th class=\"num\">Txs</th><th class=\"num\">Size</th><th class=\"num\">Difficulty</th></tr></thead><tbody>",
+        );
+        for (height, row) in &rows {
+            let _ = write!(
+                body,
+                "<tr><td><a href=\"/block/{height}\">{}</a></td><td class=\"mono\"><a href=\"/block/{}\">{}</a></td>\
+                 <td title=\"{}\">{}</td><td class=\"mono\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td>\
+                 <td class=\"num\">{}</td></tr>",
+                group(*height),
+                row.hash,
+                short(&row.hash.to_string()),
+                utc(row.timestamp),
+                age(now, row.timestamp),
+                address_link(&row.miner, true),
+                row.txs,
+                bytes(u64::from(row.size)),
+                group(row.difficulty),
+            );
+        }
+        body.push_str("</tbody></table></div>");
+        if let Some((lowest, _)) = rows.last() {
+            body.push_str("<p class=\"pager\">");
+            if before.is_some() {
+                body.push_str("<a href=\"/\">Newest</a>");
+            }
+            if *lowest > 0 {
+                let _ = write!(body, "<a href=\"/?before={lowest}\">Older</a>");
+            }
+            body.push_str("</p>");
+        }
+        Page::Html { title: "Overview".into(), body }
+    }
+
+    /// The main-chain height of a block, if the index knows it as main chain.
+    fn main_chain_height(&self, block: &Block) -> Option<u64> {
+        let index = self.index.lock().ok()?;
+        let row = index.blocks.get(usize::try_from(block.header.height).ok()?)?;
+        (row.hash == block.hash()).then_some(block.header.height)
+    }
+
+    fn block(&self, which: &str) -> Page {
+        let reference = if let Ok(height) = which.parse::<u64>() {
+            BlockRef::Height(height)
+        } else if let Ok(hash) = Hash32::from_hex(which) {
+            BlockRef::Hash(hash)
+        } else {
+            return Page::BadRequest("Expected a block height or a 64-digit block hash.".into());
+        };
+        let by_height = matches!(reference, BlockRef::Height(_));
+        let block = match self.client.block(reference) {
+            Err(_) => return Page::Unavailable,
+            Ok(None) => return Page::NotFound("This node has no such block.".into()),
+            Ok(Some(block)) => block,
+        };
+        let Ok(status) = self.client.status() else { return Page::Unavailable };
+        let h = &block.header;
+        let on_main = by_height || self.main_chain_height(&block).is_some();
+        let fees = block.txs.iter().fold(0u64, |sum, tx| sum.saturating_add(tx.body.fee));
+        let subsidy = if h.height == 0 { 0 } else { self.client.params.subsidy(h.height) };
+        let mut body = String::new();
+        let _ = write!(body, "<h2>Block {}</h2>", group(h.height));
+        if !on_main && h.height <= status.height {
+            body.push_str("<p class=\"warn\">This block is not known to be on the main chain. Its transactions may not count.</p>");
+        }
+        let confirmations = if on_main { status.height.saturating_sub(h.height) + 1 } else { 0 };
+        body.push_str("<dl class=\"facts\">");
+        fact(&mut body, "Hash", &format!("<span class=\"mono\">{}</span>", block.hash()));
+        fact(&mut body, "Confirmations", &group(confirmations));
+        fact(&mut body, "Time", &format!("{} ({})", utc(h.timestamp), age(unix_now(), h.timestamp)));
+        if h.height == 0 {
+            fact(&mut body, "Previous", "none (genesis block)");
+        } else {
+            fact(&mut body, "Previous", &format!("<a class=\"mono\" href=\"/block/{0}\">{0}</a>", h.prev_hash));
+            fact(&mut body, "Mined by", &address_link(&h.miner, false));
+            fact(
+                &mut body,
+                "Reward",
+                &format!("{} coins ({} new + {} fees)", format_coins(subsidy.saturating_add(fees)), format_coins(subsidy), format_coins(fees)),
+            );
+        }
+        fact(&mut body, "Difficulty", &group(h.difficulty));
+        fact(&mut body, "Nonce", &h.nonce.to_string());
+        fact(&mut body, "Size", &bytes(block.encode().len() as u64));
+        fact(&mut body, "Transaction root", &format!("<span class=\"mono\">{}</span>", h.tx_root));
+        fact(&mut body, "State root", &format!("<span class=\"mono\">{}</span>", h.state_root));
+        body.push_str("</dl><p class=\"pager\">");
+        if h.height > 0 {
+            let _ = write!(body, "<a href=\"/block/{}\">Previous block</a>", h.height - 1);
+        }
+        if on_main && h.height < status.height {
+            let _ = write!(body, "<a href=\"/block/{}\">Next block</a>", h.height + 1);
+        }
+        body.push_str("</p>");
+        let _ = write!(body, "<h2>Transactions ({})</h2>", block.txs.len());
+        if block.txs.is_empty() {
+            body.push_str("<p class=\"muted\">This block contains no transactions.</p>");
+        } else {
+            tx_table(&mut body, block.txs.iter().map(|tx| (None, tx)), None);
+        }
+        Page::Html { title: format!("Block {}", h.height), body }
+    }
+
+    /// Finds a confirmed transaction, re-reading its block to make sure the
+    /// index entry is still true.
+    fn find_tx(&self, id: &Hash32) -> Result<Option<(Block, usize)>, ()> {
+        let pos = {
+            let index = self.index.lock().map_err(|_| ())?;
+            index.by_tx.get(id).copied()
+        };
+        let Some((height, i)) = pos else { return Ok(None) };
+        let Some(block) = self.client.block(BlockRef::Height(height)).map_err(|_| ())? else { return Ok(None) };
+        let i = i as usize;
+        Ok(block.txs.get(i).is_some_and(|tx| tx.id() == *id).then_some((block, i)))
+    }
+
+    fn tx(&self, id: &str) -> Page {
+        let Ok(id) = Hash32::from_hex(id) else {
+            return Page::BadRequest("Expected a 64-digit transaction id.".into());
+        };
+        let (block, i) = match self.find_tx(&id) {
+            Err(()) => return Page::Unavailable,
+            Ok(None) => {
+                return Page::NotFound(
+                    "No confirmed transaction with this id is known. It may still be pending, or the explorer may still be indexing.".into(),
+                );
+            }
+            Ok(Some(found)) => found,
+        };
+        let Ok(status) = self.client.status() else { return Page::Unavailable };
+        let tx = &block.txs[i];
+        let height = block.header.height;
+        let mut body = String::from("<h2>Transaction</h2><dl class=\"facts\">");
+        fact(&mut body, "Id", &format!("<span class=\"mono\">{id}</span>"));
+        fact(&mut body, "Status", &format!("Confirmed, {} confirmations", group(status.height.saturating_sub(height) + 1)));
+        fact(&mut body, "Block", &format!("<a href=\"/block/{height}\">{}</a>, position {i}", group(height)));
+        fact(&mut body, "Time", &format!("{} ({})", utc(block.header.timestamp), age(unix_now(), block.header.timestamp)));
+        fact(&mut body, "From", &address_link(&tx.body.from, false));
+        match &tx.body.action {
+            TxAction::Transfer { to, amount } => {
+                fact(&mut body, "To", &address_link(to, false));
+                fact(&mut body, "Amount", &format!("{} coins", format_coins(*amount)));
+            }
+            TxAction::RotateKey { new_key } => {
+                fact(&mut body, "Action", &format!("Key rotation to <strong>{}</strong>", esc(new_key.scheme().name())));
+            }
+        }
+        fact(&mut body, "Fee", &format!("{} coins", format_coins(tx.body.fee)));
+        fact(&mut body, "Nonce", &tx.body.nonce.to_string());
+        fact(&mut body, "Size", &bytes(tx.encoded_len() as u64));
+        if let Some(key) = &tx.auth_key {
+            fact(&mut body, "Registers key", &format!("{} (first transaction from this account)", esc(key.scheme().name())));
+        }
+        fact(&mut body, "Signature", &bytes(tx.signature.len() as u64));
+        body.push_str("</dl>");
+        Page::Html { title: "Transaction".into(), body }
+    }
+
+    fn address(&self, text: &str) -> Page {
+        let Ok(addr) = Address::parse(text) else {
+            return Page::BadRequest("This is not a valid address. Check it for typing mistakes: addresses carry a checksum.".into());
+        };
+        let Ok(info) = self.client.account(addr) else { return Page::Unavailable };
+        let Ok((found, total)) = self.address_txs(&addr) else { return Page::Unavailable };
+        let mut body = String::from("<h2>Address</h2><dl class=\"facts\">");
+        fact(&mut body, "Address", &format!("<span class=\"mono\">{addr}</span>"));
+        fact(&mut body, "Balance", &format!("<strong>{} coins</strong>", format_coins(info.balance)));
+        fact(&mut body, "Transactions sent", &group(info.nonce));
+        let scheme = match info.key_scheme {
+            Some(scheme) => esc(scheme.name()),
+            None => "none yet (this account has not sent a transaction)".into(),
+        };
+        fact(&mut body, "Signature scheme", &scheme);
+        body.push_str("</dl><h2>Transactions</h2>");
+        if found.is_empty() {
+            body.push_str("<p class=\"muted\">No confirmed transactions involve this address. Mining rewards are not listed here.</p>");
+        } else {
+            if total > found.len() {
+                let _ = write!(body, "<p class=\"muted\">Showing the most recent {} of {}.</p>", found.len(), group(total as u64));
+            }
+            tx_table(&mut body, found.iter().map(|(h, _, tx)| (Some(*h), tx)), Some(&addr));
+        }
+        Page::Html { title: "Address".into(), body }
+    }
+
+    fn search(&self, query: &str) -> Page {
+        let q = query_value(query, "q").unwrap_or("").trim_matches(|c: char| c == '+' || c.is_whitespace());
+        if q.is_empty() {
+            return Page::Redirect("/".into());
+        }
+        if let Ok(addr) = Address::parse(q) {
+            return Page::Redirect(format!("/address/{addr}"));
+        }
+        if let Ok(hash) = Hash32::from_hex(q) {
+            return match self.find_tx(&hash) {
+                Err(()) => Page::Unavailable,
+                Ok(Some(_)) => Page::Redirect(format!("/tx/{hash}")),
+                Ok(None) => match self.client.block(BlockRef::Hash(hash)) {
+                    Err(_) => Page::Unavailable,
+                    Ok(Some(_)) => Page::Redirect(format!("/block/{hash}")),
+                    Ok(None) => Page::NotFound("No block or confirmed transaction has this hash.".into()),
+                },
+            };
+        }
+        if let Ok(height) = q.replace(',', "").parse::<u64>() {
+            return Page::Redirect(format!("/block/{height}"));
+        }
+        Page::BadRequest("Search for a block height, a block hash, a transaction id or an address.".into())
+    }
+
+    fn render(&self, status: u16, title: &str, body: &str) -> Reply {
+        let network = esc(&self.network);
+        let html = format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+             <title>{title} · {network} explorer</title><style>{STYLE}</style></head><body>\
+             <header><div class=\"wrap bar\"><a class=\"brand\" href=\"/\">{network}<span>explorer</span></a>\
+             <form action=\"/search\" method=\"get\" role=\"search\">\
+             <input name=\"q\" type=\"search\" autocomplete=\"off\" spellcheck=\"false\" \
+             aria-label=\"Search\" placeholder=\"Height, block hash, transaction id or address\">\
+             <button type=\"submit\">Search</button></form></div></header>\
+             <main class=\"wrap\">{body}</main>\
+             <footer class=\"wrap muted\">Read-only view of this node's chain. Signatures: ML-DSA and SLH-DSA. Hashing: SHA3-256.</footer>\
+             </body></html>",
+            title = esc(title),
+        );
+        Reply { status, content_type: "text/html; charset=utf-8", extra_headers: SECURITY_HEADERS.to_string(), body: html.into_bytes() }
+    }
+}
+
+const STYLE: &str = "\
+:root{--bg:#f6f7f9;--card:#fff;--ink:#16202b;--muted:#5d6b7a;--line:#dfe4ea;--accent:#0b6b5c;--warn-bg:#fff4d6;--warn-ink:#6b4a00}\
+@media(prefers-color-scheme:dark){:root{--bg:#0f1419;--card:#18212b;--ink:#e6ecf2;--muted:#93a1b0;--line:#2a3643;--accent:#4fd1b5;--warn-bg:#3a2f10;--warn-ink:#ffd978}}\
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}\
+.wrap{max-width:1100px;margin:0 auto;padding:0 16px}header{background:var(--card);border-bottom:1px solid var(--line)}\
+.bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding-top:12px;padding-bottom:12px}\
+.brand{font-weight:700;font-size:18px;color:var(--ink);text-decoration:none}.brand span{color:var(--accent);margin-left:6px;font-weight:500}\
+form{display:flex;flex:1 1 320px;gap:8px}input{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}\
+button{padding:8px 14px;border:0;border-radius:6px;background:var(--accent);color:var(--card);font:inherit;font-weight:600;cursor:pointer}\
+main{padding-top:20px;padding-bottom:28px}h2{font-size:18px;margin:26px 0 10px}a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}\
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}\
+.stat{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px}\
+.stat b{display:block;font-size:20px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.stat span{color:var(--muted);font-size:13px}\
+.facts{display:grid;grid-template-columns:minmax(120px,max-content) 1fr;gap:8px 18px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;margin:14px 0}\
+.facts dt{color:var(--muted)}.facts dd{margin:0;overflow-wrap:anywhere;min-width:0}\
+@media(max-width:560px){.facts{grid-template-columns:1fr;gap:2px}.facts dd{margin-bottom:8px}}\
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}\
+.scroll{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:8px}\
+table{border-collapse:collapse;width:100%;white-space:nowrap}th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line)}\
+tr:last-child td{border-bottom:0}th{color:var(--muted);font-weight:500;font-size:13px}.num{text-align:right;font-variant-numeric:tabular-nums}\
+.muted{color:var(--muted)}.warn,.notice{background:var(--warn-bg);color:var(--warn-ink);border-radius:8px;padding:10px 14px}\
+.pager{display:flex;gap:16px}.in{color:var(--accent)}.out{color:var(--muted)}footer{padding-top:8px;padding-bottom:28px;font-size:13px}";
+
+/// Writes a table of transactions. With `viewpoint`, a direction column says
+/// whether each one was sent or received by that address.
+fn tx_table<'a>(out: &mut String, txs: impl Iterator<Item = (Option<u64>, &'a Tx)>, viewpoint: Option<&Address>) {
+    out.push_str("<div class=\"scroll\"><table><thead><tr><th>Id</th>");
+    if viewpoint.is_some() {
+        out.push_str("<th>Block</th><th></th>");
+    }
+    out.push_str("<th>From</th><th>To</th><th class=\"num\">Amount</th><th class=\"num\">Fee</th></tr></thead><tbody>");
+    for (height, tx) in txs {
+        let id = tx.id().to_string();
+        let _ = write!(out, "<tr><td class=\"mono\"><a href=\"/tx/{id}\">{}</a></td>", short(&id));
+        if let Some(me) = viewpoint {
+            let direction = match &tx.body.action {
+                TxAction::RotateKey { .. } => "<span class=\"out\">key</span>",
+                TxAction::Transfer { to, .. } if tx.body.from == *me && to == me => "<span class=\"out\">self</span>",
+                TxAction::Transfer { .. } if tx.body.from == *me => "<span class=\"out\">sent</span>",
+                TxAction::Transfer { .. } => "<span class=\"in\">received</span>",
+            };
+            let h = height.unwrap_or(0);
+            let _ = write!(out, "<td><a href=\"/block/{h}\">{}</a></td><td>{direction}</td>", group(h));
+        }
+        let _ = write!(out, "<td class=\"mono\">{}</td>", address_link(&tx.body.from, true));
+        match &tx.body.action {
+            TxAction::Transfer { to, amount } => {
+                let _ = write!(out, "<td class=\"mono\">{}</td><td class=\"num\">{}</td>", address_link(to, true), format_coins(*amount));
+            }
+            TxAction::RotateKey { new_key } => {
+                let _ = write!(out, "<td>key rotation to {}</td><td class=\"num\">–</td>", esc(new_key.scheme().name()));
+            }
+        }
+        let _ = write!(out, "<td class=\"num\">{}</td></tr>", format_coins(tx.body.fee));
+    }
+    out.push_str("</tbody></table></div>");
+}
+
+/// A transaction as JSON, with the block that confirmed it.
+fn tx_summary(tx: &Tx, height: u64, timestamp: u64) -> Value {
+    let (kind, to, amount, new_scheme) = match &tx.body.action {
+        TxAction::Transfer { to, amount } => ("transfer", Some(to.to_string()), Some(format_coins(*amount)), None),
+        TxAction::RotateKey { new_key } => ("rotate_key", None, None, Some(new_key.scheme().name())),
+    };
+    json!({
+        "id": tx.id().to_hex(),
+        "type": kind,
+        "from": tx.body.from.to_string(),
+        "to": to,
+        "amount_coins": amount,
+        "new_scheme": new_scheme,
+        "fee_coins": format_coins(tx.body.fee),
+        "size_bytes": tx.encoded_len(),
+        "block_height": height,
+        "timestamp": timestamp,
+    })
+}
+
+fn stat(label: &str, value: &str) -> String {
+    format!("<div class=\"stat\"><b>{}</b><span>{}</span></div>", esc(value), esc(label))
+}
+
+/// Appends one row of a fact list. `value` is HTML and must already be safe.
+fn fact(out: &mut String, label: &str, value: &str) {
+    let _ = write!(out, "<dt>{}</dt><dd>{value}</dd>", esc(label));
+}
+
+fn notice(text: &str) -> String {
+    format!("<p class=\"notice\">{}</p><p><a href=\"/\">Back to the overview</a></p>", esc(text))
+}
+
+fn address_link(addr: &Address, shorten: bool) -> String {
+    let full = addr.to_string();
+    let shown = if shorten { short(&full) } else { full.clone() };
+    format!("<a class=\"mono\" href=\"/address/{full}\" title=\"{full}\">{shown}</a>")
+}
+
+/// Shortens a long hex string for a table cell: first ten and last eight characters.
+fn short(text: &str) -> String {
+    if text.len() <= 22 || !text.is_ascii() {
+        return text.to_string();
+    }
+    format!("{}…{}", &text[..10], &text[text.len() - 8..])
+}
+
+/// Escapes text for use in HTML content or a double-quoted attribute.
+fn esc(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The raw value of one query-string parameter. Values are not percent-decoded:
+/// everything the explorer accepts is plain letters and digits.
+fn query_value<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key == name).then_some(value)
+    })
+}
+
+/// Groups digits in threes: `1234567` -> `1,234,567`.
+fn group(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn bytes(n: u64) -> String {
+    if n < 1024 { format!("{n} B") } else { format!("{}.{} KB", n / 1024, (n % 1024) * 10 / 1024) }
+}
+
+fn age(now: u64, then: u64) -> String {
+    if then > now {
+        return "just now".into();
+    }
+    let secs = now - then;
+    match secs {
+        0..=89 => format!("{secs} s ago"),
+        90..=5399 => format!("{} min ago", secs / 60),
+        5400..=172_799 => format!("{} h ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+/// Formats seconds since the Unix epoch as `YYYY-MM-DD HH:MM:SS UTC`.
+fn utc(timestamp: u64) -> String {
+    let days = timestamp / 86_400;
+    let secs = timestamp % 86_400;
+    // Civil-from-days (Howard Hinnant's algorithm), for dates from 1970 on.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC", secs / 3600, secs % 3600 / 60, secs % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_formatted_in_utc() {
+        assert_eq!(utc(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(utc(951_782_400), "2000-02-29 00:00:00 UTC");
+        assert_eq!(utc(1_796_318_631), "2026-12-03 17:23:51 UTC");
+        assert_eq!(utc(4_102_444_799), "2099-12-31 23:59:59 UTC");
+    }
+
+    #[test]
+    fn text_is_escaped_and_numbers_grouped() {
+        assert_eq!(esc("<script>\"a\" & 'b'</script>"), "&lt;script&gt;&quot;a&quot; &amp; &#39;b&#39;&lt;/script&gt;");
+        assert_eq!(group(0), "0");
+        assert_eq!(group(999), "999");
+        assert_eq!(group(1000), "1,000");
+        assert_eq!(group(1_234_567), "1,234,567");
+        assert_eq!(short("abc"), "abc");
+        assert_eq!(short(&"a".repeat(10).repeat(4)), format!("{}…{}", "a".repeat(10), "a".repeat(8)));
+        assert_eq!(query_value("a=1&before=20", "before"), Some("20"));
+        assert_eq!(query_value("a=1", "before"), None);
+    }
+}

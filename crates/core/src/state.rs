@@ -1,0 +1,555 @@
+//! Account state and the state transition for a single transaction.
+//!
+//! State is a map from address to account, stored in a persistent crit-bit
+//! tree: a binary radix tree in which each branch records the first bit where
+//! its two subtrees differ. Two properties matter for consensus:
+//!
+//! * The shape of the tree depends only on the set of keys, never on the
+//!   order they were inserted, so every node computes the same root hash.
+//! * Updating one account rebuilds only the path to it and shares everything
+//!   else with the previous version, so keeping a snapshot per block is cheap.
+
+use crate::codec::Writer;
+use crate::hash::{Hash32, tagged};
+use crate::params::ChainParams;
+use crate::sig::{self, Address, Domain, PublicKey};
+use crate::tx::{Tx, TxAction};
+use std::fmt;
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Account {
+    pub balance: u64,
+    /// Number of transactions this account has sent.
+    pub nonce: u64,
+    /// The key that may sign for this account. `None` until the account sends
+    /// its first transaction, which must reveal a key hashing to the address.
+    pub key: Option<Arc<PublicKey>>,
+}
+
+impl Account {
+    fn leaf_hash(&self, addr: &Address) -> Hash32 {
+        let mut w = Writer::new();
+        w.fixed(&addr.0).u64(self.balance).u64(self.nonce);
+        match &self.key {
+            None => w.u8(0).fixed(&[0u8; 32]),
+            Some(key) => w.u8(1).fixed(&key.digest().0),
+        };
+        tagged("pqchain/state-leaf", &[&w.finish()])
+    }
+}
+
+enum Node {
+    Leaf { addr: Address, account: Account, hash: Hash32 },
+    Branch { bit: u16, left: Arc<Node>, right: Arc<Node>, hash: Hash32 },
+}
+
+impl Node {
+    fn hash(&self) -> Hash32 {
+        match self {
+            Node::Leaf { hash, .. } | Node::Branch { hash, .. } => *hash,
+        }
+    }
+
+    fn leaf(addr: Address, account: Account) -> Arc<Node> {
+        let hash = account.leaf_hash(&addr);
+        Arc::new(Node::Leaf { addr, account, hash })
+    }
+
+    fn branch(bit: u16, left: Arc<Node>, right: Arc<Node>) -> Arc<Node> {
+        let hash = tagged("pqchain/state-node", &[&bit.to_be_bytes(), &left.hash().0, &right.hash().0]);
+        Arc::new(Node::Branch { bit, left, right, hash })
+    }
+}
+
+/// Bit `i` of the address, counting from the most significant bit of byte 0.
+fn bit_at(addr: &Address, i: u16) -> bool {
+    addr.0[(i / 8) as usize] & (0x80 >> (i % 8)) != 0
+}
+
+/// Index of the first bit where two addresses differ, or `None` if equal.
+fn first_difference(a: &Address, b: &Address) -> Option<u16> {
+    for i in 0..32 {
+        let x = a.0[i] ^ b.0[i];
+        if x != 0 {
+            return Some(i as u16 * 8 + x.leading_zeros() as u16);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Default)]
+pub struct State {
+    root: Option<Arc<Node>>,
+    len: usize,
+}
+
+impl State {
+    pub fn new() -> State {
+        State::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn get(&self, addr: &Address) -> Option<&Account> {
+        let mut node = self.root.as_deref()?;
+        loop {
+            match node {
+                Node::Leaf { addr: a, account, .. } => return (a == addr).then_some(account),
+                Node::Branch { bit, left, right, .. } => {
+                    node = if bit_at(addr, *bit) { right } else { left };
+                }
+            }
+        }
+    }
+
+    /// The account at `addr`, or an empty account if it does not exist yet.
+    pub fn account(&self, addr: &Address) -> Account {
+        self.get(addr).cloned().unwrap_or_default()
+    }
+
+    pub fn set(&mut self, addr: Address, account: Account) {
+        let Some(root) = &self.root else {
+            self.root = Some(Node::leaf(addr, account));
+            self.len = 1;
+            return;
+        };
+        // Find the leaf this address would collide with, then the first bit
+        // where the two differ: that is where the new branch belongs.
+        let mut node = root.as_ref();
+        let existing = loop {
+            match node {
+                Node::Leaf { addr: a, .. } => break a,
+                Node::Branch { bit, left, right, .. } => {
+                    node = if bit_at(&addr, *bit) { right } else { left };
+                }
+            }
+        };
+        let diff = first_difference(&addr, existing);
+        if diff.is_none() {
+            // Replacing an existing account.
+        } else {
+            self.len += 1;
+        }
+        self.root = Some(insert(root, &addr, diff, account));
+    }
+
+    pub fn root_hash(&self) -> Hash32 {
+        match &self.root {
+            None => tagged("pqchain/state-empty", &[]),
+            Some(node) => node.hash(),
+        }
+    }
+
+    /// Sum of all balances. Linear in the number of accounts; for tests and audits.
+    pub fn total_supply(&self) -> u128 {
+        fn walk(node: &Node) -> u128 {
+            match node {
+                Node::Leaf { account, .. } => u128::from(account.balance),
+                Node::Branch { left, right, .. } => walk(left) + walk(right),
+            }
+        }
+        self.root.as_deref().map_or(0, walk)
+    }
+}
+
+fn insert(node: &Arc<Node>, addr: &Address, diff: Option<u16>, account: Account) -> Arc<Node> {
+    match (node.as_ref(), diff) {
+        // Descend while this branch splits on an earlier bit than the new key's difference.
+        (Node::Branch { bit, left, right, .. }, d) if d.is_none_or(|d| *bit < d) => {
+            if bit_at(addr, *bit) {
+                Node::branch(*bit, left.clone(), insert(right, addr, diff, account))
+            } else {
+                Node::branch(*bit, insert(left, addr, diff, account), right.clone())
+            }
+        }
+        (Node::Leaf { .. }, None) => Node::leaf(*addr, account),
+        (_, Some(d)) => {
+            let new_leaf = Node::leaf(*addr, account);
+            if bit_at(addr, d) {
+                Node::branch(d, node.clone(), new_leaf)
+            } else {
+                Node::branch(d, new_leaf, node.clone())
+            }
+        }
+        (Node::Branch { .. }, None) => unreachable!("guard above always descends when diff is None"),
+    }
+}
+
+// ------------------------------------------------------- transaction execution
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TxError {
+    WrongChain,
+    TooLarge { size: usize, max: usize },
+    FeeTooLow { fee: u64, required: u64 },
+    ZeroAmount,
+    BadNonce { expected: u64, got: u64 },
+    NonceExhausted,
+    /// The account has no registered key and the transaction did not reveal one.
+    MissingKey,
+    /// The account already has a registered key; revealing one is not allowed.
+    UnexpectedKey,
+    /// The revealed key does not hash to the sender's address.
+    KeyAddressMismatch,
+    InsufficientFunds { balance: u64, needed: u128 },
+    BadSignature,
+    BadRotationProof,
+    /// A transfer carried a rotation proof.
+    UnexpectedRotationProof,
+    /// Rotating to the key the account already uses.
+    RotationToSameKey,
+    BalanceOverflow,
+}
+
+impl fmt::Display for TxError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TxError::WrongChain => write!(f, "transaction is for a different chain"),
+            TxError::TooLarge { size, max } => write!(f, "transaction is {size} bytes, limit is {max}"),
+            TxError::FeeTooLow { fee, required } => write!(f, "fee {fee} is below the minimum {required}"),
+            TxError::ZeroAmount => write!(f, "transfer amount must be positive"),
+            TxError::BadNonce { expected, got } => write!(f, "nonce {got} does not match account nonce {expected}"),
+            TxError::NonceExhausted => write!(f, "account nonce is exhausted"),
+            TxError::MissingKey => write!(f, "first transaction from an account must include its public key"),
+            TxError::UnexpectedKey => write!(f, "account key is already registered; do not include it"),
+            TxError::KeyAddressMismatch => write!(f, "public key does not match the sender address"),
+            TxError::InsufficientFunds { balance, needed } => write!(f, "balance {balance} is less than {needed}"),
+            TxError::BadSignature => write!(f, "invalid signature"),
+            TxError::BadRotationProof => write!(f, "new key did not sign the rotation"),
+            TxError::UnexpectedRotationProof => write!(f, "only key rotations carry a rotation proof"),
+            TxError::RotationToSameKey => write!(f, "new key is the same as the current key"),
+            TxError::BalanceOverflow => write!(f, "recipient balance would overflow"),
+        }
+    }
+}
+
+impl std::error::Error for TxError {}
+
+/// Minimum fee for a transaction of `size` encoded bytes.
+pub fn min_fee(params: &ChainParams, size: usize) -> u64 {
+    params.min_fee_per_byte.saturating_mul(size as u64)
+}
+
+/// Validates `tx` against `state` and applies it. Returns the fee paid.
+///
+/// All checks run before any change is made, so on error `state` is untouched.
+/// Cheap checks run before signature verification so that invalid
+/// transactions cost little to reject.
+pub fn apply_tx(state: &mut State, tx: &Tx, params: &ChainParams) -> Result<u64, TxError> {
+    let body = &tx.body;
+    if body.chain_id != params.chain_id {
+        return Err(TxError::WrongChain);
+    }
+    let size = tx.encoded_len();
+    if size > params.max_tx_bytes as usize {
+        return Err(TxError::TooLarge { size, max: params.max_tx_bytes as usize });
+    }
+    let required = min_fee(params, size);
+    if body.fee < required {
+        return Err(TxError::FeeTooLow { fee: body.fee, required });
+    }
+
+    let mut sender = state.account(&body.from);
+    if body.nonce != sender.nonce {
+        return Err(TxError::BadNonce { expected: sender.nonce, got: body.nonce });
+    }
+    let next_nonce = sender.nonce.checked_add(1).ok_or(TxError::NonceExhausted)?;
+
+    let amount = match &body.action {
+        TxAction::Transfer { amount, .. } => {
+            if *amount == 0 {
+                return Err(TxError::ZeroAmount);
+            }
+            if !tx.rotation_proof.is_empty() {
+                return Err(TxError::UnexpectedRotationProof);
+            }
+            *amount
+        }
+        TxAction::RotateKey { .. } => 0,
+    };
+    let needed = u128::from(body.fee) + u128::from(amount);
+    if u128::from(sender.balance) < needed {
+        return Err(TxError::InsufficientFunds { balance: sender.balance, needed });
+    }
+
+    // Which key must have signed: the registered one, or, for a first
+    // transaction, a revealed key that hashes to the address.
+    let auth_key: Arc<PublicKey> = match (&sender.key, &tx.auth_key) {
+        (Some(registered), None) => registered.clone(),
+        (Some(_), Some(_)) => return Err(TxError::UnexpectedKey),
+        (None, None) => return Err(TxError::MissingKey),
+        (None, Some(revealed)) => {
+            if revealed.address() != body.from {
+                return Err(TxError::KeyAddressMismatch);
+            }
+            Arc::new(revealed.clone())
+        }
+    };
+
+    // Checked before any signature work, so a pointless rotation costs nothing to reject.
+    if let TxAction::RotateKey { new_key: rotated } = &body.action {
+        if *rotated == *auth_key {
+            return Err(TxError::RotationToSameKey);
+        }
+    }
+
+    let signed = body.signing_bytes();
+    if !sig::verify(&auth_key, Domain::Transaction, &signed, &tx.signature) {
+        return Err(TxError::BadSignature);
+    }
+
+    let mut new_key = auth_key.clone();
+    if let TxAction::RotateKey { new_key: rotated } = &body.action {
+        if !sig::verify(rotated, Domain::RotationProof, &signed, &tx.rotation_proof) {
+            return Err(TxError::BadRotationProof);
+        }
+        new_key = Arc::new(rotated.clone());
+    }
+
+    // When sending to yourself the credit lands on the debited balance.
+    let recipient_credit = match &body.action {
+        TxAction::Transfer { to, amount } => {
+            let base = if *to == body.from { sender.balance - (needed as u64) } else { state.account(to).balance };
+            Some((*to, base.checked_add(*amount).ok_or(TxError::BalanceOverflow)?))
+        }
+        TxAction::RotateKey { .. } => None,
+    };
+
+    // ---- all checks passed; apply ----
+    sender.balance -= needed as u64;
+    sender.nonce = next_nonce;
+    sender.key = Some(new_key);
+    state.set(body.from, sender);
+    if let Some((to, new_balance)) = recipient_credit {
+        let mut recipient = state.account(&to);
+        recipient.balance = new_balance;
+        state.set(to, recipient);
+    }
+    Ok(body.fee)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sig::{Scheme, SecretKey};
+
+    fn addr(n: u32) -> Address {
+        Address(tagged("test-addr", &[&n.to_be_bytes()]).0)
+    }
+
+    fn params() -> ChainParams {
+        ChainParams::dev(1_700_000_000)
+    }
+
+    fn funded(scheme: Scheme, balance: u64) -> (State, SecretKey, Address) {
+        let sk = SecretKey::generate(scheme).unwrap();
+        let a = sk.public_key().unwrap().address();
+        let mut s = State::new();
+        s.set(a, Account { balance, nonce: 0, key: None });
+        (s, sk, a)
+    }
+
+    const FEE: u64 = 100_000;
+
+    #[test]
+    fn tree_shape_is_independent_of_insertion_order() {
+        let n = 300u32;
+        let mut forward = State::new();
+        for i in 0..n {
+            forward.set(addr(i), Account { balance: u64::from(i), nonce: 0, key: None });
+        }
+        let mut backward = State::new();
+        for i in (0..n).rev() {
+            backward.set(addr(i), Account { balance: u64::from(i), nonce: 0, key: None });
+        }
+        let mut shuffled = State::new();
+        for i in 0..n {
+            let j = (i * 7919) % n; // 7919 is coprime to 300, so this is a permutation
+            shuffled.set(addr(j), Account { balance: u64::from(j), nonce: 0, key: None });
+        }
+        assert_eq!(forward.root_hash(), backward.root_hash());
+        assert_eq!(forward.root_hash(), shuffled.root_hash());
+        assert_eq!(forward.len(), n as usize);
+        for i in 0..n {
+            assert_eq!(forward.get(&addr(i)).unwrap().balance, u64::from(i));
+        }
+        assert!(forward.get(&addr(n)).is_none());
+        assert_eq!(forward.total_supply(), u128::from(n * (n - 1) / 2));
+    }
+
+    #[test]
+    fn snapshots_are_isolated_and_updates_change_the_root() {
+        let mut s = State::new();
+        assert_eq!(s.root_hash(), State::new().root_hash());
+        for i in 0..50 {
+            s.set(addr(i), Account { balance: 1, nonce: 0, key: None });
+        }
+        let snapshot = s.clone();
+        let before = s.root_hash();
+        s.set(addr(7), Account { balance: 2, nonce: 0, key: None });
+        assert_ne!(s.root_hash(), before);
+        assert_eq!(snapshot.root_hash(), before, "snapshot must not see later writes");
+        assert_eq!(snapshot.get(&addr(7)).unwrap().balance, 1);
+        assert_eq!(s.len(), 50);
+        // Writing the old value back restores the old root exactly.
+        s.set(addr(7), Account { balance: 1, nonce: 0, key: None });
+        assert_eq!(s.root_hash(), before);
+        // Nonce and key are committed too.
+        let mut t = snapshot.clone();
+        t.set(addr(7), Account { balance: 1, nonce: 1, key: None });
+        assert_ne!(t.root_hash(), before);
+    }
+
+    #[test]
+    fn transfer_moves_funds_and_registers_the_key() {
+        let p = params();
+        let (mut s, sk, a) = funded(Scheme::HybridEd25519MlDsa65, 10_000_000);
+        let b = addr(1);
+        let supply = s.total_supply();
+
+        let tx = Tx::transfer(p.chain_id, &sk, a, 0, FEE, b, 1_000, true).unwrap();
+        assert_eq!(apply_tx(&mut s, &tx, &p), Ok(FEE));
+        assert_eq!(s.account(&a).balance, 10_000_000 - FEE - 1_000);
+        assert_eq!(s.account(&a).nonce, 1);
+        assert!(s.account(&a).key.is_some());
+        assert_eq!(s.account(&b).balance, 1_000);
+        assert_eq!(s.total_supply() + u128::from(FEE), supply, "only the fee leaves the accounts");
+
+        // Replaying the same transaction fails on the nonce.
+        assert_eq!(apply_tx(&mut s, &tx, &p), Err(TxError::BadNonce { expected: 1, got: 0 }));
+
+        // The second transaction must omit the key...
+        let again = Tx::transfer(p.chain_id, &sk, a, 1, FEE, b, 1, true).unwrap();
+        assert_eq!(apply_tx(&mut s, &again, &p), Err(TxError::UnexpectedKey));
+        // ...and is much smaller for it.
+        let lean = Tx::transfer(p.chain_id, &sk, a, 1, FEE, b, 1, false).unwrap();
+        assert!(lean.encoded_len() + 1900 < again.encoded_len());
+        assert_eq!(apply_tx(&mut s, &lean, &p), Ok(FEE));
+    }
+
+    #[test]
+    fn rejections_leave_state_untouched() {
+        let p = params();
+        let (s0, sk, a) = funded(Scheme::MlDsa65, 1_000_000);
+        let b = addr(1);
+        let root = s0.root_hash();
+        let (other_sk, _) = {
+            let sk = SecretKey::generate(Scheme::MlDsa65).unwrap();
+            let a = sk.public_key().unwrap().address();
+            (sk, a)
+        };
+
+        let good = Tx::transfer(p.chain_id, &sk, a, 0, FEE, b, 10, true).unwrap();
+        let check = |tx: &Tx, expect: TxError| {
+            let mut s = s0.clone();
+            assert_eq!(apply_tx(&mut s, tx, &p), Err(expect));
+            assert_eq!(s.root_hash(), root);
+        };
+
+        check(&Tx::transfer(p.chain_id + 1, &sk, a, 0, FEE, b, 10, true).unwrap(), TxError::WrongChain);
+        check(&Tx::transfer(p.chain_id, &sk, a, 5, FEE, b, 10, true).unwrap(), TxError::BadNonce { expected: 0, got: 5 });
+        check(&Tx::transfer(p.chain_id, &sk, a, 0, FEE, b, 0, true).unwrap(), TxError::ZeroAmount);
+        check(&Tx::transfer(p.chain_id, &sk, a, 0, FEE, b, 10, false).unwrap(), TxError::MissingKey);
+        check(
+            &Tx::transfer(p.chain_id, &sk, a, 0, FEE, b, 1_000_000, true).unwrap(),
+            TxError::InsufficientFunds { balance: 1_000_000, needed: 1_000_000 + u128::from(FEE) },
+        );
+        check(
+            &Tx::transfer(p.chain_id, &sk, a, 0, u64::MAX, b, u64::MAX, true).unwrap(),
+            TxError::InsufficientFunds { balance: 1_000_000, needed: 2 * u128::from(u64::MAX) },
+        );
+        let size = good.encoded_len() as u64;
+        check(
+            &Tx::transfer(p.chain_id, &sk, a, 0, size - 1, b, 10, true).unwrap(),
+            TxError::FeeTooLow { fee: size - 1, required: size },
+        );
+
+        // Someone else's key: does not hash to the sender address.
+        let mut stolen = good.clone();
+        stolen.auth_key = Some(other_sk.public_key().unwrap());
+        stolen.signature = other_sk.sign(Domain::Transaction, stolen.body.signing_bytes()).unwrap();
+        check(&stolen, TxError::KeyAddressMismatch);
+
+        // Right key, signature over a different body.
+        let mut forged = good.clone();
+        forged.body.action = TxAction::Transfer { to: b, amount: 11 };
+        check(&forged, TxError::BadSignature);
+
+        let mut corrupt = good.clone();
+        corrupt.signature[40] ^= 1;
+        check(&corrupt, TxError::BadSignature);
+
+        let mut with_proof = good.clone();
+        with_proof.rotation_proof = vec![1, 2, 3];
+        check(&with_proof, TxError::UnexpectedRotationProof);
+
+        let mut s = s0.clone();
+        assert!(apply_tx(&mut s, &good, &p).is_ok());
+    }
+
+    #[test]
+    fn self_transfer_costs_only_the_fee() {
+        let p = params();
+        let (mut s, sk, a) = funded(Scheme::MlDsa65, 1_000_000);
+        let tx = Tx::transfer(p.chain_id, &sk, a, 0, FEE, a, 500_000, true).unwrap();
+        assert_eq!(apply_tx(&mut s, &tx, &p), Ok(FEE));
+        assert_eq!(s.account(&a).balance, 1_000_000 - FEE);
+        assert_eq!(s.account(&a).nonce, 1);
+        assert_eq!(s.len(), 1);
+    }
+
+    #[test]
+    fn recipient_overflow_is_rejected() {
+        let p = params();
+        let (mut s, sk, a) = funded(Scheme::MlDsa65, 1_000_000);
+        let b = addr(1);
+        s.set(b, Account { balance: u64::MAX - 5, nonce: 0, key: None });
+        let root = s.root_hash();
+        let tx = Tx::transfer(p.chain_id, &sk, a, 0, FEE, b, 6, true).unwrap();
+        assert_eq!(apply_tx(&mut s, &tx, &p), Err(TxError::BalanceOverflow));
+        assert_eq!(s.root_hash(), root);
+    }
+
+    #[test]
+    fn key_rotation_migrates_scheme_and_retires_the_old_key() {
+        let p = params();
+        let (mut s, old, a) = funded(Scheme::HybridEd25519MlDsa65, 100_000_000);
+        let new = SecretKey::generate(Scheme::SlhDsaShake192s).unwrap();
+        let b = addr(1);
+
+        // The first transaction can itself be a rotation.
+        let rot = Tx::rotate_key(p.chain_id, &old, a, 0, 5_000_000, &new, true).unwrap();
+        assert_eq!(apply_tx(&mut s, &rot, &p), Ok(5_000_000));
+        assert_eq!(s.account(&a).key.as_ref().unwrap().scheme(), Scheme::SlhDsaShake192s);
+
+        // The old key no longer works, even though the address still derives from it.
+        let stale = Tx::transfer(p.chain_id, &old, a, 1, FEE, b, 1, false).unwrap();
+        assert_eq!(apply_tx(&mut s, &stale, &p), Err(TxError::BadSignature));
+        let stale_reveal = Tx::transfer(p.chain_id, &old, a, 1, FEE, b, 1, true).unwrap();
+        assert_eq!(apply_tx(&mut s, &stale_reveal, &p), Err(TxError::UnexpectedKey));
+
+        // The new key does.
+        let ok = Tx::transfer(p.chain_id, &new, a, 1, 2_000_000, b, 1, false).unwrap();
+        assert_eq!(apply_tx(&mut s, &ok, &p), Ok(2_000_000));
+
+        // A rotation whose proof was not made by the new key is rejected.
+        let third = SecretKey::generate(Scheme::MlDsa87).unwrap();
+        let mut bad = Tx::rotate_key(p.chain_id, &new, a, 2, 5_000_000, &third, false).unwrap();
+        bad.rotation_proof = old.sign(Domain::RotationProof, bad.body.signing_bytes()).unwrap();
+        assert_eq!(apply_tx(&mut s, &bad, &p), Err(TxError::BadRotationProof));
+        // The authorising signature cannot double as the proof (different domain).
+        let mut reuse = Tx::rotate_key(p.chain_id, &new, a, 2, 5_000_000, &third, false).unwrap();
+        reuse.rotation_proof = third.sign(Domain::Transaction, reuse.body.signing_bytes()).unwrap();
+        assert_eq!(apply_tx(&mut s, &reuse, &p), Err(TxError::BadRotationProof));
+
+        let same = Tx::rotate_key(p.chain_id, &new, a, 2, 5_000_000, &new, false).unwrap();
+        assert_eq!(apply_tx(&mut s, &same, &p), Err(TxError::RotationToSameKey));
+    }
+}

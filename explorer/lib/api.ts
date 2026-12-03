@@ -1,0 +1,141 @@
+import "server-only";
+
+/**
+ * Client for the node's read-only explorer API (`eonproof node --explorer ADDR`).
+ * It runs on the server only: browsers talk to this app, never to the node.
+ */
+const API = (process.env.EXPLORER_API_URL ?? "http://127.0.0.1:8646").replace(/\/+$/, "");
+
+export type Status = {
+  network: string;
+  chain_id: number;
+  height: number;
+  tip: string;
+  genesis: string;
+  next_difficulty: string;
+  hash_rate: string;
+  total_work: string;
+  block_time_secs: number;
+  next_reward_coins: string;
+  min_fee_per_byte: number;
+  pending_transactions: number;
+  peers: number;
+  indexed_blocks: number;
+  time: number;
+};
+
+export type BlockSummary = {
+  height: number;
+  hash: string;
+  timestamp: number;
+  miner: string;
+  difficulty: string;
+  transactions: number;
+  size_bytes: number;
+};
+
+export type Tx = {
+  id: string;
+  type: "transfer" | "rotate_key";
+  from: string;
+  to: string | null;
+  amount_coins: string | null;
+  new_scheme: string | null;
+  fee_coins: string;
+  size_bytes: number;
+  block_height: number;
+  timestamp: number;
+};
+
+export type TxDetail = Tx & {
+  block_hash: string;
+  position: number;
+  confirmations: number;
+  nonce: string;
+  signature_bytes: number;
+  registers_key: string | null;
+};
+
+export type Block = {
+  height: number;
+  hash: string;
+  prev_hash: string | null;
+  timestamp: number;
+  miner: string | null;
+  difficulty: string;
+  nonce: string;
+  tx_root: string;
+  state_root: string;
+  size_bytes: number;
+  main_chain: boolean;
+  confirmations: number;
+  has_next: boolean;
+  subsidy_coins: string;
+  fees_coins: string;
+  reward_coins: string;
+  transactions: Tx[];
+};
+
+export type AddressInfo = {
+  address: string;
+  balance_coins: string;
+  transactions_sent: string;
+  key_scheme: string | null;
+  transaction_count: number;
+  transactions: Tx[];
+};
+
+export type SearchHit = { type: "block" | "tx" | "address"; value: string };
+
+/** The node could not be reached or did not answer. */
+export class NodeUnavailable extends Error {
+  constructor() {
+    super("The node did not answer.");
+    this.name = "NodeUnavailable";
+  }
+}
+
+/** Returns the parsed reply, or `null` when the node says there is no such thing. */
+async function get<T>(path: string): Promise<T | null> {
+  let response: Response;
+  try {
+    response = await fetch(`${API}${path}`, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+  } catch {
+    throw new NodeUnavailable();
+  }
+  if (response.status === 404 || response.status === 400) return null;
+  if (!response.ok) throw new NodeUnavailable();
+  return (await response.json()) as T;
+}
+
+async function must<T>(path: string): Promise<T> {
+  const value = await get<T>(path);
+  if (value === null) throw new NodeUnavailable();
+  return value;
+}
+
+export const getStatus = () => must<Status>("/api/status");
+
+export async function getBlocks(limit: number, before?: number): Promise<BlockSummary[]> {
+  const query = before === undefined ? `limit=${limit}` : `limit=${limit}&before=${before}`;
+  return (await must<{ blocks: BlockSummary[] }>(`/api/blocks?${query}`)).blocks;
+}
+
+// Everything interpolated below is checked first, so user input never shapes the request path.
+const HEX64 = /^[0-9a-f]{64}$/;
+const HEIGHT = /^[0-9]{1,19}$/;
+const ADDRESS = /^pq[0-9a-f]{72}$/;
+
+export const getBlock = (ref: string) =>
+  HEX64.test(ref) || HEIGHT.test(ref) ? get<Block>(`/api/block/${ref}`) : Promise.resolve(null);
+
+export const getTx = (id: string) => (HEX64.test(id) ? get<TxDetail>(`/api/tx/${id}`) : Promise.resolve(null));
+
+export const getAddress = (address: string) =>
+  ADDRESS.test(address) ? get<AddressInfo>(`/api/address/${address}`) : Promise.resolve(null);
+
+export function search(query: string): Promise<SearchHit | null> {
+  const q = query.trim().toLowerCase().replaceAll(",", "");
+  if (!(HEX64.test(q) || HEIGHT.test(q) || ADDRESS.test(q))) return Promise.resolve(null);
+  return get<SearchHit>(`/api/search?q=${q}`);
+}

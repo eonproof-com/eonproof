@@ -1,0 +1,346 @@
+# eonproof protocol design
+
+This is the specification the code implements. Where the two disagree, treat it
+as a bug and check both. File references are to `crates/core/src` unless noted.
+
+## 1. Conventions
+
+- **Encoding** (`codec.rs`). Integers are big-endian and fixed width. A
+  variable-length field carries a `u32` length prefix. Decoders reject trailing
+  bytes, so every object has exactly one encoding.
+- **Hashing** (`hash.rs`). One function throughout:
+  `H(tag, data) = SHA3-256(len(tag) || tag || data)`. Each use has its own tag,
+  so a hash made for one purpose cannot be reinterpreted for another.
+- **Amounts** are unsigned 64-bit integers in base units; 1 coin = 100,000,000
+  base units. All arithmetic is checked. The chain parameters are rejected at
+  start-up unless total possible supply fits in 64 bits, so no balance can
+  overflow.
+- **Merkle root.** Leaves are `H("pqchain/merkle-leaf", item)`, inner nodes
+  `H("pqchain/merkle-node", left || right)`, the empty tree
+  `H("pqchain/merkle-empty")`. An odd node is promoted unchanged, never paired
+  with itself.
+
+## 2. Keys, signatures, addresses (`sig.rs`)
+
+| id | Scheme | Public key | Signature |
+|---:|---|---:|---:|
+| 1 | Ed25519 + ML-DSA-65 (default) | 1,984 | 3,373 |
+| 2 | ML-DSA-65 | 1,952 | 3,309 |
+| 3 | ML-DSA-87 | 2,592 | 4,627 |
+| 4 | SLH-DSA-SHAKE-192s | 48 | 16,224 |
+| 5 | SLH-DSA-SHAKE-256s | 64 | 29,792 |
+
+**Signed message.** Every signature is over
+
+```
+"pqchain-sig-v1" || scheme id (1 byte) || domain (1 byte) || payload
+```
+
+with domains `1` transaction, `2` rotation proof, `3` peer authentication. The
+payload is signed in full, not hashed first. ML-DSA and SLH-DSA are used in
+pure mode with an empty context string; signing is hedged (randomised).
+
+**Hybrid scheme.** The public key is the Ed25519 key followed by the ML-DSA-65
+key; the signature is the Ed25519 signature followed by the ML-DSA-65
+signature, both over the same message. Verification requires both. Because the
+scheme id is inside the message, neither half can be lifted out and used as a
+signature under scheme 2. (This is a simple concatenation, not the IETF
+composite-signature format.)
+
+**Address.** `H("pqchain/address", scheme id || public key)`, the full 32
+bytes. Text form: `pq`, 64 lowercase hex digits, then 8 hex digits of
+`H("pqchain/address-checksum", address)`.
+
+**Secret keys** are stored as seeds: 32 bytes for ML-DSA, 32 + 32 for the
+hybrid, and the 4n-byte FIPS 205 private key for SLH-DSA (whose public half is
+re-derived and checked on load).
+
+## 3. Accounts and state (`state.rs`)
+
+An account is `(balance, nonce, key)`. `key` is empty until the account sends
+its first transaction. Accounts are created by receiving funds and are never
+deleted.
+
+State is a map from address to account held in a persistent crit-bit tree. Its
+root is:
+
+```
+empty   H("pqchain/state-empty")
+leaf    H("pqchain/state-leaf", address || balance || nonce || has_key || key digest or zeros)
+branch  H("pqchain/state-node", bit index (u16) || left || right)
+```
+
+where a branch records the first bit at which its subtrees differ. The tree's
+shape is a function of the key set alone, so the root is canonical. Updates
+share structure with the previous version, which makes per-block snapshots
+cheap.
+
+## 4. Transactions (`tx.rs`, `state.rs`)
+
+```
+body     version (1) | chain_id (u32) | from (32) | nonce (u64) | fee (u64) | action
+action   0 | to (32) | amount (u64)                  transfer
+         1 | scheme id | new public key             rotate key
+witness  key flag (0 or 1) [| scheme id | public key] | signature (var)
+         [| rotation proof (var)]                    rotate key only
+```
+
+- **Transaction id** = `H("pqchain/txid", body)`. The witness is excluded, so
+  re-signing cannot change the id.
+- **Witness hash** = `H("pqchain/wtxid", body || witness)`. Blocks commit to
+  these, pinning the exact signatures.
+
+A transaction is valid against a state when, in this order:
+
+1. `chain_id` matches the network.
+2. Its encoded size is at most `max_tx_bytes`.
+3. `fee >= min_fee_per_byte * size`.
+4. `nonce` equals the sender's account nonce.
+5. A transfer has `amount > 0` and no rotation proof.
+6. The sender's balance covers `fee + amount`.
+7. The authorising key is determined: if the account has a key, the
+   transaction must not carry one; if it has none, the transaction must carry
+   one whose address equals `from`.
+8. The signature verifies under that key over the body (domain 1).
+9. For a rotation: the new key differs from the current one, and the rotation
+   proof verifies under the *new* key over the body (domain 2).
+10. The recipient's balance does not overflow.
+
+Applying it: the sender pays `fee + amount`, its nonce increases by one, its
+key becomes the authorising key (or the new key for a rotation), and the
+recipient is credited. All checks precede all changes.
+
+**Replay protection.** The nonce prevents replay within a chain. `chain_id`
+prevents replay across networks, provided networks use distinct ids;
+`eonproof init` picks one at random.
+
+## 5. Blocks and proof of work (`block.rs`)
+
+```
+header (168 bytes)
+  version (u32) | chain_id (u32) | height (u64) | prev_hash (32) | tx_root (32)
+  | state_root (32) | timestamp (u64, seconds) | difficulty (u64) | miner (32) | nonce (u64)
+block   header | tx count (u32) | transactions
+```
+
+- **Block id** = `H("pqchain/block", header)`; it is also the proof-of-work hash.
+- **Proof of work.** Read the first 16 bytes of the id as a big-endian integer
+  `h`. The block is valid if `h <= (2^128 - 1) / difficulty`. A random hash
+  passes with probability `1/difficulty`, so difficulty is expected work in
+  hashes and a chain's total work is the sum of its difficulties.
+- **Rewards.** There is no coinbase transaction. Executing a block credits
+  `subsidy(height) + fees` to `miner`. The subsidy halves every
+  `halving_interval` blocks.
+
+**Difficulty** follows ASERT (as in Bitcoin Cash's aserti3-2d), expressed in
+difficulty rather than target. With `T = block_time`, the ideal schedule puts
+height `h` at `genesis_time + h*T`. For a parent at height `h` and time `t`:
+
+```
+exponent = ((h + 1) * T - (t - genesis_time)) / half_life
+next     = initial_difficulty * 2^exponent,   clamped to [min_difficulty, 2^64 - 1]
+```
+
+computed in 16-bit fixed point with integer arithmetic only. Every half-life
+ahead of schedule doubles the difficulty and every half-life behind halves it.
+The result depends only on height and timestamp, not on the path taken, so
+oscillating timestamps cannot game it.
+
+## 6. Chain rules (`chain.rs`)
+
+**Genesis** is constructed from the parameters, not mined. Its `prev_hash`
+slot holds a digest of every consensus parameter and the initial balances, so
+the genesis hash identifies the network.
+
+A block is accepted when, in this order (cheapest checks first):
+
+1. Version and `chain_id` are correct, the parent is known, and
+   `height = parent height + 1`.
+2. `difficulty` equals the value computed from the parent.
+3. The proof of work holds.
+4. `timestamp` is greater than the median of the previous 11 block timestamps,
+   and not more than `max_future_drift` ahead of the local clock.
+5. It does not contradict a configured checkpoint.
+6. Its parent's state is available: the parent is not below the finality
+   depth.
+7. Its size is at most `max_block_bytes`.
+8. `tx_root` matches its transactions.
+9. Every transaction is valid in order (section 4), and the resulting state
+   root equals `state_root`.
+10. If it does not become the tip, its branch has at least as much total work
+    as the main chain had 16 blocks before the tip.
+
+**Fork choice.** The tip is the block with the most total work; on a tie, the
+one seen first.
+
+**Finality depth.** State snapshots are kept for the last `max_reorg_depth`
+blocks, and reorganisations within that depth are immediate. Blocks that fork
+below it, or branches too far behind (rule 10), are not tracked block by
+block. A node still converges on the most-work chain through the slower path
+in section 8.
+
+## 7. Mempool and mining (`mempool.rs`, `miner.rs`)
+
+The pool holds only transactions that are fully valid against the tip, with
+each sender's transactions forming an unbroken run of nonces (at most 64). A
+second transaction for an already-pending nonce is refused; there is no
+replacement. When the pool is full, a newcomer may displace strictly
+lower-fee-rate transactions, always from the end of a sender's run, and only
+if that frees enough room; otherwise nothing is evicted. After every tip
+change the pool is rebuilt against the new state, and transactions from blocks
+that left the main chain are returned to it.
+
+Block templates take the highest fee-rate transactions first while respecting
+nonce order, and re-execute each one, so a template's state root is exactly
+what validators compute.
+
+## 8. Networking (`crates/node`)
+
+**Handshake** (`transport.rs`).
+
+```
+initiator -> responder   "PQC1" | genesis hash | X25519 public | ML-KEM-768 encapsulation key
+responder -> initiator   X25519 public | ML-KEM-768 ciphertext
+transcript = H("pqchain/p2p-transcript", both messages)
+keys       = HKDF-SHA512(salt = transcript, ikm = X25519 secret || ML-KEM secret),
+             one key per direction
+then, encrypted, initiator first:
+             node public key | signature over H("pqchain/p2p-auth", role || transcript)
+```
+
+All exchange keys are ephemeral. Records are
+`length (u32) | ChaCha20-Poly1305(plaintext)` with the length as associated
+data and a per-direction counter nonce; a tampered, replayed, reordered or
+dropped record fails authentication and ends the connection. The initiator
+authenticates first, so a responder signs nothing for a caller that has not
+proved it holds a key. Until a peer has authenticated, the whole handshake has
+a 10-second deadline and records are limited to 48 KiB.
+
+A node's identity is the hash of its long-term public key. A peer given as
+`ADDR@NODEID` is pinned: the connection is kept only if the peer proves that
+identity. An unpinned peer is authenticated only in the sense that it holds
+*some* key and the handshake was not tampered with; an attacker able to
+intercept the connection could answer in its place.
+
+**Messages** (`protocol.rs`): `Status`, `GetBlocks`/`Blocks`, `NewBlock`,
+`NewTx`, `GetHeaders`/`Headers`, `Ping`/`Pong`.
+
+**Sync** (`node.rs`). Peers exchange `Status` on connecting and periodically.
+A node that sees more claimed work sends `GetBlocks` with a locator (recent
+hashes, exponentially sparser going back); the peer replies with up to 32
+consecutive main-chain blocks (at most about 4 MiB) after the newest one it
+recognises. The locator starts from the newest block already received from
+that peer, even if that block is still on a side branch, so a branch longer
+than one reply is fetched batch by batch. Blocks received while catching up
+are not announced one by one; the node announces its tip once it has caught
+up. Newly mined and newly announced tips are flooded as `NewBlock`, new
+transactions as `NewTx`.
+
+**Adopting a chain an ordinary reorganisation cannot reach.** If a peer offers
+a block that forks below the finality depth, or whose branch is too far behind
+to track (section 6, rule 10), and the peer claims more total work:
+
+1. The node downloads the peer's headers from genesis and verifies them with
+   constant memory per header (`HeaderVerifier`): linkage, difficulty, proof
+   of work, timestamps, checkpoints. It records each verified header's hash.
+2. Only if the headers prove more total work than the node's own chain, and
+   the chain reaches every checkpoint the node has already passed, does it go
+   on to download blocks.
+3. Blocks are accepted strictly in the verified order: only the block whose
+   hash is next in the list. Each is fully validated into a second chain
+   beside the active one, which keeps running. Anything else the peer sends is
+   ignored.
+4. When every listed block is validated, the node compares again and, if the
+   second chain still has more work, switches to it. The old block file is
+   kept under a new name and the switch is one atomic rename.
+
+At no step does the node act on an unverified claim, write more than the
+verified headers allow, or hold less than its best fully validated chain. An
+attempt that stalls for 30 seconds is abandoned and the peer dropped.
+
+**Peer limits and hygiene.**
+
+- Inbound peers have their own budget (32 by default, 8 per IPv4 address or
+  IPv6 /64). Configured peers are dialled regardless of it, so strangers
+  cannot crowd them out.
+- At most 64 inbound connections may be mid-handshake at once (8 per source).
+  When there is no room the oldest unfinished handshake is closed. A source
+  may open at most 20 new connections per 10 seconds.
+- Each peer has its own bounded send queue and writer thread, so a slow peer
+  cannot stall the node; one that falls behind is dropped.
+- A peer is dropped for flooding (over 200 messages a second), an undecodable
+  message, an invalid block, or a transaction that is invalid in every
+  possible state (for example one carrying a key and a signature that does not
+  verify under it).
+- Rejections that depend on state the peer may legitimately see differently
+  (nonce, balance, which key is registered) are never grounds for
+  disconnection. A signature that fails against the key the node has on record
+  is counted per source and sending account; after 3 in a minute (or 200 from
+  one source across all accounts) further such transactions for that account
+  from that source are ignored, unchecked, until the minute ends.
+- Transactions already rejected are remembered until the tip changes and are
+  not examined again.
+- A chain replacement must sustain a minimum download rate; a peer that stalls
+  it is dropped and the next attempt is offered to a configured peer first.
+
+## 9. Storage and the local interface
+
+**Blocks** (`store.rs`) go in one append-only file. A record is
+`"PQBK" | length | block | checksum` and is flushed to disk before the node
+acts on the block. On start-up every stored block is re-validated from
+genesis; a torn or corrupt tail is cut off. A damaged file can therefore cost
+a re-download but cannot change state.
+
+**HTTP interface** (`rpc.rs`). A deliberately small server: one request per
+connection, each on its own thread (at most 32), a 10-second deadline per
+request, an 8 KiB header limit, and a body limit checked against
+`Content-Length` before anything is read. It has no authentication and is
+meant for the loopback address only. Requests carrying an `Origin` header, or
+a `Host` that is a domain name other than `localhost`, are refused, so a web
+page in the user's browser cannot drive the node.
+
+**Block explorer** (`explorer.rs`, off unless `--explorer ADDR` is given). A
+second listener on the same small HTTP server, serving HTML to browsers. It
+holds only a query handle to the node, accepts only `GET`, and its pages carry
+no scripts (`Content-Security-Policy: default-src 'none'`). Pages: overview and
+recent blocks, a block by height or hash, a confirmed transaction, an address,
+and a search that redirects to one of those. To find transactions and
+addresses it keeps an in-memory index built by reading main-chain blocks; a
+background thread follows the tip and unwinds on reorganisation. The index is
+only a hint: each page re-reads the blocks it shows from the node and checks
+them against the index entry, so a stale entry yields "not found", never wrong
+data. Unlike the wallet interface it does not refuse browser requests, because
+everything it serves is public. The same data is served as JSON under `/api`
+for the separate web application in `explorer/`, which renders on its own
+server so that browsers never contact a node.
+
+## 10. Wallet files (`crates/node/src/wallet.rs`)
+
+A wallet file is JSON holding the address, scheme, public key, and the secret
+encrypted with AES-256-GCM under a key from PBKDF2-HMAC-SHA512 (1,000,000
+iterations by default; files claiming fewer than 100,000 are refused). The
+address and scheme are bound into the encryption, so editing them makes
+decryption fail. Files are created owner-readable only and are never
+overwritten.
+
+## 11. Parameters (`params.rs`)
+
+| Parameter | Development default |
+|---|---|
+| `block_time` | 10 s |
+| `difficulty_half_life` | 600 s |
+| `initial_difficulty` / `min_difficulty` | 2^18 / 2^12 hashes |
+| `initial_subsidy` / `halving_interval` | 50 coins / 2,100,000 blocks |
+| `max_block_bytes` / `max_tx_bytes` | 2 MiB / 100 KiB |
+| `min_fee_per_byte` | 1 base unit |
+| `max_future_drift` | 120 s |
+| `max_reorg_depth` | 1,000 blocks |
+
+These are development values. Parameters for a real network (block time,
+initial difficulty, issuance) are economic decisions that have not been made.
+
+## 12. Not in this version
+
+Smart contracts, light-client proofs, automatic peer discovery, transaction
+replacement, multi-signature accounts, hardware-wallet support, and a
+mainnet parameter set.

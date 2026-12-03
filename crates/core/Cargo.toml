@@ -1,0 +1,20 @@
+[package]
+name = "eonproof-core"
+description = "Consensus-critical core of eonproof: crypto, encoding, transactions, state, blocks, chain."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aws-lc-rs = "=1.19.0"
+slh-dsa = { version = "=0.2.0-rc.5", features = ["zeroize"] }
+zeroize = "1.9"
+
+[dev-dependencies]
+# Independent implementations, used only to cross-check ours in tests.
+ml-dsa = "0.1.2"
+sha3 = "0.12"

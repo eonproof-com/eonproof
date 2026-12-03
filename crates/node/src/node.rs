@@ -1,0 +1,1598 @@
+//! The node: one event loop that owns the chain, the mempool and the peer
+//! table, fed by reader threads (one per peer), miner threads and local
+//! requests. Because a single thread owns all consensus state, there are no
+//! locks around it and no ordering races between blocks and transactions.
+
+use crate::protocol::{MAX_BLOCKS_BYTES, MAX_BLOCKS_PER_MESSAGE, MAX_HEADERS_PER_MESSAGE, Message};
+use crate::store::BlockStore;
+use crate::transport::{self, Role, SecureReader};
+use eonproof_core::block::{Block, BlockHeader};
+use eonproof_core::chain::{Added, BlockError, Chain, HeaderVerifier};
+use eonproof_core::codec::{from_hex, to_hex};
+use eonproof_core::hash::Hash32;
+use eonproof_core::mempool::{Mempool, MempoolError};
+use eonproof_core::miner::build_template;
+use eonproof_core::params::ChainParams;
+use eonproof_core::sig::{Address, Scheme, SecretKey};
+use eonproof_core::state::TxError;
+use eonproof_core::tx::Tx;
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Read};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The whole handshake must finish within this long, however slowly a peer sends.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Inbound connections that have not finished the handshake, across all addresses.
+/// Each holds a thread and a few file descriptors, so the number is kept small.
+const MAX_PENDING_INBOUND: usize = 64;
+/// A peer silent for this long is dropped. Peers send status well inside it.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
+const REDIAL_INTERVAL: Duration = Duration::from_secs(5);
+const STATUS_INTERVAL: Duration = Duration::from_secs(20);
+/// Outbound messages queued per peer before the peer is judged too slow and dropped.
+const PEER_SEND_QUEUE: usize = 16;
+/// Messages a peer may send per second before it is dropped for flooding.
+const MAX_MESSAGES_PER_SECOND: u32 = 200;
+/// A chain replacement that makes no progress for this long is abandoned.
+const CANDIDATE_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Upper bound on verifying a peer's header chain, whatever its length.
+const CANDIDATE_HEADERS_DEADLINE: Duration = Duration::from_secs(15 * 60);
+/// When a chain is replaced, transactions from this many of the old chain's
+/// most recent blocks are offered back to the mempool.
+const RETURN_TXS_FROM_BLOCKS: u64 = 200;
+/// Remembered ids of transactions already found invalid, to avoid re-checking them.
+const MAX_REJECTED_CACHE: usize = 20_000;
+/// During a chain replacement the peer must sustain at least this download
+/// rate, measured generously as bytes plus a per-block allowance.
+const CANDIDATE_MIN_BYTES_PER_SEC: u64 = 100_000;
+const CANDIDATE_MIN_BLOCKS_PER_SEC: u64 = 4;
+/// Signature failures tolerated per minute, per source and sending account,
+/// where the failure could be explained by the two nodes having seen different
+/// pending transactions for that account. Past this, further key-less
+/// transactions *for that account from that source* are ignored for the rest
+/// of the minute. The peer is not disconnected, because an honest peer can
+/// produce these, and other accounts' transactions are unaffected.
+const MAX_UNPROVABLE_BAD_SIGNATURES_PER_ACCOUNT: u32 = 3;
+/// A ceiling across all accounts for one source. Past it, all that source's
+/// key-less transactions are ignored until the minute ends.
+const MAX_UNPROVABLE_BAD_SIGNATURES_PER_SOURCE: u32 = 200;
+/// Window over which `NodeConfig::max_connects_per_window` is counted.
+const CONNECT_RATE_WINDOW: Duration = Duration::from_secs(10);
+/// The largest block a network may configure: a batch reply must fit in one record.
+pub const MAX_SUPPORTED_BLOCK_BYTES: u32 = 4 * 1024 * 1024;
+
+pub fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// A peer to stay connected to, optionally pinned to an identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerAddr {
+    pub addr: SocketAddr,
+    /// If set, the connection is kept only if the peer proves this identity.
+    /// Without it, anyone able to intercept the connection could answer.
+    pub node_id: Option<Hash32>,
+}
+
+impl From<SocketAddr> for PeerAddr {
+    fn from(addr: SocketAddr) -> Self {
+        PeerAddr { addr, node_id: None }
+    }
+}
+
+pub struct NodeConfig {
+    pub params: ChainParams,
+    /// Where blocks and the node key are kept. `None` keeps everything in memory.
+    pub data_dir: Option<PathBuf>,
+    /// Address to accept peer connections on.
+    pub listen: Option<SocketAddr>,
+    /// Peers to connect to and stay connected to. These never compete with
+    /// inbound connections for slots.
+    pub peers: Vec<PeerAddr>,
+    /// Mine, paying rewards to this address.
+    pub mine_to: Option<Address>,
+    pub mining_threads: usize,
+    /// Most inbound peers at once.
+    pub max_inbound: usize,
+    /// Most inbound peers from one IP address (one /64 for IPv6).
+    pub max_inbound_per_ip: usize,
+    /// Inbound connections from one address that may be mid-handshake at once.
+    pub max_pending_per_ip: usize,
+    /// New inbound connections accepted from one source per 10 seconds.
+    pub max_connects_per_window: u32,
+    pub mempool_bytes: usize,
+    pub log: bool,
+}
+
+impl NodeConfig {
+    pub fn new(params: ChainParams) -> NodeConfig {
+        NodeConfig {
+            params,
+            data_dir: None,
+            listen: None,
+            peers: Vec::new(),
+            mine_to: None,
+            mining_threads: 1,
+            max_inbound: 32,
+            max_inbound_per_ip: 8,
+            max_pending_per_ip: 8,
+            max_connects_per_window: 20,
+            mempool_bytes: 64 * 1024 * 1024,
+            log: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub height: u64,
+    pub tip: Hash32,
+    pub total_work: u128,
+    pub difficulty: u64,
+    pub peers: usize,
+    pub mempool_txs: usize,
+    pub genesis: Hash32,
+    pub node_id: Hash32,
+}
+
+#[derive(Clone, Debug)]
+pub struct AccountInfo {
+    pub balance: u64,
+    /// Nonce confirmed on chain.
+    pub nonce: u64,
+    /// Nonce the next transaction should use, counting pending ones.
+    pub next_nonce: u64,
+    /// Scheme of the registered key, if the account has sent a transaction.
+    pub key_scheme: Option<Scheme>,
+    /// True once a key is registered on chain or a pending transaction will register one.
+    pub key_known: bool,
+}
+
+pub enum BlockRef {
+    Height(u64),
+    Hash(Hash32),
+}
+
+/// Why a transaction submission did not succeed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubmitError {
+    /// The node examined the transaction and refused it. Nothing happened.
+    Rejected(String),
+    /// The node did not answer. The transaction may still be accepted later.
+    NoAnswer(String),
+}
+
+impl SubmitError {
+    pub fn message(&self) -> &str {
+        match self {
+            SubmitError::Rejected(m) | SubmitError::NoAnswer(m) => m,
+        }
+    }
+}
+
+enum Request {
+    Status(Sender<Status>),
+    Account(Address, Sender<AccountInfo>),
+    Block(BlockRef, Sender<Option<Block>>),
+    SubmitTx(Box<Tx>, Sender<Result<Hash32, String>>),
+}
+
+enum Event {
+    PeerUp { id: u64, node_id: Hash32, addr: SocketAddr, outbound: bool, tx: SyncSender<Arc<Vec<u8>>>, stream: TcpStream },
+    PeerMessage { id: u64, message: Box<Message> },
+    PeerDown { id: u64, addr: SocketAddr, outbound: bool },
+    Mined(Box<Block>),
+    Request(Request),
+    Tick,
+    Stop,
+}
+
+/// How long a local caller waits for the node to answer.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn ask<T>(events: &SyncSender<Event>, make: impl FnOnce(Sender<T>) -> Request) -> Result<T, String> {
+    let (tx, rx) = mpsc::channel();
+    events.send(Event::Request(make(tx))).map_err(|_| "node has stopped".to_string())?;
+    rx.recv_timeout(REQUEST_TIMEOUT).map_err(|_| "node did not answer in time".to_string())
+}
+
+/// A running node. Dropping the handle does not stop the node; call `stop`.
+pub struct NodeHandle {
+    events: SyncSender<Event>,
+    stop: Arc<AtomicBool>,
+    threads: Vec<JoinHandle<()>>,
+    /// The address actually bound for peer connections (useful when the port was 0).
+    pub p2p_addr: Option<SocketAddr>,
+    pub params: ChainParams,
+}
+
+impl NodeHandle {
+    pub fn status(&self) -> Result<Status, String> {
+        self.client().status()
+    }
+
+    pub fn account(&self, addr: Address) -> Result<AccountInfo, String> {
+        self.client().account(addr)
+    }
+
+    pub fn block(&self, which: BlockRef) -> Result<Option<Block>, String> {
+        self.client().block(which)
+    }
+
+    pub fn submit_tx(&self, tx: Tx) -> Result<Hash32, String> {
+        self.client().submit_tx(tx)
+    }
+
+    /// A cloneable handle for other threads (the HTTP server).
+    pub fn client(&self) -> NodeClient {
+        NodeClient { events: self.events.clone(), params: self.params.clone() }
+    }
+
+    pub fn stop(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = self.events.send(Event::Stop);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct NodeClient {
+    events: SyncSender<Event>,
+    pub params: ChainParams,
+}
+
+impl NodeClient {
+    pub fn status(&self) -> Result<Status, String> {
+        ask(&self.events, Request::Status)
+    }
+
+    pub fn account(&self, addr: Address) -> Result<AccountInfo, String> {
+        ask(&self.events, |tx| Request::Account(addr, tx))
+    }
+
+    pub fn block(&self, which: BlockRef) -> Result<Option<Block>, String> {
+        ask(&self.events, |tx| Request::Block(which, tx))
+    }
+
+    /// Submits a transaction, distinguishing a refusal from no answer.
+    pub fn submit(&self, tx: Tx) -> Result<Hash32, SubmitError> {
+        match ask(&self.events, |reply| Request::SubmitTx(Box::new(tx), reply)) {
+            Err(no_answer) => Err(SubmitError::NoAnswer(no_answer)),
+            Ok(Err(refused)) => Err(SubmitError::Rejected(refused)),
+            Ok(Ok(id)) => Ok(id),
+        }
+    }
+
+    /// Like `submit`, with the error flattened to its message.
+    pub fn submit_tx(&self, tx: Tx) -> Result<Hash32, String> {
+        self.submit(tx).map_err(|e| e.message().to_string())
+    }
+}
+
+// ------------------------------------------------------------------- start-up
+
+fn load_or_create_identity(data_dir: Option<&PathBuf>) -> io::Result<SecretKey> {
+    let invalid = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
+    let generate = || SecretKey::generate(Scheme::DEFAULT).map_err(|e| io::Error::other(e.to_string()));
+    let Some(dir) = data_dir else { return generate() };
+    let path = dir.join("node.key");
+    if path.exists() {
+        let text = std::fs::read_to_string(&path)?;
+        let bytes = from_hex(text.trim()).map_err(|_| invalid("node.key is not hex"))?;
+        let (id, secret) = bytes.split_first().ok_or_else(|| invalid("node.key is empty"))?;
+        let scheme = Scheme::from_id(*id).ok_or_else(|| invalid("node.key has an unknown scheme"))?;
+        return SecretKey::from_bytes(scheme, secret).map_err(|_| invalid("node.key is corrupt"));
+    }
+    let key = generate()?;
+    let mut bytes = vec![key.scheme().id()];
+    bytes.extend_from_slice(key.expose_bytes());
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    use std::io::Write;
+    let mut file = options.open(&path)?;
+    file.write_all(to_hex(&bytes).as_bytes())?;
+    file.sync_all()?;
+    Ok(key)
+}
+
+/// Replays stored blocks into `chain`. Blocks are normally stored parents
+/// first, but after a disk error a parent can end up written after its
+/// children, so blocks whose parent is not yet known are retried until a pass
+/// makes no progress. Returns how many blocks could not be applied.
+fn replay(chain: &mut Chain, blocks: Vec<Block>, now: u64) -> usize {
+    let mut waiting = blocks;
+    let mut rejected = 0usize;
+    loop {
+        let before = waiting.len();
+        let mut next = Vec::new();
+        for block in waiting {
+            // Stored blocks were valid when written; re-validating on start-up
+            // means a damaged or doctored file cannot alter state.
+            match chain.add_block(&block, now) {
+                Ok(_) => {}
+                Err(BlockError::UnknownParent) => next.push(block),
+                Err(_) => rejected += 1,
+            }
+        }
+        if next.is_empty() || next.len() == before {
+            return rejected + next.len();
+        }
+        waiting = next;
+    }
+}
+
+pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
+    let params = config.params.clone();
+    let bad_input = |m: String| io::Error::new(io::ErrorKind::InvalidInput, m);
+    if params.max_block_bytes > MAX_SUPPORTED_BLOCK_BYTES {
+        return Err(bad_input(format!("max_block_bytes above {MAX_SUPPORTED_BLOCK_BYTES} is not supported by the network protocol")));
+    }
+    let max_block = params.max_block_bytes as usize;
+    let mut chain = Chain::new(params.clone()).map_err(|e| bad_input(e.to_string()))?;
+
+    if let Some(dir) = &config.data_dir {
+        std::fs::create_dir_all(dir)?;
+    }
+    let identity = load_or_create_identity(config.data_dir.as_ref())?;
+    let my_node_id = transport::node_id(&identity.public_key().map_err(|e| io::Error::other(e.to_string()))?);
+
+    let store = match &config.data_dir {
+        None => BlockStore::in_memory(max_block),
+        Some(dir) => {
+            // A leftover from an interrupted chain replacement is never trusted.
+            let _ = std::fs::remove_file(dir.join("blocks.candidate.log"));
+            let (store, blocks) = BlockStore::open(&dir.join("blocks.log"), max_block)?;
+            let count = blocks.len();
+            let rejected = replay(&mut chain, blocks, unix_now());
+            if config.log {
+                eprintln!("loaded {count} blocks from disk ({rejected} rejected), height {}", chain.height());
+            }
+            store
+        }
+    };
+
+    let listener = match config.listen {
+        Some(addr) => {
+            let l = TcpListener::bind(addr)?;
+            l.set_nonblocking(true)?;
+            Some(l)
+        }
+        None => None,
+    };
+    let p2p_addr = listener.as_ref().and_then(|l| l.local_addr().ok());
+
+    let (events_tx, events_rx) = mpsc::sync_channel::<Event>(1024);
+    let stop = Arc::new(AtomicBool::new(false));
+    let conn = Arc::new(ConnContext {
+        identity,
+        genesis: chain.genesis_hash(),
+        events: events_tx.clone(),
+        next_id: AtomicU64::new(1),
+        max_block_bytes: max_block,
+        max_tx_bytes: params.max_tx_bytes as usize,
+        stop: stop.clone(),
+        pending: Mutex::new(Vec::new()),
+        connect_rate: Mutex::new(HashMap::new()),
+        max_connects_per_window: config.max_connects_per_window,
+        max_pending_per_ip: config.max_pending_per_ip,
+    });
+    let miner = Arc::new(MinerShared { generation: AtomicU64::new(0), job: Mutex::new(None), stop: stop.clone() });
+    let mut threads = Vec::new();
+    let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| thread::Builder::new().name(name.to_string()).spawn(f);
+
+    if let Some(listener) = listener {
+        let conn = conn.clone();
+        let stop = stop.clone();
+        threads.push(spawn("accept", Box::new(move || accept_loop(listener, conn, stop)))?);
+    }
+    {
+        let events = events_tx.clone();
+        let stop = stop.clone();
+        threads.push(spawn(
+            "ticker",
+            Box::new(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(250));
+                    let _ = events.try_send(Event::Tick);
+                }
+            }),
+        )?);
+    }
+    if config.mine_to.is_some() {
+        for n in 0..config.mining_threads.max(1) {
+            let miner = miner.clone();
+            let events = events_tx.clone();
+            threads.push(spawn("miner", Box::new(move || mine_loop(miner, events, n as u64)))?);
+        }
+    }
+
+    let mempool = Mempool::new(params.clone(), config.mempool_bytes);
+    let mut node = Node {
+        chain,
+        mempool,
+        store,
+        peers: HashMap::new(),
+        dialing: HashSet::new(),
+        last_dial: HashMap::new(),
+        addr_node: HashMap::new(),
+        conn,
+        miner,
+        my_node_id,
+        config,
+        candidate: None,
+        rejected_txs: HashSet::new(),
+        signature_failures: SignatureFailures::default(),
+        job_dirty: true,
+        last_job: Instant::now(),
+        last_status: Instant::now(),
+    };
+    threads.push(spawn("node", Box::new(move || node.run(events_rx)))?);
+
+    Ok(NodeHandle { events: events_tx, stop, threads, p2p_addr, params })
+}
+
+// ---------------------------------------------------------------- connections
+
+struct ConnContext {
+    identity: SecretKey,
+    genesis: Hash32,
+    events: SyncSender<Event>,
+    next_id: AtomicU64,
+    max_block_bytes: usize,
+    max_tx_bytes: usize,
+    stop: Arc<AtomicBool>,
+    /// Inbound connections still in the handshake, oldest first. Each one
+    /// holds a thread and a socket before the peer has proved anything, so
+    /// their number is capped.
+    pending: Mutex<Vec<PendingEntry>>,
+    max_pending_per_ip: usize,
+    /// Recent inbound connection counts per source, for rate limiting.
+    connect_rate: Mutex<HashMap<IpGroup, (Instant, u32)>>,
+    max_connects_per_window: u32,
+}
+
+impl ConnContext {
+    /// True if `ip`'s source may open another inbound connection now. A source
+    /// that connects faster than the limit is refused outright, which stops it
+    /// from using a stream of throwaway connections to push other peers'
+    /// handshakes out of the pending table.
+    fn allow_connect(&self, ip: IpAddr) -> bool {
+        let Ok(mut rates) = self.connect_rate.lock() else { return false };
+        let now = Instant::now();
+        if rates.len() > 10_000 {
+            rates.retain(|_, (start, _)| now.duration_since(*start) < CONNECT_RATE_WINDOW);
+        }
+        let entry = rates.entry(ip_group(ip)).or_insert((now, 0));
+        if now.duration_since(entry.0) >= CONNECT_RATE_WINDOW {
+            *entry = (now, 0);
+        }
+        entry.1 += 1;
+        entry.1 <= self.max_connects_per_window
+    }
+}
+
+struct PendingEntry {
+    id: u64,
+    group: IpGroup,
+    stream: TcpStream,
+}
+
+/// What counts as "one source" for per-address limits: an IPv4 address, or an
+/// IPv6 /64 (a single subscriber typically controls a whole /64).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum IpGroup {
+    V4([u8; 4]),
+    V6([u8; 8]),
+}
+
+fn ip_group(ip: IpAddr) -> IpGroup {
+    match ip {
+        IpAddr::V4(v4) => IpGroup::V4(v4.octets()),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpGroup::V4(v4.octets()),
+            None => {
+                let mut prefix = [0u8; 8];
+                prefix.copy_from_slice(&v6.octets()[..8]);
+                IpGroup::V6(prefix)
+            }
+        },
+    }
+}
+
+/// A slot for an unauthenticated inbound connection; released on drop.
+struct PendingSlot {
+    conn: Arc<ConnContext>,
+    id: u64,
+}
+
+impl PendingSlot {
+    /// Reserves a slot. When the table is full the oldest unfinished handshake
+    /// is closed to make room (from the same source if that source is at its
+    /// limit, otherwise the oldest overall). Refusing newcomers instead would
+    /// let an attacker shut everyone out just by keeping idle connections
+    /// open. The per-source connection rate limit applied before this keeps a
+    /// flood of new connections from evicting handshakes that are in progress.
+    fn reserve(conn: &Arc<ConnContext>, stream: &TcpStream, ip: IpAddr) -> Option<PendingSlot> {
+        let group = ip_group(ip);
+        let stream = stream.try_clone().ok()?;
+        let id = conn.next_id.fetch_add(1, Ordering::SeqCst);
+        let mut pending = conn.pending.lock().ok()?;
+        let evict = if pending.iter().filter(|e| e.group == group).count() >= conn.max_pending_per_ip {
+            pending.iter().position(|e| e.group == group)
+        } else if pending.len() >= MAX_PENDING_INBOUND {
+            Some(0)
+        } else {
+            None
+        };
+        if let Some(index) = evict {
+            let old = pending.remove(index);
+            let _ = old.stream.shutdown(Shutdown::Both);
+        }
+        pending.push(PendingEntry { id, group, stream });
+        Some(PendingSlot { conn: conn.clone(), id })
+    }
+}
+
+impl Drop for PendingSlot {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.conn.pending.lock() {
+            pending.retain(|e| e.id != self.id);
+        }
+    }
+}
+
+fn accept_loop(listener: TcpListener, conn: Arc<ConnContext>, stop: Arc<AtomicBool>) {
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, addr)) => {
+                if !conn.allow_connect(addr.ip()) {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
+                }
+                let Some(slot) = PendingSlot::reserve(&conn, &stream, addr.ip()) else {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
+                };
+                let conn = conn.clone();
+                let closer = stream.try_clone();
+                let spawned = thread::Builder::new()
+                    .spawn(move || run_connection(stream, addr, Role::Responder, conn, Some(slot)));
+                // If the system cannot give us a thread, drop this connection and carry on.
+                if spawned.is_err() {
+                    if let Ok(s) = closer {
+                        let _ = s.shutdown(Shutdown::Both);
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(50)),
+            Err(_) => thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+/// Starts an outbound connection. Returns false if no thread could be started.
+fn dial(addr: SocketAddr, conn: Arc<ConnContext>) -> bool {
+    thread::Builder::new()
+        .spawn(move || match TcpStream::connect_timeout(&addr, DIAL_TIMEOUT) {
+            Ok(stream) => run_connection(stream, addr, Role::Initiator, conn, None),
+            Err(_) => {
+                let _ = conn.events.send(Event::PeerDown { id: 0, addr, outbound: true });
+            }
+        })
+        .is_ok()
+}
+
+/// The read half of a connection, with an optional absolute deadline. While
+/// the deadline is set, the total time spent reading cannot exceed it, no
+/// matter how the peer paces its bytes.
+struct DeadlineReader {
+    stream: TcpStream,
+    deadline: Arc<Mutex<Option<Instant>>>,
+}
+
+impl Read for DeadlineReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let deadline = self.deadline.lock().map(|d| *d).unwrap_or(None);
+        if let Some(deadline) = deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "handshake deadline passed"));
+            }
+            self.stream.set_read_timeout(Some(remaining))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
+/// Handshakes, then pumps messages from the peer into the event loop until the
+/// connection ends. Runs on its own thread.
+fn run_connection(stream: TcpStream, addr: SocketAddr, role: Role, conn: Arc<ConnContext>, pending: Option<PendingSlot>) {
+    let id = conn.next_id.fetch_add(1, Ordering::SeqCst);
+    let outbound = role == Role::Initiator;
+    let result = (|| -> Result<(), transport::TransportError> {
+        stream.set_nonblocking(false)?;
+        stream.set_nodelay(true)?;
+        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        let deadline = Arc::new(Mutex::new(Some(Instant::now() + HANDSHAKE_TIMEOUT)));
+        let reader = DeadlineReader { stream: stream.try_clone()?, deadline: deadline.clone() };
+        let (mut reader, mut writer, peer_key) =
+            transport::handshake(reader, stream.try_clone()?, role, &conn.identity, &conn.genesis)?;
+        drop(pending); // authenticated: no longer counts against the handshake limit
+        if let Ok(mut d) = deadline.lock() {
+            *d = None;
+        }
+        stream.set_read_timeout(Some(IDLE_TIMEOUT))?;
+
+        // Writes happen on their own thread so a slow peer can never stall the event loop.
+        let (tx, rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(PEER_SEND_QUEUE);
+        let write_stream = stream.try_clone()?;
+        thread::Builder::new().spawn(move || {
+            for bytes in rx {
+                if writer.send(&bytes).is_err() {
+                    break;
+                }
+            }
+            let _ = write_stream.shutdown(Shutdown::Both);
+        })?;
+
+        let up = Event::PeerUp { id, node_id: transport::node_id(&peer_key), addr, outbound, tx, stream: stream.try_clone()? };
+        if conn.events.send(up).is_err() {
+            return Ok(());
+        }
+        read_messages(&mut reader, id, &conn)
+    })();
+    let _ = result;
+    let _ = stream.shutdown(Shutdown::Both);
+    let _ = conn.events.send(Event::PeerDown { id, addr, outbound });
+}
+
+fn read_messages(reader: &mut SecureReader<DeadlineReader>, id: u64, conn: &ConnContext) -> Result<(), transport::TransportError> {
+    let mut window_start = Instant::now();
+    let mut window_count = 0u32;
+    while !conn.stop.load(Ordering::SeqCst) {
+        let bytes = reader.recv()?;
+        if window_start.elapsed() >= Duration::from_secs(1) {
+            window_start = Instant::now();
+            window_count = 0;
+        }
+        window_count += 1;
+        if window_count > MAX_MESSAGES_PER_SECOND {
+            return Err(transport::TransportError::Crypto("peer is flooding"));
+        }
+        // A message that does not decode ends the connection: honest peers never send one.
+        let Ok(message) = Message::decode(&bytes, conn.max_block_bytes, conn.max_tx_bytes) else {
+            return Err(transport::TransportError::Crypto("undecodable message"));
+        };
+        // Blocks when the event loop is busy, which applies back-pressure to the peer.
+        if conn.events.send(Event::PeerMessage { id, message: Box::new(message) }).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+// --------------------------------------------------------------------- mining
+
+struct MinerShared {
+    /// Bumped whenever the job changes, so miners notice without taking the lock.
+    generation: AtomicU64,
+    job: Mutex<Option<Block>>,
+    stop: Arc<AtomicBool>,
+}
+
+fn mine_loop(shared: Arc<MinerShared>, events: SyncSender<Event>, thread_index: u64) {
+    const BATCH: u64 = 2_000;
+    let mut solved_generation = u64::MAX;
+    while !shared.stop.load(Ordering::SeqCst) {
+        let generation = shared.generation.load(Ordering::SeqCst);
+        let job = if generation == solved_generation { None } else { shared.job.lock().ok().and_then(|j| j.clone()) };
+        let Some(mut block) = job else {
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        // Each thread searches its own slice of the nonce space.
+        block.header.nonce = thread_index << 56;
+        while shared.generation.load(Ordering::SeqCst) == generation && !shared.stop.load(Ordering::SeqCst) {
+            if block.header.grind(BATCH) {
+                solved_generation = generation;
+                let _ = events.send(Event::Mined(Box::new(block)));
+                break;
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------- event loop
+
+struct Peer {
+    node_id: Hash32,
+    addr: SocketAddr,
+    outbound: bool,
+    tx: SyncSender<Arc<Vec<u8>>>,
+    stream: TcpStream,
+    /// Total work the peer last claimed.
+    claimed_work: u128,
+    /// The newest block of this peer's chain that we have stored. Sync
+    /// continues from here, even while that block is still on a side branch.
+    sync_tip: Option<Hash32>,
+}
+
+/// A heavier chain that cannot be reached by an ordinary reorganisation
+/// (it forks below our finality depth, or too far behind our tip). Its
+/// headers are verified first; only if they prove more work than we have is
+/// it downloaded, block by block and in exactly the verified order, into a
+/// second chain beside the active one, which keeps running until the
+/// replacement is fully validated and heavier.
+struct Candidate {
+    peer: u64,
+    started: Instant,
+    last_progress: Instant,
+    stage: CandidateStage,
+}
+
+enum CandidateStage {
+    Headers {
+        verifier: Box<HeaderVerifier>,
+        /// Hash of every verified header, in order; the block stage accepts exactly these.
+        hashes: Vec<Hash32>,
+    },
+    Blocks {
+        chain: Box<Chain>,
+        store: BlockStore,
+        hashes: Vec<Hash32>,
+        /// Index into `hashes` of the next block to accept.
+        next: usize,
+        /// When the download began and how much has arrived, to enforce a minimum rate.
+        began: Instant,
+        bytes: u64,
+    },
+}
+
+/// True if `error` shows the transaction is invalid in every possible state,
+/// so an honest peer that verified it could not have relayed it. Failures that
+/// depend on state (which key is registered, the nonce, the balance) are not
+/// evidence of misbehaviour: two honest nodes can simply have seen different
+/// pending transactions.
+fn provably_invalid(tx: &Tx, error: &TxError) -> bool {
+    match error {
+        // The transaction carries its own key, so the signature check did not depend on our state.
+        TxError::BadSignature => tx.auth_key.is_some(),
+        // The proof is checked against the new key named in the transaction itself.
+        TxError::BadRotationProof => true,
+        TxError::KeyAddressMismatch | TxError::WrongChain | TxError::ZeroAmount | TxError::UnexpectedRotationProof => true,
+        // Rotating to the very key the transaction itself reveals.
+        TxError::RotationToSameKey => tx.auth_key.is_some(),
+        _ => false,
+    }
+}
+
+/// True if a transaction rejected with `error` will be rejected again for as
+/// long as the tip does not change, so it need not be re-examined.
+fn rejection_is_stable(error: &TxError) -> bool {
+    !matches!(
+        error,
+        // These can be cured by another pending transaction arriving first.
+        TxError::BadNonce { .. } | TxError::InsufficientFunds { .. } | TxError::MissingKey | TxError::UnexpectedKey
+    )
+}
+
+/// Counts of unprovable signature failures in the current one-minute window.
+struct SignatureFailures {
+    window: Instant,
+    per_source: HashMap<IpGroup, u32>,
+    per_account: HashMap<(IpGroup, Address), u32>,
+}
+
+impl Default for SignatureFailures {
+    fn default() -> Self {
+        SignatureFailures { window: Instant::now(), per_source: HashMap::new(), per_account: HashMap::new() }
+    }
+}
+
+impl SignatureFailures {
+    /// Starts a fresh window once the minute is up. Clearing everything at
+    /// once also bounds the memory these tables can use.
+    fn roll(&mut self) {
+        if self.window.elapsed() >= Duration::from_secs(60) {
+            *self = SignatureFailures::default();
+        }
+    }
+
+    fn spent(&mut self, group: IpGroup, account: &Address) -> bool {
+        self.roll();
+        self.per_source.get(&group).is_some_and(|n| *n >= MAX_UNPROVABLE_BAD_SIGNATURES_PER_SOURCE)
+            || self.per_account.get(&(group, *account)).is_some_and(|n| *n >= MAX_UNPROVABLE_BAD_SIGNATURES_PER_ACCOUNT)
+    }
+
+    fn note(&mut self, group: IpGroup, account: Address) {
+        self.roll();
+        *self.per_source.entry(group).or_default() += 1;
+        *self.per_account.entry((group, account)).or_default() += 1;
+    }
+}
+
+struct Node {
+    chain: Chain,
+    mempool: Mempool,
+    store: BlockStore,
+    peers: HashMap<u64, Peer>,
+    dialing: HashSet<SocketAddr>,
+    last_dial: HashMap<SocketAddr, Instant>,
+    /// Which node each configured address turned out to be.
+    addr_node: HashMap<SocketAddr, Hash32>,
+    conn: Arc<ConnContext>,
+    miner: Arc<MinerShared>,
+    my_node_id: Hash32,
+    config: NodeConfig,
+    candidate: Option<Candidate>,
+    /// Witness hashes of transactions already rejected at the current tip.
+    rejected_txs: HashSet<Hash32>,
+    /// Signature failures in the current minute that could not be proved to be
+    /// the relaying peer's fault: per source, and per source and account.
+    signature_failures: SignatureFailures,
+    job_dirty: bool,
+    last_job: Instant,
+    last_status: Instant,
+}
+
+impl Node {
+    fn log(&self, msg: impl FnOnce() -> String) {
+        if self.config.log {
+            eprintln!("[{}] {}", unix_now(), msg());
+        }
+    }
+
+    fn run(&mut self, events: Receiver<Event>) {
+        self.refresh_job();
+        for event in events {
+            match event {
+                Event::Stop => break,
+                Event::Tick => self.on_tick(),
+                Event::PeerUp { id, node_id, addr, outbound, tx, stream } => self.on_peer_up(id, node_id, addr, outbound, tx, stream),
+                Event::PeerDown { id, addr, outbound } => self.on_peer_down(id, addr, outbound),
+                Event::PeerMessage { id, message } => {
+                    if self.peers.contains_key(&id) {
+                        self.on_message(id, *message);
+                    }
+                }
+                Event::Mined(block) => {
+                    // Only blocks for the current tip are useful; a stale solve is simply dropped.
+                    if block.header.prev_hash == self.chain.tip_hash() {
+                        let _ = self.accept_block(&block, None, true);
+                    }
+                }
+                Event::Request(request) => self.on_request(request),
+            }
+        }
+        for peer in self.peers.values() {
+            let _ = peer.stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    // ---- peers
+
+    fn send(&mut self, id: u64, message: &Message) {
+        self.send_bytes(id, Arc::new(message.encode()));
+    }
+
+    fn send_bytes(&mut self, id: u64, bytes: Arc<Vec<u8>>) {
+        let Some(peer) = self.peers.get(&id) else { return };
+        match peer.tx.try_send(bytes) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => self.drop_peer(id, "send queue full or closed"),
+        }
+    }
+
+    fn broadcast(&mut self, message: &Message, except: Option<u64>) {
+        let bytes = Arc::new(message.encode());
+        let ids: Vec<u64> = self.peers.keys().copied().filter(|id| Some(*id) != except).collect();
+        for id in ids {
+            self.send_bytes(id, bytes.clone());
+        }
+    }
+
+    fn drop_peer(&mut self, id: u64, why: &str) {
+        if let Some(peer) = self.peers.remove(&id) {
+            self.log(|| format!("dropping peer {} ({why})", peer.addr));
+            let _ = peer.stream.shutdown(Shutdown::Both);
+            if peer.outbound {
+                self.dialing.remove(&peer.addr);
+            }
+        }
+        if self.candidate.as_ref().is_some_and(|c| c.peer == id) {
+            self.abandon_candidate("peer disconnected");
+        }
+    }
+
+    fn status_message(&self) -> Message {
+        Message::Status { height: self.chain.height(), total_work: self.chain.total_work(), tip: self.chain.tip_hash() }
+    }
+
+    fn on_peer_up(&mut self, id: u64, node_id: Hash32, addr: SocketAddr, outbound: bool, tx: SyncSender<Arc<Vec<u8>>>, stream: TcpStream) {
+        let refuse = |stream: &TcpStream| {
+            let _ = stream.shutdown(Shutdown::Both);
+        };
+        if outbound {
+            // A pinned peer must be exactly who we were told to expect.
+            let expected = self.config.peers.iter().find(|p| p.addr == addr).and_then(|p| p.node_id);
+            if expected.is_some_and(|want| want != node_id) {
+                self.log(|| format!("peer at {addr} has identity {node_id}, not the pinned one; disconnecting"));
+                return refuse(&stream);
+            }
+            self.addr_node.insert(addr, node_id);
+        }
+        if node_id == self.my_node_id {
+            return refuse(&stream);
+        }
+        // Two nodes configured to dial each other end up with two connections.
+        // Both sides must keep the same one, so the rule is symmetric: keep the
+        // connection that was initiated by the node with the smaller id.
+        let preferred = |is_outbound: bool| is_outbound == (self.my_node_id < node_id);
+        if let Some((&existing, old)) = self.peers.iter().find(|(_, p)| p.node_id == node_id) {
+            if preferred(old.outbound) || !preferred(outbound) {
+                return refuse(&stream);
+            }
+            self.drop_peer(existing, "replaced by the preferred duplicate connection");
+        }
+        if !outbound {
+            // Inbound connections have their own budget, so that however many
+            // strangers connect, the peers we chose to dial always have room.
+            let group = ip_group(addr.ip());
+            let inbound = self.peers.values().filter(|p| !p.outbound).count();
+            let same_source = self.peers.values().filter(|p| !p.outbound && ip_group(p.addr.ip()) == group).count();
+            if inbound >= self.config.max_inbound || same_source >= self.config.max_inbound_per_ip {
+                return refuse(&stream);
+            }
+        }
+        self.log(|| format!("peer connected: {addr} ({})", if outbound { "outbound" } else { "inbound" }));
+        self.peers.insert(
+            id,
+            Peer { node_id, addr, outbound, tx, stream, claimed_work: 0, sync_tip: None },
+        );
+        let status = self.status_message();
+        self.send(id, &status);
+    }
+
+    fn on_peer_down(&mut self, id: u64, addr: SocketAddr, outbound: bool) {
+        if outbound {
+            self.dialing.remove(&addr);
+        }
+        if self.peers.remove(&id).is_some() {
+            self.log(|| format!("peer disconnected: {addr}"));
+            if self.candidate.as_ref().is_some_and(|c| c.peer == id) {
+                self.abandon_candidate("peer disconnected");
+            }
+        }
+    }
+
+    fn on_tick(&mut self) {
+        // Keep configured peers connected. This is not limited by how many inbound peers there are.
+        let addrs: Vec<SocketAddr> = self.config.peers.iter().map(|p| p.addr).collect();
+        for addr in addrs {
+            let recently = self.last_dial.get(&addr).is_some_and(|t| t.elapsed() < REDIAL_INTERVAL);
+            // Already connected to the node behind this address (perhaps because it dialled us)?
+            let connected = self
+                .addr_node
+                .get(&addr)
+                .is_some_and(|n| *n == self.my_node_id || self.peers.values().any(|p| p.node_id == *n));
+            if !self.dialing.contains(&addr) && !recently && !connected {
+                self.last_dial.insert(addr, Instant::now());
+                if dial(addr, self.conn.clone()) {
+                    self.dialing.insert(addr);
+                }
+            }
+        }
+        // Periodic status doubles as a keep-alive and heals missed announcements.
+        if self.last_status.elapsed() >= STATUS_INTERVAL {
+            self.last_status = Instant::now();
+            let status = self.status_message();
+            self.broadcast(&status, None);
+        }
+        if let Some(c) = &self.candidate {
+            let headers_overdue = matches!(c.stage, CandidateStage::Headers { .. }) && c.started.elapsed() > CANDIDATE_HEADERS_DEADLINE;
+            // The download must keep up a minimum average rate. Without this a
+            // peer could hold the single replacement slot for as long as it
+            // liked by delivering one block just inside each stall timeout.
+            let too_slow = match &c.stage {
+                CandidateStage::Blocks { began, bytes, next, .. } => {
+                    let earned = *bytes / CANDIDATE_MIN_BYTES_PER_SEC + *next as u64 / CANDIDATE_MIN_BLOCKS_PER_SEC;
+                    began.elapsed() > CANDIDATE_STALL_TIMEOUT + Duration::from_secs(earned)
+                }
+                CandidateStage::Headers { .. } => false,
+            };
+            if c.last_progress.elapsed() > CANDIDATE_STALL_TIMEOUT || headers_overdue || too_slow {
+                let peer = c.peer;
+                self.abandon_candidate("no progress");
+                self.drop_peer(peer, "stalled a chain replacement");
+                self.retry_sync_elsewhere();
+            }
+        }
+        // Refresh the mining job when transactions arrived, and periodically so its timestamp stays current.
+        if self.job_dirty || self.last_job.elapsed() >= Duration::from_secs(5) {
+            self.refresh_job();
+        }
+    }
+
+    // ---- mining
+
+    fn refresh_job(&mut self) {
+        self.job_dirty = false;
+        self.last_job = Instant::now();
+        let Some(miner) = self.config.mine_to else { return };
+        let template = build_template(&self.chain, &self.mempool, miner, unix_now());
+        if let Ok(mut job) = self.miner.job.lock() {
+            *job = Some(template);
+        }
+        self.miner.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    // ---- blocks
+
+    /// Validates a block and, if it is new, stores it. With `relay`, a block
+    /// that becomes the tip is announced to the other peers.
+    fn accept_block(&mut self, block: &Block, from: Option<u64>, relay: bool) -> Result<Added, BlockError> {
+        let added = self.chain.add_block(block, unix_now())?;
+        match &added {
+            Added::AlreadyKnown => {}
+            Added::SideBranch => self.persist(block),
+            Added::NewTip { disconnected, .. } => {
+                self.persist(block);
+                // Transactions from blocks that left the main chain go back to the pool.
+                let mut returned = Vec::new();
+                for hash in disconnected {
+                    if let Ok(Some(old)) = self.store.get(hash) {
+                        returned.extend(old.txs);
+                    }
+                }
+                if !disconnected.is_empty() {
+                    self.log(|| format!("reorganised: {} blocks replaced", disconnected.len()));
+                }
+                self.on_new_tip(returned);
+                self.log(|| format!("new tip: height {} {} ({} txs)", block.header.height, block.hash(), block.txs.len()));
+                if relay {
+                    self.broadcast(&Message::NewBlock { block: block.clone() }, from);
+                }
+            }
+        }
+        Ok(added)
+    }
+
+    fn on_new_tip(&mut self, returned: Vec<Tx>) {
+        self.rejected_txs.clear();
+        self.mempool.revalidate(self.chain.tip_state(), returned);
+        self.refresh_job();
+    }
+
+    fn persist(&mut self, block: &Block) {
+        if let Err(e) = self.store.append(block) {
+            // The block is valid and in memory; losing the disk copy only costs a re-download after restart.
+            eprintln!("warning: could not write block to disk: {e}");
+        }
+    }
+
+    /// Handles a block a peer sent. Returns false if processing of further
+    /// blocks from the same message should stop.
+    fn on_peer_block(&mut self, id: u64, block: &Block, relay: bool) -> bool {
+        match self.accept_block(block, Some(id), relay) {
+            Ok(_) => {
+                if let Some(peer) = self.peers.get_mut(&id) {
+                    peer.sync_tip = Some(block.hash());
+                }
+                true
+            }
+            Err(BlockError::UnknownParent) => {
+                // We are missing history between our chain and this block.
+                self.request_blocks(id);
+                false
+            }
+            // Either the block forks below our finality depth, or its branch is
+            // too far behind to track block by block. If the peer claims more
+            // total work than we have, check that claim by headers instead.
+            Err(BlockError::ForkTooDeep) | Err(BlockError::InsufficientWork) => {
+                self.consider_candidate(id);
+                false
+            }
+            // Clocks differ; a block slightly ahead of ours is not an attack.
+            Err(BlockError::TimestampTooFarAhead) => false,
+            Err(e) => {
+                self.drop_peer(id, &format!("sent an invalid block: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Asks a peer for the blocks that follow what we already have of its chain.
+    fn request_blocks(&mut self, id: u64) {
+        // If the newest block we got from this peer is still on a side branch,
+        // continue from it; asking from our own tip would fetch the same
+        // first batch again and never reach the end of a long branch.
+        let branch_tip =
+            self.peers.get(&id).and_then(|p| p.sync_tip).filter(|h| self.chain.contains(h) && !self.chain.is_on_main_chain(h));
+        let locator = match branch_tip {
+            Some(hash) => self.chain.locator_from(&hash),
+            None => self.chain.locator(),
+        };
+        self.send(id, &Message::GetBlocks { locator });
+    }
+
+    fn main_blocks_after(&mut self, fork_height: u64) -> Vec<Block> {
+        let mut blocks = Vec::new();
+        let mut bytes = 0usize;
+        let mut height = fork_height + 1;
+        while blocks.len() < MAX_BLOCKS_PER_MESSAGE {
+            let Some(hash) = self.chain.main_hash_at(height) else { break };
+            let Ok(Some(block)) = self.store.get(&hash) else { break };
+            bytes += block.encode().len();
+            if !blocks.is_empty() && bytes > MAX_BLOCKS_BYTES {
+                break;
+            }
+            blocks.push(block);
+            height += 1;
+        }
+        blocks
+    }
+
+    fn is_candidate_in_block_stage(&self, id: u64) -> bool {
+        self.candidate.as_ref().is_some_and(|c| c.peer == id && matches!(c.stage, CandidateStage::Blocks { .. }))
+    }
+
+    fn on_message(&mut self, id: u64, message: Message) {
+        match message {
+            Message::Ping => self.send(id, &Message::Pong),
+            Message::Pong => {}
+            Message::Status { total_work, tip, .. } => {
+                if let Some(peer) = self.peers.get_mut(&id) {
+                    peer.claimed_work = total_work;
+                }
+                // While this peer's chain is being fetched as a replacement, that process drives its requests.
+                let busy = self.candidate.as_ref().is_some_and(|c| c.peer == id);
+                if total_work > self.chain.total_work() && !self.chain.contains(&tip) && !busy {
+                    self.request_blocks(id);
+                }
+            }
+            Message::GetBlocks { locator } => {
+                let fork = self.chain.find_fork_point(&locator);
+                let blocks = self.main_blocks_after(fork);
+                self.send(id, &Message::Blocks { blocks });
+            }
+            Message::Blocks { blocks } => {
+                if self.is_candidate_in_block_stage(id) {
+                    self.on_candidate_blocks(id, blocks);
+                } else {
+                    self.on_sync_blocks(id, blocks);
+                }
+            }
+            Message::NewBlock { block } => {
+                // The replacement download takes blocks strictly in verified
+                // order; this peer's newer blocks are fetched once it is installed.
+                if !self.is_candidate_in_block_stage(id) {
+                    self.on_peer_block(id, &block, true);
+                }
+            }
+            Message::NewTx { tx } => self.on_peer_tx(id, tx),
+            Message::GetHeaders { from_height } => {
+                let mut headers: Vec<BlockHeader> = Vec::new();
+                let mut height = from_height;
+                while headers.len() < MAX_HEADERS_PER_MESSAGE {
+                    let Some(hash) = self.chain.main_hash_at(height) else { break };
+                    let Some(header) = self.chain.header(&hash) else { break };
+                    headers.push(header.clone());
+                    height += 1;
+                }
+                self.send(id, &Message::Headers { headers });
+            }
+            Message::Headers { headers } => self.on_candidate_headers(id, headers),
+        }
+    }
+
+    /// A batch of blocks requested from a peer during ordinary sync.
+    fn on_sync_blocks(&mut self, id: u64, blocks: Vec<Block>) {
+        let tip_before = self.chain.tip_hash();
+        let mut progressed = false;
+        let mut completed = true;
+        for block in &blocks {
+            let known = self.chain.contains(&block.hash());
+            // History is not announced block by block: a node catching up would
+            // otherwise flood its neighbours with thousands of old blocks.
+            if !self.on_peer_block(id, block, false) {
+                completed = false;
+                break;
+            }
+            progressed |= !known;
+        }
+        let claimed = self.peers.get(&id).map_or(0, |p| p.claimed_work);
+        let caught_up = claimed <= self.chain.total_work();
+        if self.chain.tip_hash() != tip_before && caught_up {
+            // Caught up: tell the other peers where we ended, once. A status
+            // carries our total work, so a peer that is behind keeps pulling
+            // until it has everything rather than stopping after one batch.
+            let status = self.status_message();
+            self.broadcast(&status, Some(id));
+        }
+        // Keep pulling while the peer claims more work and is actually delivering new blocks.
+        if completed && progressed && !caught_up {
+            self.request_blocks(id);
+        }
+    }
+
+    fn remember_rejection(&mut self, witness: Hash32) {
+        if self.rejected_txs.len() >= MAX_REJECTED_CACHE {
+            self.rejected_txs.clear();
+        }
+        self.rejected_txs.insert(witness);
+    }
+
+    fn on_peer_tx(&mut self, id: u64, tx: Tx) {
+        let witness = tx.witness_hash();
+        if self.rejected_txs.contains(&witness) {
+            return;
+        }
+        let Some(group) = self.peers.get(&id).map(|p| ip_group(p.addr.ip())) else { return };
+        // A transaction without its own key is checked against whatever key we
+        // have on record for the account, so a failure proves nothing about the
+        // sender. Such failures are tolerated up to a small budget per source
+        // and account; past it, we stop spending signature checks on that
+        // account's key-less transactions from that source for the rest of
+        // the minute. Other accounts are unaffected. The peer stays connected:
+        // honest peers with a different view of pending transactions produce
+        // these too, and disconnecting them would let an attacker split the network.
+        if tx.auth_key.is_none() && self.signature_failures.spent(group, &tx.body.from) {
+            return;
+        }
+        match self.mempool.add(tx.clone(), self.chain.tip_state()) {
+            Ok(_) => {
+                self.job_dirty = true;
+                self.broadcast(&Message::NewTx { tx }, Some(id));
+            }
+            Err(MempoolError::Invalid(error)) => {
+                if rejection_is_stable(&error) {
+                    self.remember_rejection(witness);
+                }
+                if provably_invalid(&tx, &error) {
+                    self.drop_peer(id, &format!("relayed an invalid transaction: {error}"));
+                } else if error == TxError::BadSignature {
+                    self.signature_failures.note(group, tx.body.from);
+                }
+            }
+            // The pool had no room for it (or for more from this sender). It
+            // was fully checked to find that out, so remember it: replaying it
+            // must not cost another check. The memory is cleared when the tip moves.
+            Err(MempoolError::Full) | Err(MempoolError::TooManyPending) => self.remember_rejection(witness),
+            Err(MempoolError::AlreadyKnown) => {}
+        }
+    }
+
+    // ---- replacing the chain when an ordinary reorganisation cannot reach it
+
+    /// True if a chain reaching `height` contains every checkpointed block that
+    /// our own chain has already passed. The header rules guarantee the hash at
+    /// a checkpoint height is right if the chain gets that far; what must be
+    /// checked here is that it does get that far, since a chain can have more
+    /// work while being shorter.
+    fn covers_passed_checkpoints(&self, height: u64) -> bool {
+        let ours = self.chain.height();
+        self.chain.params().checkpoints.iter().all(|(h, _)| *h > ours || *h <= height)
+    }
+
+    /// A peer offered a block we cannot attach by an ordinary reorganisation.
+    /// If it also claims more total work, start verifying that claim.
+    fn consider_candidate(&mut self, id: u64) {
+        if self.candidate.is_some() {
+            return;
+        }
+        let claimed = self.peers.get(&id).map_or(0, |p| p.claimed_work);
+        if claimed <= self.chain.total_work() {
+            return;
+        }
+        let Ok(verifier) = HeaderVerifier::new(self.chain.params().clone()) else { return };
+        self.log(|| "a peer claims a heavier chain that an ordinary reorganisation cannot reach; verifying its headers".to_string());
+        let now = Instant::now();
+        self.candidate = Some(Candidate {
+            peer: id,
+            started: now,
+            last_progress: now,
+            stage: CandidateStage::Headers { verifier: Box::new(verifier), hashes: Vec::new() },
+        });
+        self.send(id, &Message::GetHeaders { from_height: 1 });
+    }
+
+    /// After a replacement attempt fails, asks another peer that claims more
+    /// work, so the next attempt starts at once instead of at the next status
+    /// round. Peers this node was configured to dial are asked first: they
+    /// were chosen by the operator, whereas anyone can open inbound connections.
+    fn retry_sync_elsewhere(&mut self) {
+        let ours = self.chain.total_work();
+        let best = self
+            .peers
+            .iter()
+            .filter(|(_, p)| p.claimed_work > ours)
+            .max_by_key(|(_, p)| (p.outbound, p.claimed_work))
+            .map(|(id, _)| *id);
+        if let Some(id) = best {
+            self.request_blocks(id);
+        }
+    }
+
+    fn abandon_candidate(&mut self, why: &str) {
+        if let Some(candidate) = self.candidate.take() {
+            self.discard_candidate(candidate, why);
+        }
+    }
+
+    fn discard_candidate(&mut self, candidate: Candidate, why: &str) {
+        self.log(|| format!("abandoned chain replacement: {why}"));
+        if let CandidateStage::Blocks { store, .. } = candidate.stage {
+            if let Some(path) = store.path().map(|p| p.to_path_buf()) {
+                drop(store);
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    fn on_candidate_headers(&mut self, id: u64, headers: Vec<BlockHeader>) {
+        // Take the candidate out while working on it; put it back only if it continues.
+        let Some(mut candidate) = self.candidate.take() else { return };
+        if candidate.peer != id {
+            self.candidate = Some(candidate);
+            return;
+        }
+        let CandidateStage::Headers { verifier, hashes } = &mut candidate.stage else {
+            self.candidate = Some(candidate);
+            return;
+        };
+        let now = unix_now();
+        for header in &headers {
+            if let Err(e) = verifier.push(header, now) {
+                self.discard_candidate(candidate, "header chain is invalid");
+                self.drop_peer(id, &format!("sent an invalid header: {e}"));
+                return;
+            }
+            hashes.push(verifier.tip_hash());
+        }
+        candidate.last_progress = Instant::now();
+        // A full batch means there is more. Anything shorter is the end of the
+        // peer's chain, so a peer cannot hold our attention by trickling headers.
+        if headers.len() == MAX_HEADERS_PER_MESSAGE {
+            let next = verifier.height() + 1;
+            self.candidate = Some(candidate);
+            self.send(id, &Message::GetHeaders { from_height: next });
+            return;
+        }
+        let (proven_work, proven_height) = (verifier.total_work(), verifier.height());
+        if proven_work <= self.chain.total_work() {
+            self.discard_candidate(candidate, "peer's chain does not have more work than ours");
+            return;
+        }
+        if !self.covers_passed_checkpoints(proven_height) {
+            self.discard_candidate(candidate, "peer's chain does not contain a checkpointed block");
+            self.drop_peer(id, "offered a chain that conflicts with a checkpoint");
+            return;
+        }
+        let params = self.chain.params().clone();
+        let max_block = params.max_block_bytes as usize;
+        let Ok(chain) = Chain::new(params) else { return };
+        let store = match &self.config.data_dir {
+            None => BlockStore::in_memory(max_block),
+            Some(dir) => {
+                let path = dir.join("blocks.candidate.log");
+                let _ = std::fs::remove_file(&path);
+                match BlockStore::open(&path, max_block) {
+                    Ok((store, _)) => store,
+                    Err(e) => {
+                        self.discard_candidate(candidate, &format!("cannot create candidate block file: {e}"));
+                        return;
+                    }
+                }
+            }
+        };
+        let hashes = match &mut candidate.stage {
+            CandidateStage::Headers { hashes, .. } => std::mem::take(hashes),
+            CandidateStage::Blocks { .. } => return,
+        };
+        self.log(|| format!("{} headers verified; downloading the heavier chain", hashes.len()));
+        let locator = chain.locator();
+        candidate.stage = CandidateStage::Blocks { chain: Box::new(chain), store, hashes, next: 0, began: Instant::now(), bytes: 0 };
+        self.candidate = Some(candidate);
+        self.send(id, &Message::GetBlocks { locator });
+    }
+
+    fn on_candidate_blocks(&mut self, id: u64, blocks: Vec<Block>) {
+        let Some(mut candidate) = self.candidate.take() else { return };
+        let CandidateStage::Blocks { chain, store, hashes, next, bytes, .. } = &mut candidate.stage else {
+            self.candidate = Some(candidate);
+            return;
+        };
+        let now = unix_now();
+        let mut progressed = false;
+        let mut failure: Option<(String, Option<String>)> = None;
+        for block in &blocks {
+            // Only the next block of the verified header chain is accepted.
+            // Anything else (a reply to an older request, the peer's chain
+            // having moved on) is ignored without blame; if it keeps
+            // happening, the stall timeout ends the attempt.
+            if hashes.get(*next) != Some(&block.hash()) {
+                break;
+            }
+            match chain.add_block(block, now) {
+                Ok(_) => {
+                    if let Err(e) = store.append(block) {
+                        failure = Some((format!("cannot write candidate block: {e}"), None));
+                        break;
+                    }
+                }
+                Err(e) => {
+                    // The header was valid and the body is not: the chain is bad.
+                    failure = Some(("candidate block is invalid".to_string(), Some(format!("sent an invalid block: {e}"))));
+                    break;
+                }
+            }
+            *next += 1;
+            *bytes += block.encode().len() as u64;
+            progressed = true;
+        }
+        if let Some((why, blame)) = failure {
+            self.discard_candidate(candidate, &why);
+            if let Some(blame) = blame {
+                self.drop_peer(id, &blame);
+            }
+            return;
+        }
+        let complete = *next == hashes.len();
+        let locator = chain.locator();
+        let (new_work, new_height) = (chain.total_work(), chain.height());
+        if progressed {
+            candidate.last_progress = Instant::now();
+        }
+        if !complete {
+            self.candidate = Some(candidate);
+            if progressed {
+                self.send(id, &Message::GetBlocks { locator });
+            }
+            return;
+        }
+        // Every verified block has been fully validated. Our own chain may have
+        // grown meanwhile, so compare again before switching.
+        if new_work <= self.chain.total_work() || !self.covers_passed_checkpoints(new_height) {
+            self.discard_candidate(candidate, "replacement is no longer better than our chain");
+            return;
+        }
+        if let CandidateStage::Blocks { chain, store, .. } = candidate.stage {
+            self.install_chain(*chain, store);
+            // The peer's chain may have grown past the headers we verified.
+            self.request_blocks(id);
+        }
+    }
+
+    /// Transactions in the most recent blocks of the current main chain.
+    fn recent_main_txs(&mut self) -> Vec<Tx> {
+        let mut txs = Vec::new();
+        let tip = self.chain.height();
+        for height in (tip.saturating_sub(RETURN_TXS_FROM_BLOCKS).max(1)..=tip).rev() {
+            let Some(hash) = self.chain.main_hash_at(height) else { continue };
+            if let Ok(Some(block)) = self.store.get(&hash) {
+                txs.extend(block.txs);
+            }
+        }
+        txs
+    }
+
+    /// Makes the candidate's block file the active one. The old file is kept
+    /// under a new name first, and the switch itself is a single atomic
+    /// rename, so a crash at any point leaves a complete `blocks.log`.
+    fn swap_block_files(dir: &Path, candidate: &Path) -> io::Result<()> {
+        let active = dir.join("blocks.log");
+        let backup = dir.join(format!("blocks.replaced.{}.log", unix_now()));
+        let _ = std::fs::remove_file(&backup);
+        std::fs::hard_link(&active, &backup)?;
+        std::fs::rename(candidate, &active)?;
+        // Make the renames themselves durable.
+        std::fs::File::open(dir)?.sync_all()
+    }
+
+    fn install_chain(&mut self, chain: Chain, store: BlockStore) {
+        let old_height = self.chain.height();
+        let max_block = chain.params().max_block_bytes as usize;
+        let returned = self.recent_main_txs();
+        let new_store = match (self.config.data_dir.clone(), store.path().map(|p| p.to_path_buf())) {
+            (Some(dir), Some(candidate_path)) => {
+                drop(store);
+                if let Err(e) = Self::swap_block_files(&dir, &candidate_path) {
+                    // Nothing has changed on disk that matters: stay on the chain we have.
+                    eprintln!("warning: could not switch block files ({e}); keeping the current chain");
+                    let _ = std::fs::remove_file(&candidate_path);
+                    return;
+                }
+                // From here the file on disk is the new chain, so memory must follow it.
+                match BlockStore::open(&dir.join("blocks.log"), max_block) {
+                    Ok((store, _)) => store,
+                    Err(e) => {
+                        eprintln!("warning: could not reopen the block file ({e}); serving blocks is disabled until restart");
+                        BlockStore::in_memory(max_block)
+                    }
+                }
+            }
+            _ => store,
+        };
+        self.chain = chain;
+        self.store = new_store;
+        for peer in self.peers.values_mut() {
+            peer.sync_tip = None;
+        }
+        // Transactions confirmed only on the replaced chain get another chance.
+        self.on_new_tip(returned);
+        self.log(|| format!("switched to a heavier chain: height {old_height} -> {}", self.chain.height()));
+        let status = self.status_message();
+        self.broadcast(&status, None);
+    }
+
+    // ---- local requests
+
+    fn on_request(&mut self, request: Request) {
+        match request {
+            Request::Status(reply) => {
+                let _ = reply.send(Status {
+                    height: self.chain.height(),
+                    tip: self.chain.tip_hash(),
+                    total_work: self.chain.total_work(),
+                    difficulty: self.chain.next_difficulty(),
+                    peers: self.peers.len(),
+                    mempool_txs: self.mempool.len(),
+                    genesis: self.chain.genesis_hash(),
+                    node_id: self.my_node_id,
+                });
+            }
+            Request::Account(addr, reply) => {
+                let state = self.chain.tip_state();
+                let account = state.account(&addr);
+                let _ = reply.send(AccountInfo {
+                    balance: account.balance,
+                    nonce: account.nonce,
+                    next_nonce: self.mempool.next_nonce(&addr, state),
+                    key_scheme: account.key.as_ref().map(|k| k.scheme()),
+                    key_known: account.key.is_some() || self.mempool.has_pending(&addr),
+                });
+            }
+            Request::Block(which, reply) => {
+                let hash = match which {
+                    BlockRef::Height(h) => self.chain.main_hash_at(h),
+                    // Only blocks the chain currently knows; the file may also hold stale ones.
+                    BlockRef::Hash(h) => Some(h).filter(|h| self.chain.contains(h)),
+                };
+                let block = match hash {
+                    Some(h) if h == self.chain.genesis_hash() => Some(eonproof_core::chain::genesis_block(self.chain.params()).0),
+                    Some(h) => self.store.get(&h).ok().flatten(),
+                    None => None,
+                };
+                let _ = reply.send(block);
+            }
+            Request::SubmitTx(tx, reply) => {
+                let result = match self.mempool.add((*tx).clone(), self.chain.tip_state()) {
+                    Ok(id) => {
+                        self.job_dirty = true;
+                        self.broadcast(&Message::NewTx { tx: *tx }, None);
+                        Ok(id)
+                    }
+                    Err(MempoolError::AlreadyKnown) => Ok(tx.id()),
+                    Err(e) => Err(e.to_string()),
+                };
+                let _ = reply.send(result);
+            }
+        }
+    }
+}

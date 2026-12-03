@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+/* Mineral palette: fog paper, indigo ink, verdigris for links and lattice
+   signatures, amber for transactions and classical signatures. */
+:root {
+  --fog: #eef0f4;
+  --card: #ffffff;
+  --ink: #1b1f3b;
+  --slate: #5b6282;
+  --line: #d8dce6;
+  --verdigris: #1a7265;
+  --amber: #b87a12;
+  --violet: #6a55c2;
+  --tint: #e3f1ee;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fog: #12142a;
+    --card: #1a1d38;
+    --ink: #e8eaf6;
+    --slate: #9aa1c2;
+    --line: #2c3156;
+    --verdigris: #5fcfbd;
+    --amber: #f0b54a;
+    --violet: #a898f0;
+    --tint: #1d3340;
+  }
+}
+
+@theme inline {
+  --color-fog: var(--fog);
+  --color-card: var(--card);
+  --color-ink: var(--ink);
+  --color-slate: var(--slate);
+  --color-line: var(--line);
+  --color-verdigris: var(--verdigris);
+  --color-amber: var(--amber);
+  --color-violet: var(--violet);
+  --color-tint: var(--tint);
+  --font-sans: var(--font-body), system-ui, sans-serif;
+  --font-display: var(--font-display), system-ui, sans-serif;
+  --font-mono: var(--font-data), ui-monospace, monospace;
+}
+
+body {
+  background: var(--fog);
+  color: var(--ink);
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--verdigris);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection {
+  background: var(--tint);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .arrive {
+    animation: arrive 0.5s ease-out both;
+  }
+  @keyframes arrive {
+    from {
+      opacity: 0;
+      transform: scaleY(0.2);
+    }
+  }
+}

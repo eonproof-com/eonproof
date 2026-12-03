@@ -1,0 +1,259 @@
+//! Pending transactions waiting to be mined.
+//!
+//! Every transaction is fully validated (signature included) against the
+//! current tip before it is admitted, so the pool never holds something that
+//! could not be mined. Each sender's transactions must form an unbroken run of
+//! nonces starting at the account's current nonce.
+
+use crate::chain::Chain;
+use crate::hash::Hash32;
+use crate::params::ChainParams;
+use crate::sig::Address;
+use crate::state::{Account, State, TxError, apply_tx};
+use crate::tx::Tx;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::Arc;
+
+/// Most transactions one sender may have pending.
+pub const MAX_PENDING_PER_SENDER: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MempoolError {
+    AlreadyKnown,
+    Invalid(TxError),
+    TooManyPending,
+    /// The pool is full and this transaction does not pay enough to displace another.
+    Full,
+}
+
+impl fmt::Display for MempoolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MempoolError::AlreadyKnown => write!(f, "transaction is already in the pool"),
+            MempoolError::Invalid(e) => write!(f, "{e}"),
+            MempoolError::TooManyPending => write!(f, "sender has too many pending transactions"),
+            MempoolError::Full => write!(f, "pool is full and the fee is too low to displace another transaction"),
+        }
+    }
+}
+
+impl std::error::Error for MempoolError {}
+
+struct Pending {
+    tx: Arc<Tx>,
+    size: usize,
+    /// The sender's account as it will be once this transaction (and all the
+    /// sender's earlier pending ones) are mined.
+    account_after: Account,
+}
+
+struct Sender {
+    /// Pending transactions by nonce; always a contiguous run.
+    txs: BTreeMap<u64, Hash32>,
+}
+
+pub struct Mempool {
+    params: ChainParams,
+    max_bytes: usize,
+    bytes: usize,
+    txs: HashMap<Hash32, Pending>,
+    senders: HashMap<Address, Sender>,
+}
+
+/// Compares fee rates `fee_a/size_a` and `fee_b/size_b` exactly, without division.
+fn rate_gt(fee_a: u64, size_a: usize, fee_b: u64, size_b: usize) -> bool {
+    u128::from(fee_a) * size_b as u128 > u128::from(fee_b) * size_a as u128
+}
+
+impl Mempool {
+    pub fn new(params: ChainParams, max_bytes: usize) -> Mempool {
+        Mempool { params, max_bytes, bytes: 0, txs: HashMap::new(), senders: HashMap::new() }
+    }
+
+    pub fn len(&self) -> usize {
+        self.txs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.txs.is_empty()
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub fn contains(&self, id: &Hash32) -> bool {
+        self.txs.contains_key(id)
+    }
+
+    pub fn get(&self, id: &Hash32) -> Option<Arc<Tx>> {
+        self.txs.get(id).map(|p| p.tx.clone())
+    }
+
+    /// The sender's account after all their pending transactions, if they have any.
+    fn pending_account(&self, addr: &Address) -> Option<&Account> {
+        let (_, last) = self.senders.get(addr)?.txs.last_key_value()?;
+        Some(&self.txs[last].account_after)
+    }
+
+    /// The nonce the next transaction from `addr` should use, counting pending ones.
+    pub fn next_nonce(&self, addr: &Address, state: &State) -> u64 {
+        match self.pending_account(addr) {
+            Some(account) => account.nonce,
+            None => state.account(addr).nonce,
+        }
+    }
+
+    /// True if `addr` has pending transactions, the first of which registers its key.
+    pub fn has_pending(&self, addr: &Address) -> bool {
+        self.senders.contains_key(addr)
+    }
+
+    /// Validates `tx` on top of `state` (the chain tip) plus the sender's
+    /// already-pending transactions, and admits it.
+    pub fn add(&mut self, tx: Tx, state: &State) -> Result<Hash32, MempoolError> {
+        let id = tx.id();
+        if self.txs.contains_key(&id) {
+            return Err(MempoolError::AlreadyKnown);
+        }
+        let from = tx.body.from;
+        if self.senders.get(&from).is_some_and(|s| s.txs.len() >= MAX_PENDING_PER_SENDER) {
+            return Err(MempoolError::TooManyPending);
+        }
+
+        // Validate against a scratch copy in which the sender's account
+        // already reflects their pending transactions. Cloning the state is
+        // cheap: it shares structure with the original.
+        let mut scratch = state.clone();
+        if let Some(account) = self.pending_account(&from) {
+            scratch.set(from, account.clone());
+        }
+        apply_tx(&mut scratch, &tx, &self.params).map_err(MempoolError::Invalid)?;
+
+        let size = tx.encoded_len();
+        if self.bytes + size > self.max_bytes {
+            // Decide the whole eviction first; nothing is removed unless the
+            // newcomer will actually fit.
+            let victims = self.plan_eviction(tx.body.fee, size, &from).ok_or(MempoolError::Full)?;
+            for (addr, victim) in victims {
+                if let Some(p) = self.txs.remove(&victim) {
+                    self.bytes -= p.size;
+                }
+                if let Some(sender) = self.senders.get_mut(&addr) {
+                    sender.txs.pop_last();
+                    if sender.txs.is_empty() {
+                        self.senders.remove(&addr);
+                    }
+                }
+            }
+        }
+
+        let account_after = scratch.account(&from);
+        self.senders.entry(from).or_insert_with(|| Sender { txs: BTreeMap::new() }).txs.insert(tx.body.nonce, id);
+        self.bytes += size;
+        self.txs.insert(id, Pending { tx: Arc::new(tx), size, account_after });
+        Ok(id)
+    }
+
+    /// Chooses transactions to evict so that a newcomer of `size` bytes fits.
+    ///
+    /// Victims are taken lowest fee rate first, always from the end of a
+    /// sender's run (so no gap is created), and each must pay a strictly lower
+    /// rate than the newcomer. The newcomer's own sender (`protect`) is never
+    /// touched, since the newcomer depends on those transactions. Returns
+    /// `None`, evicting nothing, if that cannot free enough space.
+    fn plan_eviction(&self, fee: u64, size: usize, protect: &Address) -> Option<Vec<(Address, Hash32)>> {
+        if size > self.max_bytes {
+            return None;
+        }
+        let mut victims: Vec<(Address, Hash32)> = Vec::new();
+        // How many transactions have already been taken from the end of each sender's run.
+        let mut taken: HashMap<Address, usize> = HashMap::new();
+        let mut bytes = self.bytes;
+        while bytes + size > self.max_bytes {
+            let mut worst: Option<(Address, Hash32, u64, usize)> = None;
+            for (addr, sender) in &self.senders {
+                if addr == protect {
+                    continue;
+                }
+                let skip = taken.get(addr).copied().unwrap_or(0);
+                let Some((_, id)) = sender.txs.iter().rev().nth(skip) else { continue };
+                let p = &self.txs[id];
+                let is_worse = match &worst {
+                    None => true,
+                    Some((_, _, wfee, wsize)) => rate_gt(*wfee, *wsize, p.tx.body.fee, p.size),
+                };
+                if is_worse {
+                    worst = Some((*addr, *id, p.tx.body.fee, p.size));
+                }
+            }
+            let (addr, id, wfee, wsize) = worst?;
+            if !rate_gt(fee, size, wfee, wsize) {
+                return None;
+            }
+            bytes -= wsize;
+            *taken.entry(addr).or_default() += 1;
+            victims.push((addr, id));
+        }
+        Some(victims)
+    }
+
+    /// Rebuilds the pool against a new tip state, dropping whatever was mined
+    /// or is no longer valid. `extra` are transactions from blocks that left
+    /// the main chain in a reorganisation; they get another chance.
+    pub fn revalidate(&mut self, state: &State, extra: Vec<Tx>) {
+        let mut all: Vec<Arc<Tx>> = self.txs.drain().map(|(_, p)| p.tx).collect();
+        all.extend(extra.into_iter().map(Arc::new));
+        self.senders.clear();
+        self.bytes = 0;
+        // Per sender in nonce order, so runs rebuild from the front.
+        all.sort_by(|a, b| (a.body.from, a.body.nonce).cmp(&(b.body.from, b.body.nonce)));
+        for tx in all {
+            let _ = self.add(Arc::unwrap_or_clone(tx), state);
+        }
+    }
+
+    /// Picks transactions for a block of at most `max_bytes`, highest fee rate
+    /// first, while keeping each sender's transactions in nonce order.
+    pub fn select(&self, max_bytes: usize) -> Vec<Arc<Tx>> {
+        let mut heads: Vec<(Address, u64)> = self
+            .senders
+            .iter()
+            .filter_map(|(addr, s)| s.txs.first_key_value().map(|(nonce, _)| (*addr, *nonce)))
+            .collect();
+        let mut out = Vec::new();
+        let mut used = 0usize;
+        loop {
+            let mut best: Option<(usize, &Pending, Hash32)> = None;
+            for (i, (addr, nonce)) in heads.iter().enumerate() {
+                let Some(id) = self.senders[addr].txs.get(nonce) else { continue };
+                let p = &self.txs[id];
+                if used + p.size > max_bytes {
+                    continue;
+                }
+                let better = match best {
+                    None => true,
+                    Some((_, b, best_id)) => {
+                        rate_gt(p.tx.body.fee, p.size, b.tx.body.fee, b.size)
+                            // Deterministic tie-break so templates are reproducible.
+                            || (!rate_gt(b.tx.body.fee, b.size, p.tx.body.fee, p.size) && *id < best_id)
+                    }
+                };
+                if better {
+                    best = Some((i, p, *id));
+                }
+            }
+            let Some((i, p, _)) = best else { break };
+            used += p.size;
+            out.push(p.tx.clone());
+            heads[i].1 += 1;
+        }
+        out
+    }
+
+    /// Convenience for callers holding a chain.
+    pub fn add_at_tip(&mut self, tx: Tx, chain: &Chain) -> Result<Hash32, MempoolError> {
+        self.add(tx, chain.tip_state())
+    }
+}
