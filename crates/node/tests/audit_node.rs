@@ -550,8 +550,7 @@ fn regression_inbound_connections_cannot_block_configured_peers() {
 /// `max_inbound_per_ip` caps what one address can hold, so a single source
 /// cannot take the whole inbound budget, and an honest node arriving from a
 /// different address is admitted. Needs a second local address (the IPv6
-/// loopback, or an extra 127.x alias); the per-address cap itself is checked
-/// regardless.
+/// loopback); the per-address cap itself is checked regardless.
 #[test]
 fn regression_one_address_cannot_take_every_inbound_slot() {
     let params = fast_params();
@@ -577,11 +576,13 @@ fn regression_one_address_cannot_take_every_inbound_slot() {
     assert_eq!(victim.status().unwrap().peers, 3, "one address holds more than max_inbound_per_ip inbound slots");
     assert_eq!(count_open(&mut attackers), 3, "the surplus connections were closed");
 
-    // Honest nodes arriving from other addresses still get in. (Connecting to a
-    // local address makes that address the connection's source as well.)
+    // Honest nodes arriving from other addresses still get in. Only the IPv6
+    // loopback is used: connecting to it makes it the connection's source too.
+    // Other 127.x addresses are not usable here, because Linux gives such
+    // connections the source 127.0.0.1, the same address as the attacker.
     let mut admitted = 0;
     let mut others = Vec::new();
-    for other in ["[::1]", "127.0.2.2", "127.0.2.3"] {
+    for other in ["[::1]"] {
         let addr: SocketAddr = format!("{other}:{port}").parse().unwrap();
         if TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_err() {
             continue;
