@@ -22,6 +22,9 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("home");
   const [autoLocked, setAutoLocked] = useState(false);
   const wasOpen = useRef(false);
+  // True while a new wallet's recovery phrase is being written down: the
+  // wallet is already open underneath, but the window must stay on that step.
+  const settingUp = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -34,6 +37,7 @@ export default function App() {
   // Ask the trusted side whether a wallet is open. It enforces the idle lock.
   useEffect(() => {
     const check = async () => {
+      if (settingUp.current) return;
       const current = await api.session().catch(() => null);
       if (!current && wasOpen.current) {
         setAutoLocked(true);
@@ -81,7 +85,11 @@ export default function App() {
     return (
       <Gate
         notice={autoLocked ? "The wallet locked itself after 10 minutes without activity." : null}
+        hold={(on) => {
+          settingUp.current = on;
+        }}
         onOpen={(opened) => {
+          settingUp.current = false;
           wasOpen.current = true;
           setAutoLocked(false);
           setSession(opened);

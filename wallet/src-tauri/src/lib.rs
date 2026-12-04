@@ -11,6 +11,7 @@
 
 use eonproof::client::{self, CallError};
 use eonproof::rpc::{format_coins, parse_coins};
+use eonproof::seed::{self, Entropy};
 use eonproof::wallet::{DEFAULT_KDF_ITERATIONS, Wallet};
 use eonproof_core::params::COIN;
 use eonproof_core::sig::{Address, Scheme};
@@ -26,6 +27,9 @@ use zeroize::Zeroizing;
 
 /// The wallet locks itself after this long without the user doing anything.
 const AUTO_LOCK: Duration = Duration::from_secs(10 * 60);
+/// How many key numbers a wallet restored from its phrase tries when looking
+/// for the key an account answers to. Each change of key uses one number.
+const KEY_SEARCH: u32 = 32;
 /// Shortest password accepted for a new wallet.
 const MIN_PASSWORD_CHARS: usize = 10;
 /// The most this wallet will ever sign away as a fee, whatever a node claims
@@ -68,37 +72,75 @@ struct Unlocked {
     /// the signature scheme adds a key; the address stays the same. Old keys
     /// are kept: until a change is confirmed the old key is the one that works.
     keys: Vec<Wallet>,
+    /// Each key's number: 0 for the key the address was made from, counting
+    /// up with every change. For a wallet with a recovery phrase this is the
+    /// number the key is derived with.
+    numbers: Vec<u32>,
     /// `PublicKey::digest` of each key, as the node reports the registered one.
     digests: Vec<String>,
     /// The key the account answered to when last checked.
     active: usize,
+    /// The master secret behind the recovery phrase, if the wallet has one.
+    seed: Option<Entropy>,
+    /// A registered key already searched for in vain, so the search is not repeated on every refresh.
+    searched: Option<String>,
     last_activity: Instant,
 }
 
 impl Unlocked {
-    fn open(name: String, keys: Vec<Wallet>) -> Reply<Unlocked> {
+    fn open(name: String, keys: Vec<(u32, Wallet)>, seed: Option<Entropy>) -> Reply<Unlocked> {
+        let (numbers, keys): (Vec<u32>, Vec<Wallet>) = keys.into_iter().unzip();
         let digests = keys.iter().map(digest_of).collect::<Reply<Vec<_>>>()?;
         let address = keys.first().ok_or("internal error: wallet without a key")?.address;
         // Offline, assume the newest key: after a completed change it is the right one.
-        Ok(Unlocked { name, address, active: keys.len() - 1, keys, digests, last_activity: Instant::now() })
+        Ok(Unlocked { name, address, active: keys.len() - 1, keys, numbers, digests, seed, searched: None, last_activity: Instant::now() })
     }
 
-    /// Which key the account answers to, given the digest the node reports
-    /// (`None` before the account's first transaction, when only the key the
-    /// address was made from can sign).
-    fn select(&mut self, registered: Option<&str>) -> Reply<usize> {
-        let found = match registered {
-            None => Some(0),
-            Some(digest) => self.digests.iter().position(|d| d == digest),
+    /// Which key the account answers to, given what the node reports about
+    /// the registered key (nothing before the account's first transaction,
+    /// when only the key the address was made from can sign).
+    ///
+    /// A wallet with a recovery phrase can rebuild a key it has no file for,
+    /// such as one made on another computer, because every key comes from the
+    /// phrase; it tries the next key numbers of the registered scheme.
+    fn select(&mut self, account: &Value) -> Reply<usize> {
+        let Some(digest) = account["key_digest"].as_str() else {
+            self.active = 0;
+            return Ok(0);
         };
-        self.active = found.ok_or(KEY_MISSING)?;
-        Ok(self.active)
+        if let Some(found) = self.digests.iter().position(|d| d == digest) {
+            self.active = found;
+            return Ok(found);
+        }
+        let scheme = account["key_scheme"].as_str().and_then(Scheme::from_name);
+        if let (Some(seed), Some(scheme), true) = (&self.seed, scheme, self.searched.as_deref() != Some(digest)) {
+            for number in 1..=KEY_SEARCH {
+                if self.numbers.contains(&number) {
+                    continue;
+                }
+                let key = seed::derive_key(seed, scheme, number)?;
+                if key.public_key().map_err(|e| e.to_string())?.digest().to_string() == digest {
+                    self.keys.push(Wallet { address: self.address, key });
+                    self.numbers.push(number);
+                    self.digests.push(digest.to_string());
+                    self.active = self.keys.len() - 1;
+                    return Ok(self.active);
+                }
+            }
+            self.searched = Some(digest.to_string());
+        }
+        Err(KEY_MISSING.into())
     }
 
     /// True when a key newer than the active one exists: a change of key was
     /// started and is not (yet) confirmed.
     fn change_open(&self) -> bool {
-        self.active + 1 != self.keys.len()
+        self.numbers.iter().any(|n| *n > self.numbers[self.active])
+    }
+
+    /// Position of the newest key.
+    fn newest(&self) -> usize {
+        (0..self.keys.len()).max_by_key(|i| self.numbers[*i]).unwrap_or(0)
     }
 }
 
@@ -162,19 +204,23 @@ impl App {
         found
     }
 
-    /// Opens every key of wallet `name`. All of them use the same password.
-    fn open_keys(&self, name: &str, password: &str) -> Reply<Vec<Wallet>> {
+    fn seed_path(&self, name: &str) -> Reply<PathBuf> {
+        Ok(self.wallet_path(name)?.with_file_name(format!("{name}.seed.json")))
+    }
+
+    /// Opens every key of wallet `name`, with its number. All use the same password.
+    fn open_keys(&self, name: &str, password: &str) -> Reply<Vec<(u32, Wallet)>> {
         let first = Wallet::load(&self.wallet_path(name)?, password).map_err(|e| {
             if e.contains("wrong password") { "That password does not open this wallet.".to_string() } else { e }
         })?;
-        let mut keys = vec![first];
+        let mut keys = vec![(0, first)];
         for (number, path) in self.later_key_files(name) {
             // A later key may be the only one the account still answers to, so one that cannot be read is an error, never skipped.
             let key = Wallet::load(&path, password).map_err(|e| format!("Key file {number} of this wallet could not be opened ({}): {e}", path.display()))?;
-            if key.address != keys[0].address {
+            if key.address != keys[0].1.address {
                 return Err(format!("Key file {number} of this wallet belongs to a different account ({}).", path.display()));
             }
-            keys.push(key);
+            keys.push((number - 1, key));
         }
         Ok(keys)
     }
@@ -239,6 +285,9 @@ struct Session {
     name: String,
     address: String,
     scheme: &'static str,
+    /// False for a wallet made from a bare key file: it has no recovery
+    /// phrase, and only a copy of its files can restore it.
+    has_phrase: bool,
     /// Seconds of inactivity left before the wallet locks itself.
     locks_in_secs: u64,
 }
@@ -249,6 +298,7 @@ impl Unlocked {
             name: self.name.clone(),
             address: self.address.to_string(),
             scheme: self.keys[self.active].key.scheme().name(),
+            has_phrase: self.seed.is_some(),
             locks_in_secs: AUTO_LOCK.saturating_sub(self.last_activity.elapsed()).as_secs(),
         }
     }
@@ -285,31 +335,134 @@ fn wallet_folder(app: State<'_, App>) -> String {
     app.wallets_dir().display().to_string()
 }
 
-fn create_wallet_impl(app: &App, name: String, password: String, scheme: String) -> Reply<Session> {
-    let password = Zeroizing::new(password);
-    let path = app.wallet_path(&name)?;
-    if path.exists() {
+/// Checks a new wallet's name and password; returns where its key file goes.
+fn new_wallet_path(app: &App, name: &str, password: &str) -> Reply<PathBuf> {
+    let path = app.wallet_path(name)?;
+    if path.exists() || app.seed_path(name)?.exists() {
         return Err(format!("A wallet named \"{name}\" already exists."));
     }
     if password.chars().count() < MIN_PASSWORD_CHARS {
-        return Err(format!("Use a password of at least {MIN_PASSWORD_CHARS} characters. It is the only thing protecting the file."));
+        return Err(format!("Use a password of at least {MIN_PASSWORD_CHARS} characters. It protects the wallet's files on this computer."));
     }
-    let scheme = Scheme::from_name(&scheme).ok_or("Unknown signature scheme.")?;
     std::fs::create_dir_all(app.wallets_dir()).map_err(|e| format!("cannot create the wallet folder: {e}"))?;
-    let wallet = Wallet::generate(scheme)?;
-    wallet.save_new(&path, &password, DEFAULT_KDF_ITERATIONS)?;
-    // Read it back before telling the user it exists: a wallet that cannot be reopened is worse than none.
-    let wallet = Wallet::load(&path, &password)?;
-    let unlocked = Unlocked::open(name, vec![wallet])?;
+    Ok(path)
+}
+
+/// Saves a wallet made from master secret `entropy` and opens it.
+fn install_wallet(app: &App, name: String, password: &str, entropy: Entropy, scheme: Scheme, path: PathBuf) -> Reply<Session> {
+    let key = seed::derive_key(&entropy, scheme, 0)?;
+    let wallet = Wallet { address: key.public_key().map_err(|e| e.to_string())?.address(), key };
+    let seed_path = app.seed_path(&name)?;
+    seed::save_new(&seed_path, password, DEFAULT_KDF_ITERATIONS, &entropy, &wallet.address)?;
+    let saved = wallet.save_new(&path, password, DEFAULT_KDF_ITERATIONS).and_then(|()| {
+        // Read both back before telling the user the wallet exists: one that cannot be reopened is worse than none.
+        let reopened = Wallet::load(&path, password)?;
+        let entropy = seed::load(&seed_path, password, &reopened.address)?;
+        Ok((reopened, entropy))
+    });
+    let (wallet, entropy) = match saved {
+        Ok(pair) => pair,
+        Err(e) => {
+            // Nothing has been shown to the user yet, so the half-made wallet can go.
+            let _ = std::fs::remove_file(&seed_path);
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+    };
+    let unlocked = Unlocked::open(name, vec![(0, wallet)], Some(entropy))?;
     let session = unlocked.session();
     app.lock()?.unlocked = Some(unlocked);
     Ok(session)
 }
 
+fn create_wallet_impl(app: &App, name: String, password: String, scheme: String) -> Reply<Session> {
+    let password = Zeroizing::new(password);
+    let path = new_wallet_path(app, &name, &password)?;
+    let scheme = Scheme::from_name(&scheme).ok_or("Unknown signature scheme.")?;
+    install_wallet(app, name, &password, seed::new_entropy()?, scheme, path)
+}
+
+#[derive(Serialize, Debug)]
+struct Candidate {
+    scheme: &'static str,
+    address: String,
+    /// The account's balance, when a node could be asked.
+    balance: Option<String>,
+    /// True when the node shows the account holding or having sent something.
+    used: bool,
+    recommended: bool,
+}
+
+/// The accounts a recovery phrase can open: one per signature scheme, since
+/// the address depends on the scheme the wallet was created with. Asks the
+/// node, if one answers, which of them have been used. Saves nothing.
+fn recovery_candidates_impl(app: &App, phrase: String) -> Reply<Vec<Candidate>> {
+    let phrase = Zeroizing::new(phrase);
+    let entropy = seed::from_phrase(&phrase)?;
+    let (node, network) = {
+        let inner = app.lock()?;
+        (inner.node().ok(), inner.settings.network.clone())
+    };
+    // Only a node on the network this wallet uses is worth asking.
+    let node = node.filter(|node| {
+        client::call(*node, "GET", "/status", "").is_ok_and(|status| {
+            network.as_ref().is_none_or(|n| status["genesis"].as_str() == Some(n.genesis.as_str()) && status["chain_id"].as_u64() == Some(u64::from(n.chain_id)))
+        })
+    });
+    let mut found = Vec::new();
+    for scheme in Scheme::ALL {
+        let address = seed::derive_key(&entropy, scheme, 0)?.public_key().map_err(|e| e.to_string())?.address();
+        let account = node.and_then(|node| client::call(node, "GET", &format!("/account/{address}"), "").ok());
+        let used = account.as_ref().is_some_and(|a| {
+            a["balance"].as_u64().unwrap_or(0) > 0 || a["next_nonce"].as_u64().unwrap_or(0) > 0 || a["key_known"].as_bool().unwrap_or(false)
+        });
+        found.push(Candidate {
+            scheme: scheme.name(),
+            address: address.to_string(),
+            balance: account.and_then(|a| a["balance_coins"].as_str().map(str::to_string)),
+            used,
+            recommended: scheme == Scheme::DEFAULT,
+        });
+    }
+    Ok(found)
+}
+
+/// Rebuilds a wallet from its recovery phrase, under a new name and password.
+fn recover_wallet_impl(app: &App, name: String, phrase: String, password: String, scheme: String) -> Reply<Session> {
+    let password = Zeroizing::new(password);
+    let phrase = Zeroizing::new(phrase);
+    let entropy = seed::from_phrase(&phrase)?;
+    let scheme = Scheme::from_name(&scheme).ok_or("Unknown signature scheme.")?;
+    let path = new_wallet_path(app, &name, &password)?;
+    install_wallet(app, name, &password, entropy, scheme, path)
+}
+
+/// The recovery phrase of the open wallet. Asks for the password again:
+/// whoever reads the phrase owns the coins.
+fn reveal_phrase_impl(app: &App, password: String) -> Reply<String> {
+    let password = Zeroizing::new(password);
+    let (name, address) = {
+        let mut inner = app.lock()?;
+        let unlocked = inner.unlocked()?;
+        unlocked.last_activity = Instant::now();
+        (unlocked.name.clone(), unlocked.address)
+    };
+    let path = app.seed_path(&name)?;
+    if !path.exists() {
+        return Err("This wallet has no recovery phrase. It was made from a key file; keep a copy of the wallet folder instead.".into());
+    }
+    let entropy = seed::load(&path, &password, &address).map_err(|e| {
+        if e.contains("wrong password") { "That password does not open this wallet.".to_string() } else { e }
+    })?;
+    Ok(seed::to_phrase(&entropy).to_string())
+}
+
 fn unlock_impl(app: &App, name: String, password: String) -> Reply<Session> {
     let password = Zeroizing::new(password);
     let keys = app.open_keys(&name, &password)?;
-    let unlocked = Unlocked::open(name, keys)?;
+    let seed_path = app.seed_path(&name)?;
+    let seed = if seed_path.exists() { Some(seed::load(&seed_path, &password, &keys[0].1.address)?) } else { None };
+    let unlocked = Unlocked::open(name, keys, seed)?;
     let session = unlocked.session();
     app.lock()?.unlocked = Some(unlocked);
     Ok(session)
@@ -465,11 +618,11 @@ fn overview_impl(app: &App) -> Reply<Overview> {
     let (key_missing, key_change, new_scheme) = {
         let mut inner = app.lock()?;
         let unlocked = inner.unlocked()?;
-        let key_missing = unlocked.select(account["key_digest"].as_str()).is_err();
+        let key_missing = unlocked.select(&account).is_err();
         if key_missing || !unlocked.change_open() {
             (key_missing, "none", None)
         } else {
-            let newest = unlocked.keys[unlocked.keys.len() - 1].key.scheme().name();
+            let newest = unlocked.keys[unlocked.newest()].key.scheme().name();
             (false, if next_nonce > nonce { "pending" } else { "unfinished" }, Some(newest))
         }
     };
@@ -519,7 +672,7 @@ fn plan(app: &App, inner: &mut Inner) -> Reply<Plan> {
     let unlocked = inner.unlocked()?;
     unlocked.last_activity = Instant::now();
     let account = client::call(node, "GET", &format!("/account/{}", unlocked.address), "")?;
-    let active = unlocked.select(account["key_digest"].as_str())?;
+    let active = unlocked.select(&account)?;
     let nonce = account["nonce"].as_u64().unwrap_or(0);
     if unlocked.change_open() && account["next_nonce"].as_u64().unwrap_or(nonce) > nonce {
         // Anything sent now would run after the change and need the new key's signature.
@@ -648,8 +801,8 @@ struct KeyChangeQuote {
 /// never reached the chain. Finishing that change reuses it instead of
 /// piling up key files.
 fn unused_key(unlocked: &Unlocked, scheme: Scheme) -> Option<usize> {
-    let last = unlocked.keys.len() - 1;
-    (unlocked.change_open() && unlocked.keys[last].key.scheme() == scheme).then_some(last)
+    let newest = unlocked.newest();
+    (unlocked.change_open() && unlocked.keys[newest].key.scheme() == scheme).then_some(newest)
 }
 
 fn key_change_tx(ctx: &client::Context, current: &Wallet, new: &Wallet) -> Reply<Tx> {
@@ -711,14 +864,19 @@ fn change_key_impl(app: &App, scheme: String, password: String, fee: String) -> 
     let Plan { ctx, node, active } = plan(app, &mut inner)?;
     let unlocked = inner.unlocked()?;
     let reuse = unused_key(unlocked, scheme);
+    let number = unlocked.numbers.iter().max().map_or(1, |n| n + 1);
     let fresh = match reuse {
         Some(_) => None,
-        None => {
-            // The new key controls the same account, so it keeps the address.
-            let mut fresh = Wallet::generate(scheme)?;
-            fresh.address = unlocked.address;
-            Some(fresh)
-        }
+        // The new key controls the same account, so it keeps the address. With a
+        // recovery phrase it is the next key the phrase gives, so the phrase still restores it.
+        None => Some(match &unlocked.seed {
+            Some(seed) => Wallet { address: unlocked.address, key: seed::derive_key(seed, scheme, number)? },
+            None => {
+                let mut fresh = Wallet::generate(scheme)?;
+                fresh.address = unlocked.address;
+                fresh
+            }
+        }),
     };
     let new = match (&fresh, reuse) {
         (Some(fresh), _) => fresh,
@@ -732,13 +890,13 @@ fn change_key_impl(app: &App, scheme: String, password: String, fee: String) -> 
     // Save the new key before announcing the change: the other way round, a
     // crash in between would leave the account answering to a key that exists nowhere.
     if let Some(fresh) = fresh {
-        let number = app.later_key_files(&name).last().map_or(2, |(n, _)| n + 1);
-        let path = app.wallets_dir().join(format!("{name}.key{number}.wallet.json"));
+        let path = app.wallets_dir().join(format!("{name}.key{}.wallet.json", number + 1));
         fresh.save_new(&path, &password, DEFAULT_KDF_ITERATIONS)?;
         // Read it back: only a key that can be reopened may take over the account.
         let saved = Wallet::load(&path, &password)?;
         unlocked.digests.push(digest_of(&saved)?);
         unlocked.keys.push(saved);
+        unlocked.numbers.push(number);
     }
     let id = tx.id().to_string();
     match client::submit(node, &tx) {
@@ -823,6 +981,21 @@ fn send_payment(app: State<'_, App>, to: String, amount: String, fee: String) ->
 }
 
 #[tauri::command(async)]
+fn recovery_candidates(app: State<'_, App>, phrase: String) -> Reply<Vec<Candidate>> {
+    recovery_candidates_impl(&app, phrase)
+}
+
+#[tauri::command(async)]
+fn recover_wallet(app: State<'_, App>, name: String, phrase: String, password: String, scheme: String) -> Reply<Session> {
+    recover_wallet_impl(&app, name, phrase, password, scheme)
+}
+
+#[tauri::command(async)]
+fn reveal_phrase(app: State<'_, App>, password: String) -> Reply<String> {
+    reveal_phrase_impl(&app, password)
+}
+
+#[tauri::command(async)]
 fn quote_key_change(app: State<'_, App>, scheme: String) -> Reply<KeyChangeQuote> {
     quote_key_change_impl(&app, scheme)
 }
@@ -862,6 +1035,9 @@ pub fn run() {
             send_payment,
             quote_key_change,
             change_key,
+            recovery_candidates,
+            recover_wallet,
+            reveal_phrase,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Eonproof wallet");

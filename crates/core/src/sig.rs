@@ -127,6 +127,17 @@ impl Scheme {
         }
     }
 
+    /// Bytes of seed a key of this scheme is generated from; see
+    /// [`SecretKey::from_seed`].
+    pub const fn seed_len(self) -> usize {
+        match self {
+            Scheme::HybridEd25519MlDsa65 => ED_SEED + MLDSA_SEED,
+            Scheme::MlDsa65 | Scheme::MlDsa87 => MLDSA_SEED,
+            Scheme::SlhDsaShake192s => 72,
+            Scheme::SlhDsaShake256s => 96,
+        }
+    }
+
     /// Length of the stored secret: seeds for Ed25519 and ML-DSA, the full
     /// FIPS 205 private key for SLH-DSA.
     pub const fn secret_len(self) -> usize {
@@ -278,10 +289,24 @@ pub struct SecretKey {
 
 impl SecretKey {
     pub fn generate(scheme: Scheme) -> Result<Self, CryptoError> {
+        Self::from_seed(scheme, &random(scheme.seed_len())?)
+    }
+
+    /// Deterministic key generation: the same seed always gives the same key.
+    ///
+    /// Each scheme's standard defines key generation from seed bytes (RFC 8032
+    /// for Ed25519, `ML-DSA.KeyGen_internal` in FIPS 204, `slh_keygen_internal`
+    /// in FIPS 205), so this mapping does not depend on the library used. A
+    /// wallet that derives `seed` from a recovery phrase can rebuild its keys
+    /// from the phrase alone; changing this mapping would strand such wallets.
+    pub fn from_seed(scheme: Scheme, seed: &[u8]) -> Result<Self, CryptoError> {
+        if seed.len() != scheme.seed_len() {
+            return Err(CryptoError::BadKeyLength);
+        }
         let bytes = match scheme {
-            Scheme::HybridEd25519MlDsa65 | Scheme::MlDsa65 | Scheme::MlDsa87 => random(scheme.secret_len())?,
-            Scheme::SlhDsaShake192s => slh_generate::<Shake192s>(24)?,
-            Scheme::SlhDsaShake256s => slh_generate::<Shake256s>(32)?,
+            Scheme::HybridEd25519MlDsa65 | Scheme::MlDsa65 | Scheme::MlDsa87 => Zeroizing::new(seed.to_vec()),
+            Scheme::SlhDsaShake192s => slh_from_seed::<Shake192s>(seed),
+            Scheme::SlhDsaShake256s => slh_from_seed::<Shake256s>(seed),
         };
         Self::from_bytes(scheme, &bytes)
     }
@@ -357,12 +382,13 @@ fn ml_dsa_sign(alg: &'static PqdsaSigningAlgorithm, seed: &[u8], msg: &[u8]) -> 
     Ok(sig)
 }
 
-/// FIPS 205 key generation from `3n` fresh random bytes; returns the `4n`-byte private key.
-fn slh_generate<P: ParameterSet>(n: usize) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-    let seed = random(3 * n)?;
+/// FIPS 205 key generation from `3n` seed bytes (`SK.seed | SK.prf |
+/// PK.seed`); returns the `4n`-byte private key.
+fn slh_from_seed<P: ParameterSet>(seed: &[u8]) -> Zeroizing<Vec<u8>> {
+    let n = seed.len() / 3;
     let sk = slh_dsa::SigningKey::<P>::slh_keygen_internal(&seed[..n], &seed[n..2 * n], &seed[2 * n..]);
     let bytes = Zeroizing::new(sk.to_bytes());
-    Ok(Zeroizing::new(bytes.to_vec()))
+    Zeroizing::new(bytes.to_vec())
 }
 
 /// Parses a FIPS 205 private key (`SK.seed | SK.prf | PK.seed | PK.root`,

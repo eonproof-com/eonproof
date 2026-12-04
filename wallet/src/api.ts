@@ -4,7 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type SchemeInfo = { name: string; note: string; recommended: boolean };
 export type WalletEntry = { name: string; address: string; scheme: string };
-export type Session = { name: string; address: string; scheme: string; locks_in_secs: number };
+export type Session = { name: string; address: string; scheme: string; has_phrase: boolean; locks_in_secs: number };
+export type Candidate = { scheme: string; address: string; balance: string | null; used: boolean; recommended: boolean };
 export type Settings = { node: string; explorer: string; network: { genesis: string; chain_id: number } | null };
 
 export type HistoryTx = {
@@ -74,6 +75,10 @@ export const api = {
   overview: () => invoke<Overview>("overview"),
   quotePayment: (to: string, amount: string) => invoke<Quote>("quote_payment", { to, amount }),
   sendPayment: (to: string, amount: string, fee: string) => invoke<Sent>("send_payment", { to, amount, fee }),
+  recoveryCandidates: (phrase: string) => invoke<Candidate[]>("recovery_candidates", { phrase }),
+  recoverWallet: (name: string, phrase: string, password: string, scheme: string) =>
+    invoke<Session>("recover_wallet", { name, phrase, password, scheme }),
+  revealPhrase: (password: string) => invoke<string>("reveal_phrase", { password }),
   quoteKeyChange: (scheme: string) => invoke<KeyChangeQuote>("quote_key_change", { scheme }),
   changeKey: (scheme: string, password: string, fee: string) => invoke<Sent>("change_key", { scheme, password, fee }),
 };

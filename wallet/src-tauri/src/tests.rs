@@ -289,14 +289,26 @@ fn the_signature_scheme_can_be_changed_and_the_address_stays() {
     send_payment_impl(&app, friend.to_string(), "1".into(), pay.fee).unwrap();
     wait_for("the third payment to confirm", || node.handle.account(friend).unwrap().balance == 6 * COIN);
 
-    // An older copy of the wallet (without the newest key) is told so instead of signing with a dead key.
+    // A copy of the wallet folder from before the last change lacks the newest key file.
+    // The recovery phrase rebuilds that key, so the wallet still works.
     lock_wallet_impl(&app).unwrap();
     let (_, newest) = app.later_key_files("Main").pop().unwrap();
     std::fs::rename(&newest, app.dir.join("set-aside.json")).unwrap();
     unlock_impl(&app, "Main".into(), PASSWORD.into()).unwrap();
+    assert!(!overview_impl(&app).unwrap().key_missing);
+    let pay = quote_payment_impl(&app, friend.to_string(), "1".into()).unwrap();
+    send_payment_impl(&app, friend.to_string(), "1".into(), pay.fee).unwrap();
+    wait_for("the fourth payment to confirm", || node.handle.account(friend).unwrap().balance == 7 * COIN);
+
+    // Without a phrase (a wallet made from a bare key file) the same old copy is told so,
+    // instead of signing with a dead key.
+    lock_wallet_impl(&app).unwrap();
+    std::fs::remove_file(app.seed_path("Main").unwrap()).unwrap();
+    assert!(!unlock_impl(&app, "Main".into(), PASSWORD.into()).unwrap().has_phrase);
     assert!(overview_impl(&app).unwrap().key_missing);
     assert!(quote_payment_impl(&app, friend.to_string(), "1".into()).unwrap_err().contains("not in this wallet"));
     assert!(quote_key_change_impl(&app, "ml-dsa-87".into()).unwrap_err().contains("not in this wallet"));
+    assert!(reveal_phrase_impl(&app, PASSWORD.into()).unwrap_err().contains("no recovery phrase"));
     node.handle.stop();
 }
 
@@ -342,5 +354,102 @@ fn a_key_change_that_never_reached_the_chain_can_be_finished() {
         now.key_change == "none" && now.chain_scheme.as_deref() == Some("ml-dsa-87")
     });
     assert_eq!(session_impl(&app).unwrap().unwrap().scheme, "ml-dsa-87");
+    node.handle.stop();
+}
+
+#[test]
+fn a_wallet_is_restored_from_its_phrase_alone() {
+    let app = temp_app("phrase-original");
+    let me = create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    assert!(me.has_phrase);
+    let my_address = Address::parse(&me.address).unwrap();
+    let node = start_node(909_006, vec![(my_address, 100 * COIN)]);
+    let friend = Address([0x46; 32]);
+    set_settings_impl(&app, node.rpc.to_string(), String::new()).unwrap();
+
+    // The phrase is shown only for the right password, and is the same every time.
+    assert!(reveal_phrase_impl(&app, "not the password".into()).unwrap_err().contains("does not open"));
+    let phrase = reveal_phrase_impl(&app, PASSWORD.into()).unwrap();
+    assert_eq!(phrase.split(' ').count(), 24);
+    assert_eq!(reveal_phrase_impl(&app, PASSWORD.into()).unwrap(), phrase);
+    // Neither file on disk contains it or the password.
+    for file in ["Main.wallet.json", "Main.seed.json"] {
+        let text = std::fs::read_to_string(app.wallets_dir().join(file)).unwrap();
+        assert!(!text.contains(PASSWORD) && !phrase.split(' ').any(|word| word.len() > 4 && text.contains(word)), "{file}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(app.seed_path("Main").unwrap()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "seed file is readable by other users");
+    }
+
+    // The account changes its key twice, to two different schemes, and pays in between.
+    for (scheme, pay) in [("hybrid-ed25519-ml-dsa-65", "5"), ("ml-dsa-87", "6")] {
+        wait_for("nothing pending", || overview_impl(&app).unwrap().pending == 0);
+        let quote = quote_key_change_impl(&app, scheme.into()).unwrap();
+        change_key_impl(&app, scheme.into(), PASSWORD.into(), quote.fee).unwrap();
+        wait_for("the key change to confirm", || {
+            let now = overview_impl(&app).unwrap();
+            now.key_change == "none" && now.pending == 0 && now.chain_scheme.as_deref() == Some(scheme)
+        });
+        let quote = quote_payment_impl(&app, friend.to_string(), pay.into()).unwrap();
+        send_payment_impl(&app, friend.to_string(), pay.into(), quote.fee).unwrap();
+    }
+    wait_for("the payments to confirm", || node.handle.account(friend).unwrap().balance == 11 * COIN);
+    wait_for("nothing pending", || overview_impl(&app).unwrap().pending == 0);
+    let balance = overview_impl(&app).unwrap().balance;
+
+    // A different computer: nothing but the phrase, a new name and a new password.
+    let other = temp_app("phrase-restored");
+    set_settings_impl(&other, node.rpc.to_string(), String::new()).unwrap();
+    assert!(recovery_candidates_impl(&other, "not a phrase".into()).is_err());
+    let candidates = recovery_candidates_impl(&other, phrase.clone()).unwrap();
+    assert_eq!(candidates.len(), Scheme::ALL.len());
+    let used: Vec<&Candidate> = candidates.iter().filter(|c| c.used).collect();
+    assert_eq!(used.len(), 1);
+    assert_eq!((used[0].scheme, used[0].address.as_str(), used[0].balance.as_deref()), ("ml-dsa-65", me.address.as_str(), Some(balance.as_str())));
+    // Finding candidates saved nothing.
+    assert!(list_wallets_impl(&other).unwrap().is_empty());
+
+    let mut wrong = phrase.split(' ').collect::<Vec<_>>();
+    wrong.swap(0, 1);
+    if wrong.join(" ") != phrase {
+        assert!(recover_wallet_impl(&other, "Back".into(), wrong.join(" "), "a brand new password".into(), "ml-dsa-65".into()).is_err());
+    }
+    assert!(recover_wallet_impl(&other, "Back".into(), phrase.clone(), "short".into(), "ml-dsa-65".into()).is_err());
+    assert!(list_wallets_impl(&other).unwrap().is_empty());
+
+    let back = recover_wallet_impl(&other, "Back".into(), phrase.clone(), "a brand new password".into(), "ml-dsa-65".into()).unwrap();
+    assert_eq!(back.address, me.address);
+    assert!(back.has_phrase);
+    // It finds the key the account answers to now, two changes later, and can spend.
+    let view = overview_impl(&other).unwrap();
+    assert!(view.connected && !view.key_missing);
+    assert_eq!((view.balance.as_str(), view.key_change), (balance.as_str(), "none"));
+    assert_eq!(session_impl(&other).unwrap().unwrap().scheme, "ml-dsa-87");
+    let quote = quote_payment_impl(&other, friend.to_string(), "7".into()).unwrap();
+    send_payment_impl(&other, friend.to_string(), "7".into(), quote.fee).unwrap();
+    wait_for("the restored wallet's payment to confirm", || node.handle.account(friend).unwrap().balance == 18 * COIN);
+
+    // The restored wallet can change the key again, survives a lock, and shows the same phrase.
+    wait_for("nothing pending", || overview_impl(&other).unwrap().pending == 0);
+    let quote = quote_key_change_impl(&other, "ml-dsa-65".into()).unwrap();
+    change_key_impl(&other, "ml-dsa-65".into(), "a brand new password".into(), quote.fee).unwrap();
+    wait_for("the third change to confirm", || {
+        let now = overview_impl(&other).unwrap();
+        now.key_change == "none" && now.pending == 0 && now.chain_scheme.as_deref() == Some("ml-dsa-65")
+    });
+    lock_wallet_impl(&other).unwrap();
+    unlock_impl(&other, "Back".into(), "a brand new password".into()).unwrap();
+    assert!(!overview_impl(&other).unwrap().key_missing);
+    assert_eq!(reveal_phrase_impl(&other, "a brand new password".into()).unwrap(), phrase);
+
+    // And the original computer, which never saw that third change, follows it from its own phrase.
+    wait_for("the original to follow", || {
+        let now = overview_impl(&app).unwrap();
+        !now.key_missing && now.chain_scheme.as_deref() == Some("ml-dsa-65") && now.pending == 0
+    });
+    assert!(quote_payment_impl(&app, friend.to_string(), "1".into()).is_ok());
     node.handle.stop();
 }

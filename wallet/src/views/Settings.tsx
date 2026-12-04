@@ -12,6 +12,7 @@ import {
   type Settings,
 } from "../api";
 import { Alert, Button, Card, CopyButton, Field, SchemeBadge } from "../ui";
+import { PhraseGrid } from "./Phrase";
 
 export function SettingsView({ session, overview, onChanged }: { session: Session; overview: Overview | null; onChanged: () => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -66,12 +67,14 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
             <SchemeBadge name={session.scheme} />
           </div>
           <KeyChange session={session} overview={overview} onChanged={onChanged} />
-          <div>
+          <RecoveryPhrase session={session} />
+          <div className="border-t border-line pt-4">
             <p className="text-slate">Wallet files are kept in</p>
             <p className="selectable font-mono text-xs break-all">{folder}</p>
             <p className="mt-2 text-slate">
-              Back this folder up somewhere safe. Each file is encrypted with its password, and without both the file
-              and the password the coins cannot be recovered.
+              {session.has_phrase
+                ? "These files are the wallet on this computer, encrypted with your password. Your recovery phrase restores the wallet without them."
+                : "This wallet has no recovery phrase, so these files are the only copy. Back this folder up somewhere safe; each file is encrypted with its password, and without both the coins cannot be recovered."}
             </p>
             <div className="mt-3">
               <CopyButton text={folder} label="Copy folder path" />
@@ -241,10 +244,14 @@ function KeyChange({ session, overview, onChanged }: { session: Session; overvie
         ) : (
           <Alert tone="caution">{sent.message}</Alert>
         )}
-        <Alert tone="caution">
-          A new key file was added to the wallet folder. Back the folder up again now: an older backup does not
-          contain the new key and will not be able to spend from this account.
-        </Alert>
+        {session.has_phrase ? (
+          <p className="text-slate">Your recovery phrase covers the new key too; there is nothing new to write down.</p>
+        ) : (
+          <Alert tone="caution">
+            A new key file was added to the wallet folder. Back the folder up again now: an older backup does not
+            contain the new key and will not be able to spend from this account.
+          </Alert>
+        )}
         <Button variant="quiet" onClick={close}>
           Done
         </Button>
@@ -328,6 +335,85 @@ function KeyChange({ session, overview, onChanged }: { session: Session; overvie
           Cancel
         </Button>
       </div>
+    </div>
+  );
+}
+
+/** Showing the recovery phrase again, behind the password. */
+function RecoveryPhrase({ session }: { session: Session }) {
+  const [asking, setAsking] = useState(false);
+  const [password, setPassword] = useState("");
+  const [phrase, setPhrase] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!session.has_phrase) {
+    return (
+      <div className="border-t border-line pt-4">
+        <p className="font-medium">Recovery phrase</p>
+        <p className="mt-1 text-slate">
+          This wallet was made from a key file and has no recovery phrase. To get one, create a new wallet and send
+          your coins to it.
+        </p>
+      </div>
+    );
+  }
+
+  const reveal = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      setPhrase(await api.revealPhrase(password));
+      setAsking(false);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+      setPassword("");
+    }
+  };
+
+  return (
+    <div className="space-y-3 border-t border-line pt-4">
+      <p className="font-medium">Recovery phrase</p>
+      {phrase ? (
+        <>
+          <PhraseGrid phrase={phrase} />
+          <Alert tone="caution">Anyone who reads these words can take your coins. Make sure nobody is watching.</Alert>
+          <Button variant="quiet" onClick={() => setPhrase(null)}>
+            Hide
+          </Button>
+        </>
+      ) : asking ? (
+        <form onSubmit={reveal} className="space-y-3">
+          <Field
+            label="Password"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoFocus
+            error={error}
+          />
+          <div className="flex gap-3">
+            <Button type="submit" disabled={busy || password.length === 0}>
+              {busy ? "Checking…" : "Show phrase"}
+            </Button>
+            <Button type="button" variant="quiet" onClick={() => setAsking(false)}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <p className="text-slate">
+            The 24 words that restore this wallet on any computer, including after a change of signature scheme.
+          </p>
+          <Button variant="quiet" onClick={() => setAsking(true)}>
+            Show recovery phrase…
+          </Button>
+        </>
+      )}
     </div>
   );
 }

@@ -357,6 +357,8 @@ is a consensus change.
       against a live OpenSSL (`--include-ignored`; needs Node.js with OpenSSL 3.5).
 - [ ] Independent review of the block explorer.
 - [ ] Independent review of the desktop wallet, and signed release builds.
+- [ ] Independent review of the recovery-phrase key derivation (`crates/node/src/seed.rs`). It is this
+      chain's own construction; once wallets exist it can never change.
 - [ ] Persistent state database, snapshots, and bounded memory.
 - [ ] Peer discovery and more diverse peer selection.
 - [ ] Cost-based rate limiting of peer requests.

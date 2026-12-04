@@ -6,6 +6,7 @@ pub mod explorer;
 pub mod node;
 pub mod protocol;
 pub mod rpc;
+pub mod seed;
 pub mod spec;
 pub mod store;
 pub mod transport;

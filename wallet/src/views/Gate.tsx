@@ -1,21 +1,31 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, message, shorten, type SchemeInfo, type Session, type WalletEntry } from "../api";
+import { api, coins, message, shorten, TICKER, type Candidate, type SchemeInfo, type Session, type WalletEntry } from "../api";
 import { Alert, Button, Card, Field, SchemeBadge, Wordmark } from "../ui";
+import { PhraseBackup } from "./Phrase";
 
 /** What the user sees with no wallet open: choose one and unlock it, or make one. */
-export function Gate({ notice, onOpen }: { notice: string | null; onOpen: (session: Session) => void }) {
+export function Gate({
+  notice,
+  hold,
+  onOpen,
+}: {
+  notice: string | null;
+  /** Keeps the window here while a new wallet's phrase is being written down. */
+  hold: (on: boolean) => void;
+  onOpen: (session: Session) => void;
+}) {
   const [wallets, setWallets] = useState<WalletEntry[] | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [mode, setMode] = useState<"unlock" | "create" | "recover">("unlock");
 
   useEffect(() => {
     api.listWallets().then(setWallets, () => setWallets([]));
-  }, [creating]);
+  }, [mode]);
 
   if (wallets === null) return null;
 
   return (
     <div className="flex min-h-full items-center justify-center px-6 py-10">
-      <div className="w-full max-w-md">
+      <div className="w-full max-w-xl">
         <div className="mb-8 text-center">
           <div className="flex justify-center">
             <Wordmark />
@@ -33,10 +43,18 @@ export function Gate({ notice, onOpen }: { notice: string | null; onOpen: (sessi
             <Alert tone="caution">{notice}</Alert>
           </div>
         )}
-        {creating || wallets.length === 0 ? (
-          <Create first={wallets.length === 0} onCancel={() => setCreating(false)} onOpen={onOpen} />
+        {mode === "recover" ? (
+          <Recover onCancel={() => setMode("unlock")} onOpen={onOpen} />
+        ) : mode === "create" || wallets.length === 0 ? (
+          <Create
+            first={wallets.length === 0}
+            hold={hold}
+            onCancel={() => setMode("unlock")}
+            onRecover={() => setMode("recover")}
+            onOpen={onOpen}
+          />
         ) : (
-          <Unlock wallets={wallets} onCreate={() => setCreating(true)} onOpen={onOpen} />
+          <Unlock wallets={wallets} onCreate={() => setMode("create")} onRecover={() => setMode("recover")} onOpen={onOpen} />
         )}
       </div>
     </div>
@@ -46,10 +64,12 @@ export function Gate({ notice, onOpen }: { notice: string | null; onOpen: (sessi
 function Unlock({
   wallets,
   onCreate,
+  onRecover,
   onOpen,
 }: {
   wallets: WalletEntry[];
   onCreate: () => void;
+  onRecover: () => void;
   onOpen: (session: Session) => void;
 }) {
   const [name, setName] = useState(wallets[0].name);
@@ -110,12 +130,28 @@ function Unlock({
         <button type="button" onClick={onCreate} className="w-full text-sm font-semibold text-verdigris hover:underline">
           Create another wallet
         </button>
+        <button type="button" onClick={onRecover} className="w-full text-sm font-semibold text-verdigris hover:underline">
+          Restore a wallet from its recovery phrase
+        </button>
       </form>
     </Card>
   );
 }
 
-function Create({ first, onCancel, onOpen }: { first: boolean; onCancel: () => void; onOpen: (session: Session) => void }) {
+function Create({
+  first,
+  hold,
+  onCancel,
+  onRecover,
+  onOpen,
+}: {
+  first: boolean;
+  hold: (on: boolean) => void;
+  onCancel: () => void;
+  onRecover: () => void;
+  onOpen: (session: Session) => void;
+}) {
+  const [made, setMade] = useState<{ session: Session; phrase: string } | null>(null);
   const [schemes, setSchemes] = useState<SchemeInfo[]>([]);
   const [scheme, setScheme] = useState("");
   const [name, setName] = useState(first ? "Main" : "");
@@ -141,13 +177,23 @@ function Create({ first, onCancel, onOpen }: { first: boolean; onCancel: () => v
     event.preventDefault();
     setBusy(true);
     setError(null);
+    hold(true);
     try {
-      onOpen(await api.createWallet(name.trim(), password, scheme));
+      const session = await api.createWallet(name.trim(), password, scheme);
+      const phrase = await api.revealPhrase(password);
+      setPassword("");
+      setConfirm("");
+      setMade({ session, phrase });
     } catch (e) {
+      hold(false);
       setError(message(e));
       setBusy(false);
     }
   };
+
+  if (made) {
+    return <PhraseBackup phrase={made.phrase} onDone={() => onOpen(made.session)} />;
+  }
 
   return (
     <Card className="p-6">
@@ -193,19 +239,170 @@ function Create({ first, onCancel, onOpen }: { first: boolean; onCancel: () => v
         <label className="flex items-start gap-3 rounded-lg border border-amber px-3 py-3 text-sm">
           <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} className="mt-1" />
           <span>
-            I understand that nobody can reset this password. If I forget it, or lose the wallet file, the coins are
-            gone for good.
+            I understand that nobody can reset anything for me. On the next screen I get a recovery phrase; if I lose
+            both it and this computer, the coins are gone for good.
           </span>
         </label>
         {error && <Alert>{error}</Alert>}
         <Button type="submit" disabled={!ready} className="w-full">
           {busy ? "Creating…" : "Create wallet"}
         </Button>
-        {!first && (
+        {first ? (
+          <button type="button" onClick={onRecover} className="w-full text-sm font-semibold text-verdigris hover:underline">
+            I already have a recovery phrase
+          </button>
+        ) : (
           <button type="button" onClick={onCancel} className="w-full text-sm font-semibold text-verdigris hover:underline">
             Back to unlock
           </button>
         )}
+      </form>
+    </Card>
+  );
+}
+
+/** Restoring from a phrase: enter it, pick which account it opens, choose a name and password. */
+function Recover({ onCancel, onOpen }: { onCancel: () => void; onOpen: (session: Session) => void }) {
+  const [phrase, setPhrase] = useState("");
+  const [candidates, setCandidates] = useState<Candidate[] | null>(null);
+  const [scheme, setScheme] = useState("");
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const count = phrase.trim() ? phrase.trim().split(/\s+/).length : 0;
+
+  const find = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const found = await api.recoveryCandidates(phrase);
+      setCandidates(found);
+      setScheme((found.find((c) => c.used) ?? found.find((c) => c.recommended) ?? found[0]).scheme);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restore = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      onOpen(await api.recoverWallet(name.trim(), phrase, password, scheme));
+    } catch (e) {
+      setError(message(e));
+      setBusy(false);
+    }
+  };
+
+  if (candidates === null) {
+    return (
+      <Card className="p-6">
+        <form onSubmit={find} className="space-y-4">
+          <h1 className="font-display text-xl font-bold">Restore from a recovery phrase</h1>
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-medium">Your 24 words, in order</span>
+            <textarea
+              value={phrase}
+              onChange={(e) => setPhrase(e.target.value)}
+              rows={4}
+              autoFocus
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              className="selectable w-full rounded-lg border border-line bg-card px-3 py-2.5 font-mono text-sm"
+            />
+            <span className="mt-1.5 block text-sm text-slate">
+              {count} of 24 words. Separate them with spaces; capital letters do not matter.
+            </span>
+          </label>
+          {error && <Alert>{error}</Alert>}
+          <Button type="submit" disabled={busy || count !== 24} className="w-full">
+            {busy ? "Looking for your wallet…" : "Continue"}
+          </Button>
+          <button type="button" onClick={onCancel} className="w-full text-sm font-semibold text-verdigris hover:underline">
+            Back
+          </button>
+        </form>
+      </Card>
+    );
+  }
+
+  const anyUsed = candidates.some((c) => c.used);
+  const online = candidates.some((c) => c.balance !== null);
+  const mismatch = confirm.length > 0 && password !== confirm;
+  const tooShort = password.length > 0 && password.length < 10;
+  const ready = name.trim() && password.length >= 10 && password === confirm && scheme && !busy;
+
+  return (
+    <Card className="p-6">
+      <form onSubmit={restore} className="space-y-4">
+        <h1 className="font-display text-xl font-bold">Choose the account to restore</h1>
+        <p className="text-sm text-slate">
+          A phrase opens one account per signature scheme.{" "}
+          {anyUsed
+            ? "The one that has been used is selected."
+            : online
+              ? "None of them has been used on this network yet; pick the scheme the wallet was created with."
+              : "No node could be asked, so balances are unknown; pick the scheme the wallet was created with."}
+        </p>
+        <div className="space-y-2">
+          {candidates.map((c) => (
+            <label
+              key={c.scheme}
+              className={`flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 text-sm ${
+                scheme === c.scheme ? "border-verdigris bg-tint" : "border-line"
+              }`}
+            >
+              <input type="radio" name="scheme" checked={scheme === c.scheme} onChange={() => setScheme(c.scheme)} className="mt-1" />
+              <span className="min-w-0 flex-1">
+                <SchemeBadge name={c.scheme} />
+                <span className="block font-mono text-xs text-slate">{shorten(c.address, 14, 10)}</span>
+              </span>
+              <span className="shrink-0 text-right">
+                {c.balance === null ? (
+                  <span className="text-slate">unknown</span>
+                ) : c.used ? (
+                  <span className="font-mono font-semibold tabular-nums">
+                    {coins(c.balance)} {TICKER}
+                  </span>
+                ) : (
+                  <span className="text-slate">not used</span>
+                )}
+              </span>
+            </label>
+          ))}
+        </div>
+        <Field label="Name for this wallet" value={name} onChange={(e) => setName(e.target.value)} maxLength={32} />
+        <Field
+          label="New password"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          error={tooShort ? "Use at least 10 characters." : null}
+          hint="Protects the wallet on this computer. It does not need to be the old one."
+        />
+        <Field
+          label="Password again"
+          type="password"
+          value={confirm}
+          onChange={(e) => setConfirm(e.target.value)}
+          error={mismatch ? "The two passwords are different." : null}
+        />
+        {error && <Alert>{error}</Alert>}
+        <Button type="submit" disabled={!ready} className="w-full">
+          {busy ? "Restoring…" : "Restore wallet"}
+        </Button>
+        <button type="button" onClick={onCancel} className="w-full text-sm font-semibold text-verdigris hover:underline">
+          Cancel
+        </button>
       </form>
     </Card>
   );

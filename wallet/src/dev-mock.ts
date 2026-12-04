@@ -6,7 +6,9 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 const address = "ep7e247687124bcb5716653ecb3e9ebd309eca146fec7ab7ebab3775946d197b35deeb3fc9";
 const friend = "epa6e88fad1968dee8870a8a0d5629b0200c07ecaa5d15584fcde185d30bdfbbc5de7b30b0";
 let open = false;
-const session = { name: "Main", address, scheme: "hybrid-ed25519-ml-dsa-65", locks_in_secs: 600 };
+const session = { name: "Main", address, scheme: "hybrid-ed25519-ml-dsa-65", has_phrase: true, locks_in_secs: 600 };
+const phrase =
+  "void come effort suffer camp survey warrior heavy shoot primary clutch crush open amazing screen patrol group space point ten exist slush involve unfold";
 const now = Math.floor(Date.now() / 1000);
 
 mockIPC((command, args) => {
@@ -54,6 +56,19 @@ mockIPC((command, args) => {
       };
     case "quote_payment":
       return { to: a.to.trim(), amount: a.amount, fee: "0.00003541", total: (Number(a.amount) + 0.00003541).toFixed(8), balance: "1284.49994543", balance_after: (1284.49994543 - Number(a.amount) - 0.00003541).toFixed(8), size_bytes: 3541, first_payment: false };
+    case "reveal_phrase":
+      if (a.password !== "demo" && a.password.length < 10) throw "That password does not open this wallet.";
+      return phrase;
+    case "recovery_candidates":
+      if (a.phrase.trim().split(/\s+/).length !== 24) throw "A recovery phrase has 24 words; this has " + a.phrase.trim().split(/\s+/).length + ".";
+      return [
+        { scheme: "hybrid-ed25519-ml-dsa-65", address, balance: "1284.49994543", used: true, recommended: true },
+        { scheme: "ml-dsa-65", address: friend, balance: "0", used: false, recommended: false },
+        { scheme: "slh-dsa-shake-192s", address: friend.replace("a6", "b7"), balance: "0", used: false, recommended: false },
+      ];
+    case "recover_wallet":
+      open = true;
+      return session;
     case "quote_key_change":
       return { from_scheme: session.scheme, to_scheme: a.scheme, fee: "0.00019709", balance: "1284.49994543", balance_after: "1284.49974834", resumes: false };
     case "change_key":

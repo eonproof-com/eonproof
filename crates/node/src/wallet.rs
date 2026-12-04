@@ -24,23 +24,23 @@ pub const DEFAULT_KDF_ITERATIONS: u32 = 1_000_000;
 pub const MIN_KDF_ITERATIONS: u32 = 100_000;
 /// Files claiming more than this are refused too: opening one would hang for hours.
 pub const MAX_KDF_ITERATIONS: u32 = 100_000_000;
-const KDF_NAME: &str = "pbkdf2-hmac-sha512";
-const CIPHER_NAME: &str = "aes-256-gcm";
+pub(crate) const KDF_NAME: &str = "pbkdf2-hmac-sha512";
+pub(crate) const CIPHER_NAME: &str = "aes-256-gcm";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
-struct KdfParams {
-    name: String,
-    iterations: u32,
-    salt: String,
+pub(crate) struct KdfParams {
+    pub(crate) name: String,
+    pub(crate) iterations: u32,
+    pub(crate) salt: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
-struct CipherParams {
-    name: String,
-    nonce: String,
-    ciphertext: String,
+pub(crate) struct CipherParams {
+    pub(crate) name: String,
+    pub(crate) nonce: String,
+    pub(crate) ciphertext: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -73,13 +73,13 @@ pub struct WalletInfo {
     pub address_matches_key: bool,
 }
 
-fn random<const N: usize>() -> Result<[u8; N], String> {
+pub(crate) fn random<const N: usize>() -> Result<[u8; N], String> {
     let mut out = [0u8; N];
     aws_lc_rs::rand::fill(&mut out).map_err(|_| "system random number generator failed".to_string())?;
     Ok(out)
 }
 
-fn derive(password: &str, salt: &[u8], iterations: u32) -> Result<LessSafeKey, String> {
+pub(crate) fn derive(password: &str, salt: &[u8], iterations: u32) -> Result<LessSafeKey, String> {
     let iterations = NonZeroU32::new(iterations).ok_or("kdf iterations must be positive")?;
     let mut key = Zeroizing::new([0u8; 32]);
     pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA512, iterations, salt, password.as_bytes(), &mut key[..]);
