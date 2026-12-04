@@ -1,0 +1,77 @@
+# Builds the node for Linux servers.
+#
+#   Run by hand (Actions > node release > Run workflow): the builds are
+#   attached to the run as artifacts.
+#   Push a tag named v*: the same builds, plus SHA256SUMS, go into a draft
+#   release that a person reviews and publishes.
+name: node release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: node (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # An older Ubuntu, so the binary runs on older servers too.
+          - arch: x86_64
+            os: ubuntu-22.04
+          - arch: aarch64
+            os: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo build --release --locked -p eonproof
+      - name: Check the binary runs
+        run: ./target/release/eonproof help | head -5
+      - name: Package
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          name="eonproof-linux-$ARCH"
+          mkdir "$name"
+          cp target/release/eonproof deploy/eonproof-node.service LICENSE-MIT LICENSE-APACHE "$name/"
+          tar -czf "$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eonproof-linux-${{ matrix.arch }}
+          path: eonproof-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: builds
+          merge-multiple: true
+      - name: Checksums
+        working-directory: builds
+        run: |
+          sha256sum -- *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" builds/* --repo "$GITHUB_REPOSITORY" --draft --title "Eonproof node ${TAG#v}" \
+            --notes "Experimental software. Not independently audited. Use at your own risk. Check your download against SHA256SUMS."

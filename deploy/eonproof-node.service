@@ -1,0 +1,47 @@
+# systemd unit for an Eonproof node.
+#
+#   install -m 755 eonproof /usr/local/bin/eonproof
+#   install -m 644 testnet.json /etc/eonproof/chain.json
+#   useradd --system --home /var/lib/eonproof --shell /usr/sbin/nologin eonproof
+#   install -m 644 eonproof-node.service /etc/systemd/system/
+#   systemctl enable --now eonproof-node
+#
+# Extra options (for example --mine ADDRESS or --explorer 127.0.0.1:8646) go in
+# /etc/eonproof/node.env as EONPROOF_NODE_ARGS="...".
+[Unit]
+Description=Eonproof node
+Documentation=https://github.com/0xquant/eonproof
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=eonproof
+Group=eonproof
+EnvironmentFile=-/etc/eonproof/node.env
+ExecStart=/usr/local/bin/eonproof node --chain /etc/eonproof/chain.json --data /var/lib/eonproof --listen 0.0.0.0:8644 --rpc 127.0.0.1:8645 $EONPROOF_NODE_ARGS
+# Blocks are flushed to disk as they are accepted, so a restart loses nothing confirmed.
+Restart=always
+RestartSec=5
+StateDirectory=eonproof
+StateDirectoryMode=0700
+LimitNOFILE=65536
+
+# The node needs the network and its own data directory, and nothing else.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
