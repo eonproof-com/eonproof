@@ -273,10 +273,19 @@ These are understood properties of the current design, not undiscovered bugs.
   follows the most-work chain at any depth. Forks deeper than
   `max_reorg_depth` take the header-verified path, which rebuilds the chain
   from genesis.
-- **No peer discovery.** Peers are listed by hand, and should be pinned
-  (`ADDR@NODEID`). A node whose only peers are malicious can be kept from
-  seeing the best chain (an "eclipse"); it cannot be made to accept invalid
-  data.
+- **Peer discovery is simple, and has not been independently reviewed.** It
+  was added after every review round recorded here. A node whose peers are
+  all malicious can be kept from seeing the best chain (an "eclipse"); it
+  cannot be made to accept invalid data. What limits an attacker: a node
+  passes on only addresses it has itself connected to; one source network can
+  add at most 32 unchecked addresses and the book is bounded; private
+  addresses are refused on a public network; a peer can advertise only its own
+  address; addresses are accepted only in answer to a request; and outbound
+  connections go to different networks (/16). What it lacks compared with
+  Bitcoin's: bucketed address tables keyed by a secret, anchor connections
+  kept across restarts, and feeler connections. Nodes behind NAT are found
+  only if their listening port is reachable as advertised. Operators who need
+  more should keep pinned peers (`--peer ADDR@NODEID`) as well.
 - **One chain replacement at a time.** See open risks 1 and 2 above.
 - **Request handling is not rate-limited by cost.** A peer may ask for up to
   4 MiB of blocks per message within the general message limit, and the event
@@ -360,7 +369,8 @@ is a consensus change.
 - [ ] Independent review of the recovery-phrase key derivation (`crates/node/src/seed.rs`). It is this
       chain's own construction; once wallets exist it can never change.
 - [ ] Persistent state database, snapshots, and bounded memory.
-- [ ] Peer discovery and more diverse peer selection.
+- [x] Peer discovery (basic; see known limitations).
+- [ ] Independent review of peer discovery; bucketed address tables and anchor connections.
 - [ ] Cost-based rate limiting of peer requests.
 - [x] Reward maturity period (500 blocks on a standard network).
 - [x] Economic parameters: 21 million cap, 2-minute blocks, 10 EPROOF reward

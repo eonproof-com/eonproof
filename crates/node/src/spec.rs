@@ -48,6 +48,11 @@ pub struct ChainSpec {
     pub alloc: Vec<AllocEntry>,
     #[serde(default)]
     pub checkpoints: Vec<CheckpointEntry>,
+    /// Bootstrap nodes, as `host:port`: where a new node first asks for the
+    /// addresses of others. Like the name and the checkpoints, this is not
+    /// part of the network's identity and can change between releases.
+    #[serde(default)]
+    pub seeds: Vec<String>,
 }
 
 impl ChainSpec {
@@ -74,6 +79,7 @@ impl ChainSpec {
                 .iter()
                 .map(|(h, hash)| CheckpointEntry { height: *h, hash: hash.to_hex() })
                 .collect(),
+            seeds: Vec::new(),
         }
     }
 

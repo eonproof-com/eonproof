@@ -160,10 +160,16 @@ builds.
 
 - **The HTTP interface has no authentication.** It binds to `127.0.0.1` by
   default. Do not expose it to a network you do not fully trust.
-- **Peers are configured by hand** (`--peer`). There is no automatic peer
-  discovery yet. Pin each peer to its identity with `--peer ADDR@NODEID`
-  (a node prints its id at start-up, and `eonproof status` shows it); without
-  the pin, anyone able to intercept the connection could answer in its place.
+- **Nodes find each other.** A node starts from the bootstrap addresses in
+  the chain spec (`seeds`) or given with `--seed HOST:PORT`, asks its peers
+  for more, and keeps about eight outbound connections spread across
+  different networks. It remembers good addresses in `peers.json`. Turn this
+  off with `--no-discovery`; on a local test network add
+  `--allow-private-peers`, since private addresses are refused otherwise.
+- **Fixed peers still work** (`--peer`), and are kept connected regardless
+  of discovery. Pin one to its identity with `--peer ADDR@NODEID` (a node
+  prints its id at start-up, and `eonproof status` shows it); without the
+  pin, anyone able to intercept the connection could answer in its place.
 - **Back up wallet files.** A lost file or forgotten password means lost coins;
   there is no recovery mechanism.
 - **Keep node clocks accurate** (NTP). Blocks dated more than two minutes ahead

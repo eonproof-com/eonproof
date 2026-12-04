@@ -41,6 +41,7 @@ NETWORK SETUP
 
 RUNNING A NODE
   node --chain FILE [--data DIR] [--listen ADDR] [--peer ADDR[@NODEID]]...
+       [--seed HOST:PORT]... [--no-discovery] [--allow-private-peers]
        [--rpc ADDR] [--explorer ADDR] [--mine ADDRESS] [--threads N] [--quiet]
       Run a node. --listen defaults to 0.0.0.0:8644, --rpc to 127.0.0.1:8645.
       With --explorer the node also serves a read-only block explorer for
@@ -76,7 +77,7 @@ struct Args {
 }
 
 /// Options that are flags and take no value.
-const FLAGS: &[&str] = &["quiet", "help", "verify", "dev"];
+const FLAGS: &[&str] = &["quiet", "help", "verify", "dev", "no-discovery", "allow-private-peers"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Args, String> {
@@ -260,7 +261,7 @@ fn cmd_address(args: &Args) -> Result<(), String> {
 }
 
 fn cmd_node(args: &Args) -> Result<(), String> {
-    args.allow(&["chain", "data", "listen", "peer", "rpc", "explorer", "mine", "threads", "quiet"])?;
+    args.allow(&["chain", "data", "listen", "peer", "seed", "no-discovery", "allow-private-peers", "rpc", "explorer", "mine", "threads", "quiet"])?;
     let spec = ChainSpec::load(&PathBuf::from(args.require("chain")?))?;
     let params = spec.to_params()?;
     let mut config = NodeConfig::new(params);
@@ -278,6 +279,14 @@ fn cmd_node(args: &Args) -> Result<(), String> {
             eprintln!("note: --peer {addr} is not pinned to a node id; use ADDR@NODEID to make sure it is the node you expect");
         }
         config.peers.push(PeerAddr { addr, node_id });
+    }
+    // Discovery: find other nodes from the network's bootstrap list, plus any given here.
+    config.discover = !args.flag("no-discovery");
+    config.allow_private_peers = args.flag("allow-private-peers");
+    config.seeds = spec.seeds.clone();
+    config.seeds.extend(args.all("seed").iter().cloned());
+    if config.allow_private_peers {
+        eprintln!("note: --allow-private-peers is for local test networks; do not use it on a public network");
     }
     if let Some(addr) = args.get("mine") {
         config.mine_to = Some(Address::parse(addr).map_err(|e| format!("--mine: {e}"))?);
@@ -331,7 +340,8 @@ fn cmd_status(args: &Args) -> Result<(), String> {
     println!("tip               {}", s["tip"].as_str().unwrap_or("?"));
     println!("next difficulty   {}", s["next_difficulty"]);
     println!("total work        {}", s["total_work"].as_str().unwrap_or("?"));
-    println!("peers             {}", s["peers"]);
+    println!("peers             {} ({} outbound)", s["peers"], s["outbound_peers"]);
+    println!("known addresses   {}", s["known_addresses"]);
     println!("pending txs       {}", s["mempool_transactions"]);
     println!("chain id          {}", s["chain_id"]);
     println!("genesis           {}", s["genesis"].as_str().unwrap_or("?"));

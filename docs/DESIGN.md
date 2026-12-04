@@ -380,8 +380,30 @@ therefore trails its mining by `reward_maturity` blocks.
 Still open for a real network: the initial difficulty (set it from the hash
 power expected at launch) and the launch plan.
 
+## 11a. Finding peers
+
+A node keeps an address book (`crates/node/src/addrbook.rs`) with two kinds
+of entry: *tried* addresses, which it has itself connected to and completed
+the handshake with, and *new* ones a peer told it about.
+
+- It starts from the chain spec's `seeds` (names are looked up in the DNS)
+  and its saved `peers.json`.
+- After the handshake a listening node sends `Listening { port }`. The
+  receiver pairs the port with the address the connection came from, so a
+  node can advertise only itself, and dials it once to confirm before
+  treating it as tried.
+- `GetPeers` is answered with up to 64 tried addresses, at most once every
+  15 seconds per peer. `Peers` is accepted only in answer to a request.
+- Each tick, while it has fewer than `target_outbound` (8) outbound peers, it
+  dials one address from the book, at most one per /16 (IPv4) or /32 (IPv6).
+- Failures back off exponentially; an address is forgotten after 3 failures
+  if new, 12 in a row if tried.
+
+Seeds are starting points only. Nothing a seed says is trusted more than
+what any other peer says, and every block is validated in full.
+
 ## 12. Not in this version
 
-Smart contracts, light-client proofs, automatic peer discovery, transaction
+Smart contracts, light-client proofs, transaction
 replacement, multi-signature accounts, hardware-wallet support, and a
 mainnet parameter set.

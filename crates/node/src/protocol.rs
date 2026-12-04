@@ -4,6 +4,7 @@ use eonproof_core::block::{Block, BlockHeader, HEADER_LEN};
 use eonproof_core::codec::{DecodeError, Reader, Writer};
 use eonproof_core::hash::Hash32;
 use eonproof_core::tx::Tx;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 /// Most locator hashes a peer may send.
 pub const MAX_LOCATOR: usize = 80;
@@ -13,6 +14,8 @@ pub const MAX_BLOCKS_PER_MESSAGE: usize = 32;
 pub const MAX_BLOCKS_BYTES: usize = 4 * 1024 * 1024;
 /// Most headers in one `Headers` reply.
 pub const MAX_HEADERS_PER_MESSAGE: usize = 2000;
+/// Most addresses in one `Peers` reply.
+pub const MAX_PEERS_PER_MESSAGE: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
@@ -31,6 +34,14 @@ pub enum Message {
     Headers { headers: Vec<BlockHeader> },
     Ping,
     Pong,
+    /// "I accept connections on this port." Sent once by a node that
+    /// listens. The receiver pairs it with the address the connection came
+    /// from, so a node can only ever advertise its own address.
+    Listening { port: u16 },
+    /// "Tell me about other nodes."
+    GetPeers,
+    /// Reply to `GetPeers`: addresses of nodes the sender has itself connected to.
+    Peers { addrs: Vec<SocketAddr> },
 }
 
 const T_STATUS: u8 = 1;
@@ -42,6 +53,11 @@ const T_GET_HEADERS: u8 = 6;
 const T_HEADERS: u8 = 7;
 const T_PING: u8 = 8;
 const T_PONG: u8 = 9;
+const T_LISTENING: u8 = 10;
+const T_GET_PEERS: u8 = 11;
+const T_PEERS: u8 = 12;
+const ADDR_V4: u8 = 4;
+const ADDR_V6: u8 = 6;
 
 impl Message {
     pub fn encode(&self) -> Vec<u8> {
@@ -82,6 +98,22 @@ impl Message {
             }
             Message::Pong => {
                 w.u8(T_PONG);
+            }
+            Message::Listening { port } => {
+                w.u8(T_LISTENING).fixed(&port.to_be_bytes());
+            }
+            Message::GetPeers => {
+                w.u8(T_GET_PEERS);
+            }
+            Message::Peers { addrs } => {
+                w.u8(T_PEERS).u32(addrs.len() as u32);
+                for addr in addrs {
+                    match addr.ip() {
+                        IpAddr::V4(ip) => w.u8(ADDR_V4).fixed(&ip.octets()),
+                        IpAddr::V6(ip) => w.u8(ADDR_V6).fixed(&ip.octets()),
+                    };
+                    w.fixed(&addr.port().to_be_bytes());
+                }
             }
         }
         w.finish()
@@ -135,6 +167,25 @@ impl Message {
             }
             T_PING => Message::Ping,
             T_PONG => Message::Pong,
+            T_LISTENING => Message::Listening { port: u16::from_be_bytes(r.fixed()?) },
+            T_GET_PEERS => Message::GetPeers,
+            T_PEERS => {
+                let n = r.u32()? as usize;
+                // The smallest address takes 7 bytes, so a count the message cannot hold is refused before allocating.
+                if n > MAX_PEERS_PER_MESSAGE || n > r.remaining() / 7 {
+                    return Err(DecodeError::TooLong { len: n, max: MAX_PEERS_PER_MESSAGE });
+                }
+                let mut addrs = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let ip = match r.u8()? {
+                        ADDR_V4 => IpAddr::V4(Ipv4Addr::from(r.fixed::<4>()?)),
+                        ADDR_V6 => IpAddr::V6(Ipv6Addr::from(r.fixed::<16>()?)),
+                        _ => return Err(DecodeError::Invalid("unknown address family")),
+                    };
+                    addrs.push(SocketAddr::new(ip, u16::from_be_bytes(r.fixed()?)));
+                }
+                Message::Peers { addrs }
+            }
             _ => return Err(DecodeError::Invalid("unknown message type")),
         };
         r.finish()?;
@@ -162,6 +213,10 @@ mod tests {
             Message::Headers { headers: vec![genesis.header.clone()] },
             Message::Ping,
             Message::Pong,
+            Message::Listening { port: 8644 },
+            Message::GetPeers,
+            Message::Peers { addrs: vec![] },
+            Message::Peers { addrs: vec!["1.2.3.4:8644".parse().unwrap(), "[2606:4700::1111]:65535".parse().unwrap()] },
         ];
         for m in msgs {
             let bytes = m.encode();
@@ -174,12 +229,16 @@ mod tests {
 
     #[test]
     fn rejects_oversized_counts_without_allocating() {
-        for tag in [T_GET_BLOCKS, T_BLOCKS, T_HEADERS] {
+        for tag in [T_GET_BLOCKS, T_BLOCKS, T_HEADERS, T_PEERS] {
             let mut bytes = vec![tag];
             bytes.extend_from_slice(&u32::MAX.to_be_bytes());
             assert!(Message::decode(&bytes, 1 << 21, 1 << 17).is_err());
         }
         assert!(Message::decode(&[], 1 << 21, 1 << 17).is_err());
         assert!(Message::decode(&[200], 1 << 21, 1 << 17).is_err());
+        // One address more than the limit, and an address of an unknown family.
+        let too_many = Message::Peers { addrs: vec!["1.2.3.4:1".parse().unwrap(); MAX_PEERS_PER_MESSAGE + 1] }.encode();
+        assert!(Message::decode(&too_many, 1 << 21, 1 << 17).is_err());
+        assert!(Message::decode(&[T_PEERS, 0, 0, 0, 1, 9, 1, 2, 3, 4, 0, 1], 1 << 21, 1 << 17).is_err());
     }
 }

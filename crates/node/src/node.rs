@@ -3,7 +3,8 @@
 //! requests. Because a single thread owns all consensus state, there are no
 //! locks around it and no ordering races between blocks and transactions.
 
-use crate::protocol::{MAX_BLOCKS_BYTES, MAX_BLOCKS_PER_MESSAGE, MAX_HEADERS_PER_MESSAGE, Message};
+use crate::addrbook::{AddrBook, NetGroup, net_group};
+use crate::protocol::{MAX_BLOCKS_BYTES, MAX_BLOCKS_PER_MESSAGE, MAX_HEADERS_PER_MESSAGE, MAX_PEERS_PER_MESSAGE, Message};
 use crate::store::BlockStore;
 use crate::transport::{self, Role, SecureReader};
 use eonproof_core::block::{Block, BlockHeader};
@@ -18,7 +19,7 @@ use eonproof_core::state::TxError;
 use eonproof_core::tx::Tx;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
@@ -37,6 +38,19 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 const REDIAL_INTERVAL: Duration = Duration::from_secs(5);
 const STATUS_INTERVAL: Duration = Duration::from_secs(20);
+/// Shortest gap between connection attempts to discovered addresses.
+const DISCOVERY_DIAL_INTERVAL: Duration = Duration::from_secs(2);
+/// How often a connected peer is asked for more addresses.
+const PEER_REQUEST_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// The same, while the node knows very few addresses.
+const PEER_REQUEST_INTERVAL_WHEN_FEW: Duration = Duration::from_secs(20);
+/// A peer's request for addresses is answered at most this often. Shorter
+/// than the shortest interval at which an honest node asks.
+const PEER_REPLY_INTERVAL: Duration = Duration::from_secs(15);
+/// How often the address book is written to disk when it has changed.
+const BOOK_SAVE_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// How often the bootstrap names are looked up again while the node has no peers.
+const SEED_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// Outbound messages queued per peer before the peer is judged too slow and dropped.
 const PEER_SEND_QUEUE: usize = 16;
 /// Messages a peer may send per second before it is dropped for flooding.
@@ -109,6 +123,19 @@ pub struct NodeConfig {
     /// New inbound connections accepted from one source per 10 seconds.
     pub max_connects_per_window: u32,
     pub mempool_bytes: usize,
+    /// Find other nodes by asking peers for addresses, and keep
+    /// `target_outbound` connections to nodes found that way.
+    pub discover: bool,
+    /// Bootstrap nodes for discovery, as `host:port`. Names are looked up in
+    /// the DNS. These are only starting points: nothing they say is trusted
+    /// more than what any other peer says.
+    pub seeds: Vec<String>,
+    /// Outbound connections discovery tries to keep.
+    pub target_outbound: usize,
+    /// Accept loopback and private-network addresses in discovery. For local
+    /// and test networks only: on a public network it would let a peer point
+    /// this node at machines inside its operator's own network.
+    pub allow_private_peers: bool,
     pub log: bool,
 }
 
@@ -126,6 +153,10 @@ impl NodeConfig {
             max_pending_per_ip: 8,
             max_connects_per_window: 20,
             mempool_bytes: 64 * 1024 * 1024,
+            discover: false,
+            seeds: Vec::new(),
+            target_outbound: 8,
+            allow_private_peers: false,
             log: false,
         }
     }
@@ -138,6 +169,10 @@ pub struct Status {
     pub total_work: u128,
     pub difficulty: u64,
     pub peers: usize,
+    /// Peers this node connected out to (the rest connected in).
+    pub outbound_peers: usize,
+    /// Addresses in the discovery address book.
+    pub known_addrs: usize,
     pub mempool_txs: usize,
     pub genesis: Hash32,
     pub node_id: Hash32,
@@ -194,6 +229,8 @@ enum Event {
     PeerMessage { id: u64, message: Box<Message> },
     PeerDown { id: u64, addr: SocketAddr, outbound: bool },
     Mined(Box<Block>),
+    /// Addresses the bootstrap names resolved to.
+    Seeds(Vec<SocketAddr>),
     Request(Request),
     Tick,
     Stop,
@@ -426,6 +463,16 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
     }
 
     let mempool = Mempool::new(params.clone(), config.mempool_bytes);
+    let mut book = AddrBook::new(config.allow_private_peers);
+    if config.discover {
+        if let Some(dir) = &config.data_dir {
+            let loaded = book.load(&dir.join("peers.json"));
+            if config.log && loaded > 0 {
+                eprintln!("loaded {loaded} peer addresses from disk");
+            }
+        }
+        resolve_seeds(config.seeds.clone(), events_tx.clone());
+    }
     let mut node = Node {
         chain,
         mempool,
@@ -434,6 +481,14 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
         dialing: HashSet::new(),
         last_dial: HashMap::new(),
         addr_node: HashMap::new(),
+        book,
+        self_addrs: HashSet::new(),
+        dial_ok: HashSet::new(),
+        listen_port: p2p_addr.map(|a| a.port()),
+        last_discovery_dial: Instant::now(),
+        last_peer_request: Instant::now(),
+        last_book_save: Instant::now(),
+        last_seed_lookup: Instant::now(),
         conn,
         miner,
         my_node_id,
@@ -591,6 +646,25 @@ fn accept_loop(listener: TcpListener, conn: Arc<ConnContext>, stop: Arc<AtomicBo
 }
 
 /// Starts an outbound connection. Returns false if no thread could be started.
+/// Looks the bootstrap names up on a thread of its own (a DNS lookup can
+/// take a while) and hands the addresses to the node.
+fn resolve_seeds(seeds: Vec<String>, events: SyncSender<Event>) {
+    if seeds.is_empty() {
+        return;
+    }
+    let _ = thread::Builder::new().name("seeds".into()).spawn(move || {
+        let mut found = Vec::new();
+        for seed in &seeds {
+            if let Ok(addrs) = seed.to_socket_addrs() {
+                found.extend(addrs.take(8));
+            }
+        }
+        if !found.is_empty() {
+            let _ = events.send(Event::Seeds(found));
+        }
+    });
+}
+
 fn dial(addr: SocketAddr, conn: Arc<ConnContext>) -> bool {
     thread::Builder::new()
         .spawn(move || match TcpStream::connect_timeout(&addr, DIAL_TIMEOUT) {
@@ -735,6 +809,13 @@ struct Peer {
     /// The newest block of this peer's chain that we have stored. Sync
     /// continues from here, even while that block is still on a side branch.
     sync_tip: Option<Hash32>,
+    /// True while we wait for this peer's answer to our request for
+    /// addresses. Addresses nobody asked for are ignored.
+    asked_peers: bool,
+    /// When we last answered this peer's request for addresses.
+    last_shared: Option<Instant>,
+    /// Where this peer says it accepts connections (inbound peers only).
+    listen_addr: Option<SocketAddr>,
 }
 
 /// A heavier chain that cannot be reached by an ordinary reorganisation
@@ -838,8 +919,20 @@ struct Node {
     peers: HashMap<u64, Peer>,
     dialing: HashSet<SocketAddr>,
     last_dial: HashMap<SocketAddr, Instant>,
-    /// Which node each configured address turned out to be.
+    /// Which node each dialled address turned out to be.
     addr_node: HashMap<SocketAddr, Hash32>,
+    /// Addresses of other nodes, for discovery.
+    book: AddrBook,
+    /// Addresses that turned out to be this node itself.
+    self_addrs: HashSet<SocketAddr>,
+    /// Outbound addresses whose current connection completed the handshake.
+    dial_ok: HashSet<SocketAddr>,
+    /// The port this node accepts connections on, if it does.
+    listen_port: Option<u16>,
+    last_discovery_dial: Instant,
+    last_peer_request: Instant,
+    last_book_save: Instant,
+    last_seed_lookup: Instant,
     conn: Arc<ConnContext>,
     miner: Arc<MinerShared>,
     my_node_id: Hash32,
@@ -881,9 +974,16 @@ impl Node {
                         let _ = self.accept_block(&block, None, true);
                     }
                 }
+                Event::Seeds(addrs) => {
+                    let added = addrs.into_iter().filter(|addr| !self.self_addrs.contains(addr) && self.book.add_seed(*addr)).count();
+                    if added > 0 {
+                        self.log(|| format!("{added} bootstrap address(es) added"));
+                    }
+                }
                 Event::Request(request) => self.on_request(request),
             }
         }
+        self.save_book();
         for peer in self.peers.values() {
             let _ = peer.stream.shutdown(Shutdown::Both);
         }
@@ -940,6 +1040,18 @@ impl Node {
                 return refuse(&stream);
             }
             self.addr_node.insert(addr, node_id);
+            self.dial_ok.insert(addr);
+            if self.config.discover {
+                if node_id == self.my_node_id {
+                    // One of the addresses we were told about is our own.
+                    self.self_addrs.insert(addr);
+                    self.book.remove(&addr);
+                } else {
+                    // The handshake proves a node of this network listens there,
+                    // even if the connection turns out to be a duplicate below.
+                    self.book.mark_success(addr, unix_now());
+                }
+            }
         }
         if node_id == self.my_node_id {
             return refuse(&stream);
@@ -967,15 +1079,107 @@ impl Node {
         self.log(|| format!("peer connected: {addr} ({})", if outbound { "outbound" } else { "inbound" }));
         self.peers.insert(
             id,
-            Peer { node_id, addr, outbound, tx, stream, claimed_work: 0, sync_tip: None },
+            Peer { node_id, addr, outbound, tx, stream, claimed_work: 0, sync_tip: None, asked_peers: false, last_shared: None, listen_addr: None },
         );
         let status = self.status_message();
         self.send(id, &status);
+        if self.config.discover {
+            if let Some(port) = self.listen_port {
+                self.send(id, &Message::Listening { port });
+            }
+            // A node we chose to connect to is a better source of addresses than one that chose us.
+            if outbound {
+                self.ask_for_peers(id);
+            }
+        }
+    }
+
+    fn ask_for_peers(&mut self, id: u64) {
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.asked_peers = true;
+            self.last_peer_request = Instant::now();
+            self.send(id, &Message::GetPeers);
+        }
+    }
+
+    fn save_book(&mut self) {
+        self.last_book_save = Instant::now();
+        if !self.config.discover || !self.book.is_dirty() {
+            return;
+        }
+        if let Some(dir) = &self.config.data_dir {
+            if let Err(e) = self.book.save(&dir.join("peers.json")) {
+                self.log(|| format!("cannot save the peer list: {e}"));
+            }
+        }
+    }
+
+    /// True if we are connected to the node at this address, or already trying to be.
+    fn connected_to(&self, addr: &SocketAddr) -> bool {
+        self.dialing.contains(addr)
+            || self.peers.values().any(|p| p.addr == *addr || p.listen_addr == Some(*addr))
+            || self.addr_node.get(addr).is_some_and(|n| self.peers.values().any(|p| p.node_id == *n))
+    }
+
+    /// Keeps the node connected to enough peers found by discovery.
+    fn discover(&mut self) {
+        let outbound = self.peers.values().filter(|p| p.outbound).count();
+        // With no peers at all, look harder.
+        let interval = if self.peers.is_empty() { DISCOVERY_DIAL_INTERVAL / 4 } else { DISCOVERY_DIAL_INTERVAL };
+        if outbound + self.dialing.len() < self.config.target_outbound && self.last_discovery_dial.elapsed() >= interval {
+            self.last_discovery_dial = Instant::now();
+            // On a public network, at most one outbound peer per network, so that
+            // one operator cannot become all of this node's view of the chain.
+            let taken: HashSet<NetGroup> = if self.config.allow_private_peers {
+                HashSet::new()
+            } else {
+                self.peers.values().filter(|p| p.outbound).map(|p| net_group(p.addr.ip())).collect()
+            };
+            let choice = self.book.pick(|addr| {
+                // A peer that connected to us and named its listening port is dialled
+                // once anyway: until we have reached that address ourselves it is only
+                // a claim, and claims are not passed on to other nodes.
+                let unverified_claim = !self.book.is_tried(addr) && self.peers.values().any(|p| p.listen_addr == Some(*addr));
+                self.self_addrs.contains(addr)
+                    || (self.connected_to(addr) && !unverified_claim)
+                    || self.config.peers.iter().any(|p| p.addr == *addr)
+                    || taken.contains(&net_group(addr.ip()))
+            });
+            if let Some(addr) = choice {
+                self.book.mark_attempt(&addr);
+                if dial(addr, self.conn.clone()) {
+                    self.dialing.insert(addr);
+                }
+            }
+        }
+        // Ask one peer for more addresses now and then, sooner while the book is nearly empty.
+        let every = if self.book.len() < self.config.target_outbound { PEER_REQUEST_INTERVAL_WHEN_FEW } else { PEER_REQUEST_INTERVAL };
+        if self.last_peer_request.elapsed() >= every {
+            self.last_peer_request = Instant::now();
+            let ids: Vec<u64> = self.peers.keys().copied().collect();
+            if !ids.is_empty() {
+                let mut pick = [0u8; 8];
+                let _ = aws_lc_rs::rand::fill(&mut pick);
+                self.ask_for_peers(ids[(u64::from_le_bytes(pick) % ids.len() as u64) as usize]);
+            }
+        }
+        // Alone and out of addresses: look the bootstrap names up again.
+        if self.peers.is_empty() && self.dialing.is_empty() && self.last_seed_lookup.elapsed() >= SEED_RETRY_INTERVAL {
+            self.last_seed_lookup = Instant::now();
+            resolve_seeds(self.config.seeds.clone(), self.conn.events.clone());
+        }
+        if self.last_book_save.elapsed() >= BOOK_SAVE_INTERVAL {
+            self.save_book();
+        }
     }
 
     fn on_peer_down(&mut self, id: u64, addr: SocketAddr, outbound: bool) {
         if outbound {
             self.dialing.remove(&addr);
+            // An attempt that never completed the handshake counts against the address.
+            if !self.dial_ok.remove(&addr) {
+                self.book.mark_failure(&addr);
+            }
         }
         if self.peers.remove(&id).is_some() {
             self.log(|| format!("peer disconnected: {addr}"));
@@ -1001,6 +1205,9 @@ impl Node {
                     self.dialing.insert(addr);
                 }
             }
+        }
+        if self.config.discover {
+            self.discover();
         }
         // Periodic status doubles as a keep-alive and heals missed announcements.
         if self.last_status.elapsed() >= STATUS_INTERVAL {
@@ -1202,6 +1409,50 @@ impl Node {
                 self.send(id, &Message::Headers { headers });
             }
             Message::Headers { headers } => self.on_candidate_headers(id, headers),
+            Message::Listening { port } => {
+                if !self.config.discover || port == 0 {
+                    return;
+                }
+                let Some(peer) = self.peers.get_mut(&id) else { return };
+                // Only the first announcement counts, and only from a peer that connected
+                // to us: we already know the address of one we connected to.
+                if peer.outbound || peer.listen_addr.is_some() {
+                    return;
+                }
+                // The address is the one the connection really came from; the peer chooses only the port.
+                let (source, addr) = (peer.addr.ip(), SocketAddr::new(peer.addr.ip(), port));
+                peer.listen_addr = Some(addr);
+                if !self.self_addrs.contains(&addr) {
+                    self.book.add_new(addr, source);
+                }
+            }
+            Message::GetPeers => {
+                let Some(peer) = self.peers.get_mut(&id) else { return };
+                if peer.last_shared.is_some_and(|t| t.elapsed() < PEER_REPLY_INTERVAL) {
+                    return; // asked again too soon; no answer
+                }
+                peer.last_shared = Some(Instant::now());
+                let (own, listening) = (peer.addr, peer.listen_addr);
+                let addrs = if self.config.discover {
+                    self.book.share(MAX_PEERS_PER_MESSAGE, unix_now(), |addr| *addr == own || Some(*addr) == listening)
+                } else {
+                    Vec::new()
+                };
+                self.send(id, &Message::Peers { addrs });
+            }
+            Message::Peers { addrs } => {
+                let Some(peer) = self.peers.get_mut(&id) else { return };
+                // Addresses are taken only in answer to our own request, one answer per request.
+                if !self.config.discover || !std::mem::take(&mut peer.asked_peers) {
+                    return;
+                }
+                let source = peer.addr.ip();
+                for addr in addrs.into_iter().take(MAX_PEERS_PER_MESSAGE) {
+                    if !self.self_addrs.contains(&addr) {
+                        self.book.add_new(addr, source);
+                    }
+                }
+            }
         }
     }
 
@@ -1556,6 +1807,8 @@ impl Node {
                     total_work: self.chain.total_work(),
                     difficulty: self.chain.next_difficulty(),
                     peers: self.peers.len(),
+                    outbound_peers: self.peers.values().filter(|p| p.outbound).count(),
+                    known_addrs: self.book.len(),
                     mempool_txs: self.mempool.len(),
                     genesis: self.chain.genesis_hash(),
                     node_id: self.my_node_id,

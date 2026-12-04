@@ -107,6 +107,8 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                     "total_work": s.total_work.to_string(),
                     "next_difficulty": s.difficulty,
                     "peers": s.peers,
+                    "outbound_peers": s.outbound_peers,
+                    "known_addresses": s.known_addrs,
                     "mempool_transactions": s.mempool_txs,
                     "genesis": s.genesis.to_hex(),
                     "node_id": s.node_id.to_hex(),
