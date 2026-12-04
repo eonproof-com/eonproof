@@ -372,10 +372,13 @@ fn a_wallet_is_restored_from_its_phrase_alone() {
     let phrase = reveal_phrase_impl(&app, PASSWORD.into()).unwrap();
     assert_eq!(phrase.split(' ').count(), 24);
     assert_eq!(reveal_phrase_impl(&app, PASSWORD.into()).unwrap(), phrase);
-    // Neither file on disk contains it or the password.
+    // Neither file on disk contains the password, the phrase, or the secret behind the phrase.
+    // (Single words are not checked: "address", "scheme" and "cipher" are both field names
+    // in these files and words a phrase may contain.)
+    let secret = eonproof_core::codec::to_hex(&eonproof::seed::from_phrase(&phrase).unwrap()[..]);
     for file in ["Main.wallet.json", "Main.seed.json"] {
         let text = std::fs::read_to_string(app.wallets_dir().join(file)).unwrap();
-        assert!(!text.contains(PASSWORD) && !phrase.split(' ').any(|word| word.len() > 4 && text.contains(word)), "{file}");
+        assert!(!text.contains(PASSWORD) && !text.contains(&phrase) && !text.contains(&secret), "{file}");
     }
     #[cfg(unix)]
     {
