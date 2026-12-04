@@ -34,7 +34,7 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
       <Card className="p-6 sm:p-8">
         <p className="text-sm text-slate">Balance</p>
         <p className="selectable mt-1 font-display text-5xl font-extrabold tracking-tight tabular-nums">
-          {overview?.connected ? coins(overview.balance) : "–"}
+          {overview?.connected ? <Balance amount={overview.balance} /> : "–"}
           <span className="ml-3 text-xl font-semibold text-slate">{TICKER}</span>
         </p>
         {overview?.connected && overview.pending > 0 && (
@@ -76,6 +76,18 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
         )}
       </section>
     </div>
+  );
+}
+
+/** The balance with two decimals at full size and any further digits smaller:
+ *  easy to read at a glance, but never rounded and never hiding what is there. */
+function Balance({ amount }: { amount: string }) {
+  const [whole, fraction = ""] = coins(amount).split(".");
+  return (
+    <>
+      {whole}.{fraction.slice(0, 2).padEnd(2, "0")}
+      {fraction.length > 2 && <span className="text-2xl font-bold text-slate">{fraction.slice(2)}</span>}
+    </>
   );
 }
 
