@@ -23,7 +23,7 @@ export default async function TxPage({ params }: PageProps<"/tx/[id]">) {
   return (
     <>
       <PageTitle kind="Transaction">
-        {tx.type === "transfer" ? `${coins(tx.amount_coins ?? "0")} {TICKER} sent` : "Signing key changed"}
+        {tx.type === "transfer" ? `${coins(tx.amount_coins ?? "0")} ${TICKER} sent` : "Signing key changed"}
       </PageTitle>
       <Facts>
         <Fact label="Id">
