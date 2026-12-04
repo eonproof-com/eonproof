@@ -131,6 +131,7 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                         "nonce": a.nonce,
                         "next_nonce": a.next_nonce,
                         "key_scheme": a.key_scheme.map(|s| s.name()),
+                        "key_digest": a.key_digest.map(|d| d.to_string()),
                         "key_known": a.key_known,
                     }),
                 ),

@@ -22,6 +22,12 @@ export function Gate({ notice, onOpen }: { notice: string | null; onOpen: (sessi
           </div>
           <p className="mt-2 text-sm text-slate">Your keys stay on this computer, encrypted with your password.</p>
         </div>
+        <div className="mb-4">
+          <Alert tone="caution">
+            Experimental software. Eonproof has not been independently audited. Use it at your own risk, and do not
+            keep more in it than you can afford to lose.
+          </Alert>
+        </div>
         {notice && (
           <div className="mb-4">
             <Alert tone="caution">{notice}</Alert>

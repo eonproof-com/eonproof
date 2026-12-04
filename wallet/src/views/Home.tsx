@@ -4,7 +4,6 @@ import { Alert, Button, Card, SchemeBadge } from "../ui";
 
 export function Home({ session, overview, go }: { session: Session; overview: Overview | null; go: (tab: Tab) => void }) {
   const offline = overview !== null && !overview.connected;
-  const rotated = overview?.chain_scheme && overview.chain_scheme !== session.scheme;
 
   return (
     <div className="space-y-6">
@@ -13,10 +12,22 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
           {overview.problem} The balance cannot be shown until a node answers. Check the node address in Settings.
         </Alert>
       )}
-      {rotated && (
+      {overview?.key_missing && (
         <Alert>
-          This account now signs with a different key ({overview?.chain_scheme}). This wallet file holds the old key and
-          can no longer send payments. Open the wallet file that was created when the key was changed.
+          This account now signs with a key that is not in this wallet, so payments cannot be sent from here. Its
+          signing key was changed somewhere else; open the copy of the wallet that made the change.
+        </Alert>
+      )}
+      {overview?.key_change === "pending" && (
+        <Alert tone="caution">
+          The change of signing key to {overview.new_scheme} is waiting for a block. Payments can be sent again once
+          it is confirmed, usually within a few minutes.
+        </Alert>
+      )}
+      {overview?.key_change === "unfinished" && (
+        <Alert tone="caution">
+          A change of signing key to {overview.new_scheme} was started but never reached the network. The account
+          still uses its current key and works normally. You can finish the change in Settings.
         </Alert>
       )}
 

@@ -45,7 +45,7 @@ mockIPC((command, args) => {
     case "overview":
       return {
         connected: true, problem: null, balance: "1284.49994543", pending: 1, height: 48211, peers: 6, chain_id: 2005440426,
-        genesis: "5e97806f55486abe", chain_scheme: session.scheme,
+        genesis: "5e97806f55486abe", chain_scheme: session.scheme, key_missing: false, key_change: "none", new_scheme: null,
         history: [
           { id: "a1".repeat(32), type: "transfer", from: friend, to: address, amount_coins: "250", new_scheme: null, fee_coins: "0.00003541", block_height: 48190, timestamp: now - 2400 },
           { id: "b2".repeat(32), type: "transfer", from: address, to: friend, amount_coins: "12.5", new_scheme: null, fee_coins: "0.00005457", block_height: 47112, timestamp: now - 90000 },
@@ -54,6 +54,11 @@ mockIPC((command, args) => {
       };
     case "quote_payment":
       return { to: a.to.trim(), amount: a.amount, fee: "0.00003541", total: (Number(a.amount) + 0.00003541).toFixed(8), balance: "1284.49994543", balance_after: (1284.49994543 - Number(a.amount) - 0.00003541).toFixed(8), size_bytes: 3541, first_payment: false };
+    case "quote_key_change":
+      return { from_scheme: session.scheme, to_scheme: a.scheme, fee: "0.00019709", balance: "1284.49994543", balance_after: "1284.49974834", resumes: false };
+    case "change_key":
+      if (a.password !== "demo") throw "That password does not open this wallet. Nothing was changed.";
+      return { outcome: "sent", id: "e5".repeat(32), message: null };
     case "send_payment":
       return { outcome: "sent", id: "d4".repeat(32), message: null };
   }

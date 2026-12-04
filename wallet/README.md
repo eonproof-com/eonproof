@@ -26,6 +26,8 @@ transaction code.
   network (genesis hash and chain id); a node on any other network is refused,
   so it cannot get a transaction signed for the wrong chain. Changing network
   takes a deliberate reset in Settings.
+- **Changing the signing key asks for the password again**, and the new key
+  is saved and read back before the change is announced.
 - **A fee ceiling of 1 EPROOF**, whatever a node claims the minimum is.
 
 ## What it does not protect against
@@ -39,12 +41,30 @@ transaction code.
 This wallet has automated tests but has **not been independently reviewed**.
 Use it with test networks only for now.
 
+## Changing the signature scheme
+
+Settings has "Change signature scheme". It creates a new key, saves it in the
+wallet folder as `<name>.key2.wallet.json` (then `key3`, and so on) under the
+same password, and sends a transaction that moves the account to it. The
+address and balance do not change. The wallet keeps every key and asks the node
+which one the account answers to, so it keeps working while the change waits
+for a block, and a change that never reached the network can be finished later
+with the key already saved.
+
+**Back the wallet folder up again after a change.** An older backup does not
+contain the new key.
+
+## Platforms
+
+One codebase builds for macOS, Windows and Linux; CI builds and tests all
+three. Only macOS has been run by hand so far. Tauri can also target iOS and
+Android from the same code; that is not set up yet.
+
 ## Not built yet
 
-Changing an account's signature scheme (available in the command-line tool as
-`eonproof rotate`), importing a wallet file through the interface (copy it
-into the wallet folder shown in Settings instead), an address book, and
-hardware-key support.
+Importing a wallet file through the interface (copy it into the wallet folder
+shown in Settings instead), an address book, hardware-key support, signed
+installers, and a mobile build.
 
 ## Run and build
 

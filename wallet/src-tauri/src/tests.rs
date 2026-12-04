@@ -218,3 +218,129 @@ fn a_node_on_another_network_cannot_get_anything_signed() {
     home.handle.stop();
     other.handle.stop();
 }
+
+/// Number of key files on disk for wallet "Main", counting the original.
+fn key_file_count(app: &App) -> usize {
+    1 + app.later_key_files("Main").len()
+}
+
+#[test]
+fn the_signature_scheme_can_be_changed_and_the_address_stays() {
+    let app = temp_app("keychange");
+    let me = create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    let my_address = Address::parse(&me.address).unwrap();
+    let node = start_node(909_004, vec![(my_address, 100 * COIN)]);
+    let friend = Address([0x44; 32]);
+    set_settings_impl(&app, node.rpc.to_string(), node.explorer.to_string()).unwrap();
+    assert_eq!(overview_impl(&app).unwrap().key_change, "none");
+
+    let quote = quote_key_change_impl(&app, "hybrid-ed25519-ml-dsa-65".into()).unwrap();
+    assert_eq!((quote.from_scheme, quote.to_scheme, quote.resumes), ("ml-dsa-65", "hybrid-ed25519-ml-dsa-65", false));
+    let fee = parse_coins(&quote.fee).unwrap();
+    assert!(fee > 0 && fee < COIN / 10);
+    // Quoting made no key file and sent nothing.
+    assert_eq!(key_file_count(&app), 1);
+    assert!(quote_key_change_impl(&app, "rsa".into()).is_err());
+
+    // The wrong password or a fee other than the one reviewed changes nothing.
+    let wrong = change_key_impl(&app, "hybrid-ed25519-ml-dsa-65".into(), "not the password".into(), quote.fee.clone());
+    assert!(wrong.unwrap_err().contains("Nothing was changed"));
+    assert!(change_key_impl(&app, "hybrid-ed25519-ml-dsa-65".into(), PASSWORD.into(), "0.5".into()).unwrap_err().contains("fee changed"));
+    assert_eq!(key_file_count(&app), 1);
+    assert_eq!(overview_impl(&app).unwrap().pending, 0);
+
+    let sent = change_key_impl(&app, "hybrid-ed25519-ml-dsa-65".into(), PASSWORD.into(), quote.fee.clone()).unwrap();
+    assert_eq!(sent.outcome, "sent");
+    assert_eq!(key_file_count(&app), 2);
+    wait_for("the key change to confirm", || {
+        let now = overview_impl(&app).unwrap();
+        now.key_change == "none" && now.chain_scheme.as_deref() == Some("hybrid-ed25519-ml-dsa-65")
+    });
+    let after = overview_impl(&app).unwrap();
+    assert!(!after.key_missing);
+    assert_eq!(parse_coins(&after.balance).unwrap(), 100 * COIN - fee);
+    // Same address, new scheme; still one wallet in the list.
+    let session = session_impl(&app).unwrap().unwrap();
+    assert_eq!((session.address.as_str(), session.scheme), (me.address.as_str(), "hybrid-ed25519-ml-dsa-65"));
+    assert_eq!(list_wallets_impl(&app).unwrap().len(), 1);
+
+    // The new key pays; and it still does after the wallet is locked and reopened from disk.
+    let pay = quote_payment_impl(&app, friend.to_string(), "3".into()).unwrap();
+    assert!(!pay.first_payment);
+    send_payment_impl(&app, friend.to_string(), "3".into(), pay.fee).unwrap();
+    wait_for("the payment to confirm", || node.handle.account(friend).unwrap().balance == 3 * COIN);
+    lock_wallet_impl(&app).unwrap();
+    assert_eq!(unlock_impl(&app, "Main".into(), PASSWORD.into()).unwrap().address, me.address);
+    wait_for("nothing pending", || overview_impl(&app).unwrap().pending == 0);
+    let pay = quote_payment_impl(&app, friend.to_string(), "2".into()).unwrap();
+    send_payment_impl(&app, friend.to_string(), "2".into(), pay.fee).unwrap();
+    wait_for("the second payment to confirm", || node.handle.account(friend).unwrap().balance == 5 * COIN);
+
+    // A change to another key of the same scheme works too: keys are told apart by digest, not by scheme.
+    wait_for("nothing pending", || overview_impl(&app).unwrap().pending == 0);
+    let again = quote_key_change_impl(&app, "hybrid-ed25519-ml-dsa-65".into()).unwrap();
+    change_key_impl(&app, "hybrid-ed25519-ml-dsa-65".into(), PASSWORD.into(), again.fee).unwrap();
+    assert_eq!(key_file_count(&app), 3);
+    wait_for("the second change to confirm", || {
+        let now = overview_impl(&app).unwrap();
+        now.key_change == "none" && now.pending == 0
+    });
+    let pay = quote_payment_impl(&app, friend.to_string(), "1".into()).unwrap();
+    send_payment_impl(&app, friend.to_string(), "1".into(), pay.fee).unwrap();
+    wait_for("the third payment to confirm", || node.handle.account(friend).unwrap().balance == 6 * COIN);
+
+    // An older copy of the wallet (without the newest key) is told so instead of signing with a dead key.
+    lock_wallet_impl(&app).unwrap();
+    let (_, newest) = app.later_key_files("Main").pop().unwrap();
+    std::fs::rename(&newest, app.dir.join("set-aside.json")).unwrap();
+    unlock_impl(&app, "Main".into(), PASSWORD.into()).unwrap();
+    assert!(overview_impl(&app).unwrap().key_missing);
+    assert!(quote_payment_impl(&app, friend.to_string(), "1".into()).unwrap_err().contains("not in this wallet"));
+    assert!(quote_key_change_impl(&app, "ml-dsa-87".into()).unwrap_err().contains("not in this wallet"));
+    node.handle.stop();
+}
+
+#[test]
+fn a_key_change_that_never_reached_the_chain_can_be_finished() {
+    let app = temp_app("unfinished");
+    let me = create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    let my_address = Address::parse(&me.address).unwrap();
+    let node = start_node(909_005, vec![(my_address, 100 * COIN)]);
+    let friend = Address([0x45; 32]);
+    set_settings_impl(&app, node.rpc.to_string(), String::new()).unwrap();
+    lock_wallet_impl(&app).unwrap();
+
+    // As if the app had saved a new key and then lost the node before the change was sent.
+    let mut orphan = Wallet::generate(Scheme::MlDsa87).unwrap();
+    orphan.address = my_address;
+    orphan.save_new(&app.wallets_dir().join("Main.key2.wallet.json"), PASSWORD, DEFAULT_KDF_ITERATIONS).unwrap();
+    // A key file for some other account under this wallet's name is refused outright.
+    let stranger = Wallet::generate(Scheme::MlDsa65).unwrap();
+    stranger.save_new(&app.wallets_dir().join("Main.key3.wallet.json"), PASSWORD, DEFAULT_KDF_ITERATIONS).unwrap();
+    assert!(unlock_impl(&app, "Main".into(), PASSWORD.into()).unwrap_err().contains("different account"));
+    assert!(session_impl(&app).unwrap().is_none());
+    std::fs::remove_file(app.wallets_dir().join("Main.key3.wallet.json")).unwrap();
+
+    unlock_impl(&app, "Main".into(), PASSWORD.into()).unwrap();
+    let view = overview_impl(&app).unwrap();
+    assert_eq!((view.key_change, view.new_scheme), ("unfinished", Some("ml-dsa-87")));
+    assert_eq!(session_impl(&app).unwrap().unwrap().scheme, "ml-dsa-65");
+
+    // The account still answers to the original key, which keeps working.
+    let pay = quote_payment_impl(&app, friend.to_string(), "4".into()).unwrap();
+    send_payment_impl(&app, friend.to_string(), "4".into(), pay.fee).unwrap();
+    wait_for("the payment to confirm", || node.handle.account(friend).unwrap().balance == 4 * COIN);
+    wait_for("nothing pending", || overview_impl(&app).unwrap().pending == 0);
+
+    // Finishing the change reuses the key that was already saved.
+    let quote = quote_key_change_impl(&app, "ml-dsa-87".into()).unwrap();
+    assert!(quote.resumes);
+    change_key_impl(&app, "ml-dsa-87".into(), PASSWORD.into(), quote.fee).unwrap();
+    assert_eq!(key_file_count(&app), 2);
+    wait_for("the change to confirm", || {
+        let now = overview_impl(&app).unwrap();
+        now.key_change == "none" && now.chain_scheme.as_deref() == Some("ml-dsa-87")
+    });
+    assert_eq!(session_impl(&app).unwrap().unwrap().scheme, "ml-dsa-87");
+    node.handle.stop();
+}

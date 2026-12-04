@@ -101,6 +101,13 @@ pub fn fetch_context(rpc: SocketAddr, wallet: &Wallet, expected: Option<(&str, u
             ));
         }
     }
+    // The scheme alone cannot tell two keys of the same scheme apart; the key's digest can.
+    if let Some(registered) = account["key_digest"].as_str() {
+        let mine = wallet.key.public_key().map_err(|e| e.to_string())?.digest().to_string();
+        if registered != mine {
+            return Err("this account's key was rotated; this wallet file holds an older key".into());
+        }
+    }
     Ok(Context {
         chain_id,
         genesis,

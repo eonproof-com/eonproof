@@ -63,8 +63,50 @@ impl Default for Settings {
 
 struct Unlocked {
     name: String,
-    wallet: Wallet,
+    address: Address,
+    /// Every key this wallet holds for the account, oldest first. Changing
+    /// the signature scheme adds a key; the address stays the same. Old keys
+    /// are kept: until a change is confirmed the old key is the one that works.
+    keys: Vec<Wallet>,
+    /// `PublicKey::digest` of each key, as the node reports the registered one.
+    digests: Vec<String>,
+    /// The key the account answered to when last checked.
+    active: usize,
     last_activity: Instant,
+}
+
+impl Unlocked {
+    fn open(name: String, keys: Vec<Wallet>) -> Reply<Unlocked> {
+        let digests = keys.iter().map(digest_of).collect::<Reply<Vec<_>>>()?;
+        let address = keys.first().ok_or("internal error: wallet without a key")?.address;
+        // Offline, assume the newest key: after a completed change it is the right one.
+        Ok(Unlocked { name, address, active: keys.len() - 1, keys, digests, last_activity: Instant::now() })
+    }
+
+    /// Which key the account answers to, given the digest the node reports
+    /// (`None` before the account's first transaction, when only the key the
+    /// address was made from can sign).
+    fn select(&mut self, registered: Option<&str>) -> Reply<usize> {
+        let found = match registered {
+            None => Some(0),
+            Some(digest) => self.digests.iter().position(|d| d == digest),
+        };
+        self.active = found.ok_or(KEY_MISSING)?;
+        Ok(self.active)
+    }
+
+    /// True when a key newer than the active one exists: a change of key was
+    /// started and is not (yet) confirmed.
+    fn change_open(&self) -> bool {
+        self.active + 1 != self.keys.len()
+    }
+}
+
+const KEY_MISSING: &str = "This account now signs with a key that is not in this wallet. Its key was changed somewhere else; \
+                           open the wallet that made the change.";
+
+fn digest_of(wallet: &Wallet) -> Reply<String> {
+    Ok(wallet.key.public_key().map_err(|e| e.to_string())?.digest().to_string())
 }
 
 struct Inner {
@@ -99,6 +141,42 @@ impl App {
             return Err("Use 1 to 32 letters, digits, spaces, hyphens or underscores for the wallet name.".into());
         }
         Ok(self.wallets_dir().join(format!("{name}.wallet.json")))
+    }
+
+    /// Files holding later keys of wallet `name`, as (number, path), oldest
+    /// first. The first changed key is number 2. A wallet name cannot contain
+    /// a dot, so these never collide with another wallet's file.
+    fn later_key_files(&self, name: &str) -> Vec<(u32, PathBuf)> {
+        let prefix = format!("{name}.key");
+        let mut found = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(self.wallets_dir()) {
+            for entry in entries.flatten() {
+                let file = entry.file_name().to_string_lossy().into_owned();
+                let number = file.strip_prefix(&prefix).and_then(|rest| rest.strip_suffix(".wallet.json")).and_then(|n| n.parse::<u32>().ok());
+                if let Some(number) = number.filter(|n| *n >= 2) {
+                    found.push((number, entry.path()));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// Opens every key of wallet `name`. All of them use the same password.
+    fn open_keys(&self, name: &str, password: &str) -> Reply<Vec<Wallet>> {
+        let first = Wallet::load(&self.wallet_path(name)?, password).map_err(|e| {
+            if e.contains("wrong password") { "That password does not open this wallet.".to_string() } else { e }
+        })?;
+        let mut keys = vec![first];
+        for (number, path) in self.later_key_files(name) {
+            // A later key may be the only one the account still answers to, so one that cannot be read is an error, never skipped.
+            let key = Wallet::load(&path, password).map_err(|e| format!("Key file {number} of this wallet could not be opened ({}): {e}", path.display()))?;
+            if key.address != keys[0].address {
+                return Err(format!("Key file {number} of this wallet belongs to a different account ({}).", path.display()));
+            }
+            keys.push(key);
+        }
+        Ok(keys)
     }
 
     fn save_settings(&self, settings: &Settings) -> Reply<()> {
@@ -169,8 +247,8 @@ impl Unlocked {
     fn session(&self) -> Session {
         Session {
             name: self.name.clone(),
-            address: self.wallet.address.to_string(),
-            scheme: self.wallet.key.scheme().name(),
+            address: self.address.to_string(),
+            scheme: self.keys[self.active].key.scheme().name(),
             locks_in_secs: AUTO_LOCK.saturating_sub(self.last_activity.elapsed()).as_secs(),
         }
     }
@@ -222,7 +300,7 @@ fn create_wallet_impl(app: &App, name: String, password: String, scheme: String)
     wallet.save_new(&path, &password, DEFAULT_KDF_ITERATIONS)?;
     // Read it back before telling the user it exists: a wallet that cannot be reopened is worse than none.
     let wallet = Wallet::load(&path, &password)?;
-    let unlocked = Unlocked { name, wallet, last_activity: Instant::now() };
+    let unlocked = Unlocked::open(name, vec![wallet])?;
     let session = unlocked.session();
     app.lock()?.unlocked = Some(unlocked);
     Ok(session)
@@ -230,11 +308,8 @@ fn create_wallet_impl(app: &App, name: String, password: String, scheme: String)
 
 fn unlock_impl(app: &App, name: String, password: String) -> Reply<Session> {
     let password = Zeroizing::new(password);
-    let path = app.wallet_path(&name)?;
-    let wallet = Wallet::load(&path, &password).map_err(|e| {
-        if e.contains("wrong password") { "That password does not open this wallet.".to_string() } else { e }
-    })?;
-    let unlocked = Unlocked { name, wallet, last_activity: Instant::now() };
+    let keys = app.open_keys(&name, &password)?;
+    let unlocked = Unlocked::open(name, keys)?;
     let session = unlocked.session();
     app.lock()?.unlocked = Some(unlocked);
     Ok(session)
@@ -307,6 +382,13 @@ struct Overview {
     genesis: String,
     /// The scheme registered on chain for this account, once it has sent a transaction.
     chain_scheme: Option<String>,
+    /// True when the account answers to a key this wallet does not hold.
+    key_missing: bool,
+    /// "none"; "pending" while a change of signing key waits for a block;
+    /// "unfinished" when one was started but never reached the chain.
+    key_change: &'static str,
+    /// The scheme being changed to, unless `key_change` is "none".
+    new_scheme: Option<&'static str>,
     /// Past transactions, newest first; `None` when no explorer is configured or reachable.
     history: Option<Value>,
 }
@@ -323,6 +405,9 @@ impl Overview {
             chain_id: 0,
             genesis: String::new(),
             chain_scheme: None,
+            key_missing: false,
+            key_change: "none",
+            new_scheme: None,
             history: None,
         }
     }
@@ -350,7 +435,7 @@ fn check_network(app: &App, inner: &mut Inner, genesis: &str, chain_id: u32) -> 
 fn overview_impl(app: &App) -> Reply<Overview> {
     let (address, node, explorer) = {
         let mut inner = app.lock()?;
-        let address = inner.unlocked()?.wallet.address;
+        let address = inner.unlocked()?.address;
         (address, inner.node()?, inner.settings.explorer.clone())
     };
     let status = match client::call(node, "GET", "/status", "") {
@@ -377,6 +462,17 @@ fn overview_impl(app: &App) -> Reply<Overview> {
         .filter(Value::is_array);
     let nonce = account["nonce"].as_u64().unwrap_or(0);
     let next_nonce = account["next_nonce"].as_u64().unwrap_or(nonce);
+    let (key_missing, key_change, new_scheme) = {
+        let mut inner = app.lock()?;
+        let unlocked = inner.unlocked()?;
+        let key_missing = unlocked.select(account["key_digest"].as_str()).is_err();
+        if key_missing || !unlocked.change_open() {
+            (key_missing, "none", None)
+        } else {
+            let newest = unlocked.keys[unlocked.keys.len() - 1].key.scheme().name();
+            (false, if next_nonce > nonce { "pending" } else { "unfinished" }, Some(newest))
+        }
+    };
     Ok(Overview {
         connected: true,
         problem: None,
@@ -387,6 +483,9 @@ fn overview_impl(app: &App) -> Reply<Overview> {
         chain_id,
         genesis,
         chain_scheme: account["key_scheme"].as_str().map(str::to_string),
+        key_missing,
+        key_change,
+        new_scheme,
         history,
     })
 }
@@ -404,6 +503,54 @@ struct Quote {
     first_payment: bool,
 }
 
+/// What is needed to sign for the account right now.
+struct Plan {
+    ctx: client::Context,
+    node: SocketAddr,
+    /// Index of the key the account answers to.
+    active: usize,
+}
+
+/// Asks the node which key the account answers to and for the signing
+/// context, refusing a node on the wrong network. Signs nothing.
+fn plan(app: &App, inner: &mut Inner) -> Reply<Plan> {
+    let node = inner.node()?;
+    let network = inner.settings.network.clone();
+    let unlocked = inner.unlocked()?;
+    unlocked.last_activity = Instant::now();
+    let account = client::call(node, "GET", &format!("/account/{}", unlocked.address), "")?;
+    let active = unlocked.select(account["key_digest"].as_str())?;
+    let nonce = account["nonce"].as_u64().unwrap_or(0);
+    if unlocked.change_open() && account["next_nonce"].as_u64().unwrap_or(nonce) > nonce {
+        // Anything sent now would run after the change and need the new key's signature.
+        return Err("A change of signing key is waiting for a block. Try again once it is confirmed, usually within a few minutes.".into());
+    }
+    let expected = network.as_ref().map(|n| (n.genesis.as_str(), n.chain_id));
+    let ctx = client::fetch_context(node, &unlocked.keys[active], expected).map_err(|e| {
+        if e.contains("not on the expected network") {
+            "This node is on a different network from the one this wallet has been using. Nothing was signed.".to_string()
+        } else {
+            e
+        }
+    })?;
+    // If this is the first node ever contacted, remember its network now, before anything is signed.
+    if network.is_none() {
+        let (genesis, chain_id) = (ctx.genesis.clone(), ctx.chain_id);
+        check_network(app, inner, &genesis, chain_id)?;
+    }
+    Ok(Plan { ctx, node, active })
+}
+
+fn with_fee(ctx: &client::Context, build: impl Fn(u64) -> Result<Tx, String>) -> Reply<Tx> {
+    client::choose_fee(ctx, FEE_CEILING, None, build).map_err(|e| {
+        if e.contains("above the limit") {
+            format!("The node asks for a fee above {} EPROOF, which this wallet refuses to pay.", format_coins(FEE_CEILING))
+        } else {
+            e
+        }
+    })
+}
+
 /// Builds and signs the payment, checked against the remembered network and
 /// the account's balance. Nothing is sent.
 fn build_payment(app: &App, to: &str, amount: &str) -> Reply<(Tx, client::Context, SocketAddr)> {
@@ -413,28 +560,10 @@ fn build_payment(app: &App, to: &str, amount: &str) -> Reply<(Tx, client::Contex
         return Err("Enter an amount greater than zero.".into());
     }
     let mut inner = app.lock()?;
-    let node = inner.node()?;
-    let network = inner.settings.network.clone();
-    let unlocked = inner.unlocked()?;
-    unlocked.last_activity = Instant::now();
-    let expected = network.as_ref().map(|n| (n.genesis.as_str(), n.chain_id));
-    let ctx = client::fetch_context(node, &unlocked.wallet, expected).map_err(|e| {
-        if e.contains("not on the expected network") {
-            "This node is on a different network from the one this wallet has been using. Nothing was signed.".to_string()
-        } else {
-            e
-        }
-    })?;
-    let wallet = &unlocked.wallet;
-    let tx = client::choose_fee(&ctx, FEE_CEILING, None, |fee| {
+    let Plan { ctx, node, active } = plan(app, &mut inner)?;
+    let wallet = &inner.unlocked()?.keys[active];
+    let tx = with_fee(&ctx, |fee| {
         Tx::transfer(ctx.chain_id, &wallet.key, wallet.address, ctx.next_nonce, fee, to, amount, ctx.reveal_key).map_err(|e| e.to_string())
-    })
-    .map_err(|e| {
-        if e.contains("above the limit") {
-            format!("The node asks for a fee above {} EPROOF, which this wallet refuses to pay.", format_coins(FEE_CEILING))
-        } else {
-            e
-        }
     })?;
     let total = u128::from(amount) + u128::from(tx.body.fee);
     if total > u128::from(ctx.balance) {
@@ -444,11 +573,6 @@ fn build_payment(app: &App, to: &str, amount: &str) -> Reply<(Tx, client::Contex
             format_coins(amount),
             format_coins(tx.body.fee)
         ));
-    }
-    // If this is the first node ever contacted, remember its network now, before anything can be sent.
-    if network.is_none() {
-        let (genesis, chain_id) = (ctx.genesis.clone(), ctx.chain_id);
-        check_network(app, &mut inner, &genesis, chain_id)?;
     }
     Ok((tx, ctx, node))
 }
@@ -506,6 +630,132 @@ fn send_payment_impl(app: &App, to: String, amount: String, fee: String) -> Repl
             ),
         }),
         Err(other) => Err(format!("The payment was not sent. {}", other.message())),
+    }
+}
+
+#[derive(Serialize, Debug)]
+struct KeyChangeQuote {
+    from_scheme: &'static str,
+    to_scheme: &'static str,
+    fee: String,
+    balance: String,
+    balance_after: String,
+    /// True when this finishes a change that was started earlier, using the key made then.
+    resumes: bool,
+}
+
+/// The newest key, if it is an unused one of `scheme` left by a change that
+/// never reached the chain. Finishing that change reuses it instead of
+/// piling up key files.
+fn unused_key(unlocked: &Unlocked, scheme: Scheme) -> Option<usize> {
+    let last = unlocked.keys.len() - 1;
+    (unlocked.change_open() && unlocked.keys[last].key.scheme() == scheme).then_some(last)
+}
+
+fn key_change_tx(ctx: &client::Context, current: &Wallet, new: &Wallet) -> Reply<Tx> {
+    let tx = with_fee(ctx, |fee| {
+        Tx::rotate_key(ctx.chain_id, &current.key, current.address, ctx.next_nonce, fee, &new.key, ctx.reveal_key).map_err(|e| e.to_string())
+    })?;
+    if tx.body.fee > ctx.balance {
+        return Err(format!(
+            "Not enough funds for the fee. Changing the key costs {} EPROOF and the balance is {}.",
+            format_coins(tx.body.fee),
+            format_coins(ctx.balance)
+        ));
+    }
+    Ok(tx)
+}
+
+/// Works out what moving the account to a new key of `scheme` would cost.
+/// Creates and sends nothing.
+fn quote_key_change_impl(app: &App, scheme: String) -> Reply<KeyChangeQuote> {
+    let scheme = Scheme::from_name(&scheme).ok_or("Unknown signature scheme.")?;
+    let mut inner = app.lock()?;
+    let Plan { ctx, active, .. } = plan(app, &mut inner)?;
+    let unlocked = inner.unlocked()?;
+    let reuse = unused_key(unlocked, scheme);
+    // The fee depends only on the sizes of the keys and signatures, which are
+    // fixed per scheme, so a throwaway key gives the real figure.
+    let stand_in;
+    let new = match reuse {
+        Some(index) => &unlocked.keys[index],
+        None => {
+            stand_in = Wallet::generate(scheme)?;
+            &stand_in
+        }
+    };
+    let tx = key_change_tx(&ctx, &unlocked.keys[active], new)?;
+    Ok(KeyChangeQuote {
+        from_scheme: unlocked.keys[active].key.scheme().name(),
+        to_scheme: scheme.name(),
+        fee: format_coins(tx.body.fee),
+        balance: format_coins(ctx.balance),
+        balance_after: format_coins(ctx.balance - tx.body.fee),
+        resumes: reuse.is_some(),
+    })
+}
+
+/// Moves the account to a new key of `scheme`. The address does not change.
+///
+/// The password is asked for again: it encrypts the new key's file, and it
+/// confirms that whoever is at the keyboard owns the wallet. `fee` is the fee
+/// the user was shown.
+fn change_key_impl(app: &App, scheme: String, password: String, fee: String) -> Reply<Sent> {
+    let password = Zeroizing::new(password);
+    let scheme = Scheme::from_name(&scheme).ok_or("Unknown signature scheme.")?;
+    let mut inner = app.lock()?;
+    let name = inner.unlocked()?.name.clone();
+    Wallet::load(&app.wallet_path(&name)?, &password).map_err(|e| {
+        if e.contains("wrong password") { "That password does not open this wallet. Nothing was changed.".to_string() } else { e }
+    })?;
+    let Plan { ctx, node, active } = plan(app, &mut inner)?;
+    let unlocked = inner.unlocked()?;
+    let reuse = unused_key(unlocked, scheme);
+    let fresh = match reuse {
+        Some(_) => None,
+        None => {
+            // The new key controls the same account, so it keeps the address.
+            let mut fresh = Wallet::generate(scheme)?;
+            fresh.address = unlocked.address;
+            Some(fresh)
+        }
+    };
+    let new = match (&fresh, reuse) {
+        (Some(fresh), _) => fresh,
+        (None, Some(index)) => &unlocked.keys[index],
+        (None, None) => return Err("internal error: no new key".into()),
+    };
+    let tx = key_change_tx(&ctx, &unlocked.keys[active], new)?;
+    if format_coins(tx.body.fee) != fee {
+        return Err("The fee changed since you reviewed this. Review it again.".into());
+    }
+    // Save the new key before announcing the change: the other way round, a
+    // crash in between would leave the account answering to a key that exists nowhere.
+    if let Some(fresh) = fresh {
+        let number = app.later_key_files(&name).last().map_or(2, |(n, _)| n + 1);
+        let path = app.wallets_dir().join(format!("{name}.key{number}.wallet.json"));
+        fresh.save_new(&path, &password, DEFAULT_KDF_ITERATIONS)?;
+        // Read it back: only a key that can be reopened may take over the account.
+        let saved = Wallet::load(&path, &password)?;
+        unlocked.digests.push(digest_of(&saved)?);
+        unlocked.keys.push(saved);
+    }
+    let id = tx.id().to_string();
+    match client::submit(node, &tx) {
+        Ok(_) => Ok(Sent { outcome: "sent", id, message: None }),
+        Err(CallError::Unknown(_)) => Ok(Sent {
+            outcome: "unknown",
+            id,
+            message: Some(
+                "Contact with the node was lost after the change was sent, so it may or may not go through. \
+                 The wallet holds both keys and will use whichever one the account answers to."
+                    .into(),
+            ),
+        }),
+        Err(other) => Err(format!(
+            "The change was not sent, and the account still uses its current key. You can try again. {}",
+            other.message()
+        )),
     }
 }
 
@@ -572,6 +822,16 @@ fn send_payment(app: State<'_, App>, to: String, amount: String, fee: String) ->
     send_payment_impl(&app, to, amount, fee)
 }
 
+#[tauri::command(async)]
+fn quote_key_change(app: State<'_, App>, scheme: String) -> Reply<KeyChangeQuote> {
+    quote_key_change_impl(&app, scheme)
+}
+
+#[tauri::command(async)]
+fn change_key(app: State<'_, App>, scheme: String, password: String, fee: String) -> Reply<Sent> {
+    change_key_impl(&app, scheme, password, fee)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -600,6 +860,8 @@ pub fn run() {
             overview,
             quote_payment,
             send_payment,
+            quote_key_change,
+            change_key,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Eonproof wallet");

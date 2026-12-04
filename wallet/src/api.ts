@@ -29,6 +29,9 @@ export type Overview = {
   chain_id: number;
   genesis: string;
   chain_scheme: string | null;
+  key_missing: boolean;
+  key_change: "none" | "pending" | "unfinished";
+  new_scheme: string | null;
   history: HistoryTx[] | null;
 };
 
@@ -41,6 +44,15 @@ export type Quote = {
   balance_after: string;
   size_bytes: number;
   first_payment: boolean;
+};
+
+export type KeyChangeQuote = {
+  from_scheme: string;
+  to_scheme: string;
+  fee: string;
+  balance: string;
+  balance_after: string;
+  resumes: boolean;
 };
 
 export type Sent = { outcome: "sent" | "unknown"; id: string; message: string | null };
@@ -62,6 +74,8 @@ export const api = {
   overview: () => invoke<Overview>("overview"),
   quotePayment: (to: string, amount: string) => invoke<Quote>("quote_payment", { to, amount }),
   sendPayment: (to: string, amount: string, fee: string) => invoke<Sent>("send_payment", { to, amount, fee }),
+  quoteKeyChange: (scheme: string) => invoke<KeyChangeQuote>("quote_key_change", { scheme }),
+  changeKey: (scheme: string, password: string, fee: string) => invoke<Sent>("change_key", { scheme, password, fee }),
 };
 
 /** Commands fail with a plain sentence meant for the user. */

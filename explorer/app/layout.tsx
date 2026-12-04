@@ -19,6 +19,18 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <header className="border-b border-line bg-card">
           <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center gap-x-8 gap-y-3 px-4 py-4">
             <Link href="/" className="flex items-baseline gap-2">
+              <svg viewBox="100 100 824 824" width="28" height="28" aria-hidden className="shrink-0 self-center">
+                <rect x="100" y="100" width="824" height="824" rx="184" fill="#1b1f3b" />
+                <path
+                  d="M322 512 H702 A190 190 0 1 0 634.1 657.5"
+                  fill="none"
+                  stroke="#5fcfbd"
+                  strokeWidth="64"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <circle cx="684" cy="593" r="22" fill="#f0b54a" />
+              </svg>
               <span className="font-display text-2xl font-extrabold tracking-tight">Eonproof</span>
               <span className="text-sm text-slate">explorer</span>
             </Link>

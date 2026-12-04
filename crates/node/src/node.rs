@@ -152,6 +152,10 @@ pub struct AccountInfo {
     pub next_nonce: u64,
     /// Scheme of the registered key, if the account has sent a transaction.
     pub key_scheme: Option<Scheme>,
+    /// Commitment to the registered key (`PublicKey::digest`). Unlike the
+    /// scheme, this tells two keys of the same scheme apart, so a wallet can
+    /// tell which of its keys the account answers to.
+    pub key_digest: Option<Hash32>,
     /// True once a key is registered on chain or a pending transaction will register one.
     pub key_known: bool,
 }
@@ -1565,6 +1569,7 @@ impl Node {
                     nonce: account.nonce,
                     next_nonce: self.mempool.next_nonce(&addr, state),
                     key_scheme: account.key.as_ref().map(|k| k.scheme()),
+                    key_digest: account.key.as_ref().map(|k| k.digest()),
                     key_known: account.key.is_some() || self.mempool.has_pending(&addr),
                 });
             }

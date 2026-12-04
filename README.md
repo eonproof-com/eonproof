@@ -108,8 +108,9 @@ anything else. See [`explorer/README.md`](explorer/README.md) for deployment.
 ## Desktop wallet
 
 [`wallet/`](wallet/) is a desktop application (Tauri: a Rust core with a
-TypeScript interface) for creating a wallet, checking its balance and sending
-and receiving EPROOF. Keys stay in the Rust side, encrypted on disk; the
+TypeScript interface) for creating a wallet, checking its balance, sending and
+receiving EPROOF, and moving the account to a different signature scheme. It
+builds for macOS, Windows and Linux. Keys stay in the Rust side, encrypted on disk; the
 interface never sees them. It reads the same wallet files as the command line.
 See [`wallet/README.md`](wallet/README.md).
 

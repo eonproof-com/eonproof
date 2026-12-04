@@ -115,9 +115,28 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
   );
 }
 
+/** The Eonproof mark: an "e" drawn in one stroke, with a dot in its opening. */
+export function Mark({ size = 28 }: { size?: number }) {
+  return (
+    <svg viewBox="100 100 824 824" width={size} height={size} aria-hidden className="shrink-0 self-center">
+      <rect x="100" y="100" width="824" height="824" rx="184" fill="#1b1f3b" />
+      <path
+        d="M322 512 H702 A190 190 0 1 0 634.1 657.5"
+        fill="none"
+        stroke="#5fcfbd"
+        strokeWidth="64"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="684" cy="593" r="22" fill="#f0b54a" />
+    </svg>
+  );
+}
+
 export function Wordmark() {
   return (
     <span className="flex items-baseline gap-2">
+      <Mark />
       <span className="font-display text-2xl font-extrabold tracking-tight">Eonproof</span>
       <span className="text-sm text-slate">wallet</span>
     </span>

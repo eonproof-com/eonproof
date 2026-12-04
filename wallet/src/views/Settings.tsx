@@ -1,5 +1,16 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, message, shorten, type Overview, type Session, type Settings } from "../api";
+import {
+  api,
+  message,
+  shorten,
+  TICKER,
+  type KeyChangeQuote,
+  type Overview,
+  type SchemeInfo,
+  type Sent,
+  type Session,
+  type Settings,
+} from "../api";
 import { Alert, Button, Card, CopyButton, Field, SchemeBadge } from "../ui";
 
 export function SettingsView({ session, overview, onChanged }: { session: Session; overview: Overview | null; onChanged: () => void }) {
@@ -54,6 +65,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
             <p className="text-slate">Signs with</p>
             <SchemeBadge name={session.scheme} />
           </div>
+          <KeyChange session={session} overview={overview} onChanged={onChanged} />
           <div>
             <p className="text-slate">Wallet files are kept in</p>
             <p className="selectable font-mono text-xs break-all">{folder}</p>
@@ -137,6 +149,185 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
       </section>
 
       <p className="text-sm text-slate">The wallet locks itself after 10 minutes without activity.</p>
+    </div>
+  );
+}
+
+/** Moving the account to a new signing key: choose, review, confirm with the password. */
+function KeyChange({ session, overview, onChanged }: { session: Session; overview: Overview | null; onChanged: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [schemes, setSchemes] = useState<SchemeInfo[]>([]);
+  const [scheme, setScheme] = useState("");
+  const [quote, setQuote] = useState<KeyChangeQuote | null>(null);
+  const [password, setPassword] = useState("");
+  const [sent, setSent] = useState<Sent | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const unfinished = overview?.key_change === "unfinished" ? overview.new_scheme : null;
+
+  useEffect(() => {
+    api.schemes().then(setSchemes);
+  }, []);
+
+  const start = () => {
+    setScheme(unfinished ?? schemes.find((s) => s.recommended)?.name ?? schemes[0]?.name ?? "");
+    setQuote(null);
+    setSent(null);
+    setError(null);
+    setPassword("");
+    setOpen(true);
+  };
+
+  const close = () => {
+    setOpen(false);
+    setPassword("");
+  };
+
+  const review = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setQuote(await api.quoteKeyChange(scheme));
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirm = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!quote) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setSent(await api.changeKey(quote.to_scheme, password, quote.fee));
+      onChanged();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+      setPassword("");
+    }
+  };
+
+  if (!open) {
+    return (
+      <div className="border-t border-line pt-4">
+        <p className="mb-3 text-slate">
+          You can move this account to a different signature scheme at any time, for example if one is ever weakened.
+          Your address and balance stay the same.
+        </p>
+        {overview?.key_change === "pending" ? (
+          <Alert tone="caution">A change to {overview.new_scheme} is waiting for a block.</Alert>
+        ) : (
+          <Button variant="quiet" onClick={start} disabled={!overview?.connected || overview.key_missing}>
+            {unfinished ? "Finish changing the signature scheme…" : "Change signature scheme…"}
+          </Button>
+        )}
+      </div>
+    );
+  }
+
+  if (sent) {
+    return (
+      <div className="space-y-3 border-t border-line pt-4">
+        {sent.outcome === "sent" ? (
+          <Alert tone="ok">
+            The change is on its way and takes effect once a block confirms it, usually within a few minutes. Your
+            address is the same.
+          </Alert>
+        ) : (
+          <Alert tone="caution">{sent.message}</Alert>
+        )}
+        <Alert tone="caution">
+          A new key file was added to the wallet folder. Back the folder up again now: an older backup does not
+          contain the new key and will not be able to spend from this account.
+        </Alert>
+        <Button variant="quiet" onClick={close}>
+          Done
+        </Button>
+      </div>
+    );
+  }
+
+  if (quote) {
+    return (
+      <form onSubmit={confirm} className="space-y-4 border-t border-line pt-4">
+        <h3 className="font-display text-base font-bold">Review the change</h3>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-8 gap-y-2">
+          <dt className="text-slate">From</dt>
+          <dd>
+            <SchemeBadge name={quote.from_scheme} />
+          </dd>
+          <dt className="text-slate">To</dt>
+          <dd>
+            <SchemeBadge name={quote.to_scheme} />
+          </dd>
+          <dt className="text-slate">Network fee</dt>
+          <dd className="font-mono tabular-nums">
+            {quote.fee} {TICKER}
+          </dd>
+          <dt className="text-slate">Address</dt>
+          <dd>Stays the same</dd>
+        </dl>
+        <p className="text-slate">
+          {quote.resumes
+            ? "This finishes the change you started earlier, using the key that was saved then."
+            : "A new key is created and saved in the wallet folder, encrypted with the same password."}{" "}
+          Once a block confirms the change, the old key can no longer sign for this account.
+        </p>
+        <Field
+          label="Password, to confirm"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          autoFocus
+          error={error}
+        />
+        <div className="flex gap-3">
+          <Button type="submit" disabled={busy || password.length === 0}>
+            {busy ? "Signing and sending…" : "Change signature scheme"}
+          </Button>
+          <Button type="button" variant="quiet" disabled={busy} onClick={close}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+    );
+  }
+
+  const chosen = schemes.find((s) => s.name === scheme);
+  return (
+    <div className="space-y-4 border-t border-line pt-4">
+      <h3 className="font-display text-base font-bold">Change signature scheme</h3>
+      <label className="block">
+        <span className="mb-1.5 block font-medium">New scheme</span>
+        <select
+          value={scheme}
+          onChange={(e) => setScheme(e.target.value)}
+          className="w-full rounded-lg border border-line bg-card px-3 py-2.5"
+        >
+          {schemes.map((s) => (
+            <option key={s.name} value={s.name}>
+              {s.name}
+              {s.recommended ? " (recommended)" : ""}
+              {s.name === session.scheme ? " (current scheme, new key)" : ""}
+            </option>
+          ))}
+        </select>
+        {chosen && <span className="mt-2 block text-slate">{chosen.note}</span>}
+      </label>
+      {error && <Alert>{error}</Alert>}
+      <div className="flex gap-3">
+        <Button onClick={review} disabled={busy || !scheme}>
+          {busy ? "Preparing…" : "Review change"}
+        </Button>
+        <Button variant="quiet" disabled={busy} onClick={close}>
+          Cancel
+        </Button>
+      </div>
     </div>
   );
 }

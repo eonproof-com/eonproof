@@ -135,6 +135,7 @@ export default function App() {
 
       <footer className="border-t border-line bg-card">
         <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-x-4 px-6 py-2 text-xs text-slate">
+          <span className="font-semibold text-amber">Experimental · use at your own risk</span>
           {overview === null ? (
             <span>Contacting the node…</span>
           ) : overview.connected ? (
