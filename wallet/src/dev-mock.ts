@@ -1,0 +1,61 @@
+// Development only: lets the interface run in an ordinary browser (`npm run
+// dev`) with made-up data, so screens can be designed without the app shell.
+// It is loaded only in development builds outside the app; see main.tsx.
+import { mockIPC } from "@tauri-apps/api/mocks";
+
+const address = "ep7e247687124bcb5716653ecb3e9ebd309eca146fec7ab7ebab3775946d197b35deeb3fc9";
+const friend = "epa6e88fad1968dee8870a8a0d5629b0200c07ecaa5d15584fcde185d30bdfbbc5de7b30b0";
+let open = false;
+const session = { name: "Main", address, scheme: "hybrid-ed25519-ml-dsa-65", locks_in_secs: 600 };
+const now = Math.floor(Date.now() / 1000);
+
+mockIPC((command, args) => {
+  const a = args as Record<string, string>;
+  switch (command) {
+    case "schemes":
+      return [
+        { name: "hybrid-ed25519-ml-dsa-65", note: "Recommended. Two signatures on every payment; safe unless both kinds of mathematics are broken.", recommended: true },
+        { name: "ml-dsa-65", note: "Lattice-based, NIST security category 3.", recommended: false },
+        { name: "slh-dsa-shake-192s", note: "Hash-based, the most conservative choice. Larger fees and slower to sign.", recommended: false },
+      ];
+    case "list_wallets":
+      return [{ name: "Main", address, scheme: session.scheme }];
+    case "wallet_folder":
+      return "/Users/you/Library/Application Support/org.eonproof.wallet/wallets";
+    case "unlock":
+      if (a.password !== "demo") throw "That password does not open this wallet.";
+      open = true;
+      return session;
+    case "create_wallet":
+      open = true;
+      return session;
+    case "lock_wallet":
+      open = false;
+      return null;
+    case "session":
+      return open ? session : null;
+    case "activity":
+      return null;
+    case "get_settings":
+    case "set_settings":
+    case "forget_network":
+      return { node: "127.0.0.1:8645", explorer: "127.0.0.1:8646", network: { genesis: "5e97806f55486abe09a441561d70948b4d818c7d4992ff619cb19057c32fea7e", chain_id: 2005440426 } };
+    case "check_address":
+      return /^ep[0-9a-f]{72}$/.test(a.address.trim());
+    case "overview":
+      return {
+        connected: true, problem: null, balance: "1284.49994543", pending: 1, height: 48211, peers: 6, chain_id: 2005440426,
+        genesis: "5e97806f55486abe", chain_scheme: session.scheme,
+        history: [
+          { id: "a1".repeat(32), type: "transfer", from: friend, to: address, amount_coins: "250", new_scheme: null, fee_coins: "0.00003541", block_height: 48190, timestamp: now - 2400 },
+          { id: "b2".repeat(32), type: "transfer", from: address, to: friend, amount_coins: "12.5", new_scheme: null, fee_coins: "0.00005457", block_height: 47112, timestamp: now - 90000 },
+          { id: "c3".repeat(32), type: "rotate_key", from: address, to: null, amount_coins: null, new_scheme: "hybrid-ed25519-ml-dsa-65", fee_coins: "0.00019709", block_height: 40021, timestamp: now - 900000 },
+        ],
+      };
+    case "quote_payment":
+      return { to: a.to.trim(), amount: a.amount, fee: "0.00003541", total: (Number(a.amount) + 0.00003541).toFixed(8), balance: "1284.49994543", balance_after: (1284.49994543 - Number(a.amount) - 0.00003541).toFixed(8), size_bytes: 3541, first_payment: false };
+    case "send_payment":
+      return { outcome: "sent", id: "d4".repeat(32), message: null };
+  }
+  throw `unknown command ${command}`;
+});

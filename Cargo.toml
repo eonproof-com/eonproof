@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/node"]
+# The desktop wallet is its own workspace: it pulls in the Tauri dependency
+# tree, which the node and consensus crates should not share a lock file with.
+exclude = ["wallet/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

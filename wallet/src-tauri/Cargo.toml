@@ -1,0 +1,31 @@
+[package]
+name = "eonproof-wallet"
+version = "0.1.0"
+description = "Eonproof desktop wallet"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[lib]
+# The `_lib` suffix keeps the library name distinct from the binary name,
+# which matters on Windows (https://github.com/rust-lang/cargo/issues/8519).
+name = "eonproof_wallet_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1.9"
+eonproof = { path = "../../crates/node" }
+eonproof-core = { path = "../../crates/core" }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+overflow-checks = true

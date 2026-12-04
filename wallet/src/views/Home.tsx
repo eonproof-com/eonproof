@@ -1,0 +1,111 @@
+import type { Tab } from "../App";
+import { coins, group, shorten, TICKER, when, type HistoryTx, type Overview, type Session } from "../api";
+import { Alert, Button, Card, SchemeBadge } from "../ui";
+
+export function Home({ session, overview, go }: { session: Session; overview: Overview | null; go: (tab: Tab) => void }) {
+  const offline = overview !== null && !overview.connected;
+  const rotated = overview?.chain_scheme && overview.chain_scheme !== session.scheme;
+
+  return (
+    <div className="space-y-6">
+      {offline && (
+        <Alert>
+          {overview.problem} The balance cannot be shown until a node answers. Check the node address in Settings.
+        </Alert>
+      )}
+      {rotated && (
+        <Alert>
+          This account now signs with a different key ({overview?.chain_scheme}). This wallet file holds the old key and
+          can no longer send payments. Open the wallet file that was created when the key was changed.
+        </Alert>
+      )}
+
+      <Card className="p-6 sm:p-8">
+        <p className="text-sm text-slate">Balance</p>
+        <p className="selectable mt-1 font-display text-5xl font-extrabold tracking-tight tabular-nums">
+          {overview?.connected ? coins(overview.balance) : "–"}
+          <span className="ml-3 text-xl font-semibold text-slate">{TICKER}</span>
+        </p>
+        {overview?.connected && overview.pending > 0 && (
+          <p className="mt-2 text-sm text-amber">
+            {overview.pending === 1 ? "1 payment is" : `${overview.pending} payments are`} waiting for a block. The
+            balance updates when {overview.pending === 1 ? "it is" : "they are"} confirmed.
+          </p>
+        )}
+        <div className="mt-6 flex flex-wrap gap-3">
+          <Button onClick={() => go("send")} disabled={!overview?.connected}>
+            Send
+          </Button>
+          <Button variant="quiet" onClick={() => go("receive")}>
+            Receive
+          </Button>
+        </div>
+        <div className="mt-6 border-t border-line pt-4 text-sm">
+          <span className="text-slate">Signs with </span>
+          <SchemeBadge name={session.scheme} />
+        </div>
+      </Card>
+
+      <section>
+        <h2 className="mb-3 font-display text-lg font-bold">Activity</h2>
+        {overview?.history == null ? (
+          <p className="text-sm text-slate">
+            Past payments are listed when an explorer address is set in Settings. Your balance does not depend on it.
+          </p>
+        ) : overview.history.length === 0 ? (
+          <p className="text-sm text-slate">No payments yet. Share your address from Receive to get your first coins.</p>
+        ) : (
+          <Card>
+            <ul className="divide-y divide-line">
+              {overview.history.map((tx) => (
+                <Row key={tx.id} tx={tx} me={session.address} />
+              ))}
+            </ul>
+          </Card>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function Row({ tx, me }: { tx: HistoryTx; me: string }) {
+  const sent = tx.from === me;
+  const toSelf = sent && tx.to === me;
+  let title: string;
+  let detail: string;
+  let amount: string | null = null;
+  if (tx.type === "rotate_key") {
+    title = "Signing key changed";
+    detail = `New key: ${tx.new_scheme ?? ""}`;
+  } else if (toSelf) {
+    title = "Sent to yourself";
+    detail = "Only the fee left the account";
+  } else if (sent) {
+    title = "Sent";
+    detail = `To ${shorten(tx.to ?? "", 12, 8)}`;
+    amount = `−${coins(tx.amount_coins ?? "0")}`;
+  } else {
+    title = "Received";
+    detail = `From ${shorten(tx.from, 12, 8)}`;
+    amount = `+${coins(tx.amount_coins ?? "0")}`;
+  }
+  return (
+    <li className="flex items-center justify-between gap-4 px-4 py-3">
+      <div className="min-w-0">
+        <div className="font-semibold">{title}</div>
+        <div className="truncate font-mono text-xs text-slate">{detail}</div>
+      </div>
+      <div className="shrink-0 text-right">
+        {amount && (
+          <div className={`font-mono text-sm font-semibold tabular-nums ${sent ? "" : "text-verdigris"}`}>
+            {amount} <span className="font-sans text-xs font-normal text-slate">{TICKER}</span>
+          </div>
+        )}
+        <div className="text-xs text-slate">
+          {when(tx.timestamp)} · block {group(tx.block_height)}
+          {sent && ` · fee ${tx.fee_coins}`}
+        </div>
+      </div>
+    </li>
+  );
+}

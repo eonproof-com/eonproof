@@ -1,0 +1,162 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, group, type Overview, type Session } from "./api";
+import { Button, Wordmark } from "./ui";
+import { Gate } from "./views/Gate";
+import { Home } from "./views/Home";
+import { Receive } from "./views/Receive";
+import { Send } from "./views/Send";
+import { SettingsView } from "./views/Settings";
+
+type Tab = "home" | "send" | "receive" | "settings";
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: "home", label: "Balance" },
+  { id: "send", label: "Send" },
+  { id: "receive", label: "Receive" },
+  { id: "settings", label: "Settings" },
+];
+
+export default function App() {
+  const [session, setSession] = useState<Session | null | undefined>(undefined);
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [tab, setTab] = useState<Tab>("home");
+  const [autoLocked, setAutoLocked] = useState(false);
+  const wasOpen = useRef(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      setOverview(await api.overview());
+    } catch {
+      // The wallet locked between polls; the session check below picks that up.
+    }
+  }, []);
+
+  // Ask the trusted side whether a wallet is open. It enforces the idle lock.
+  useEffect(() => {
+    const check = async () => {
+      const current = await api.session().catch(() => null);
+      if (!current && wasOpen.current) {
+        setAutoLocked(true);
+        setOverview(null);
+        setTab("home");
+      }
+      wasOpen.current = current !== null;
+      setSession(current);
+    };
+    check();
+    const timer = setInterval(check, 5000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // While a wallet is open, keep its balance current.
+  const open = session?.address;
+  useEffect(() => {
+    if (!open) return;
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => clearInterval(timer);
+  }, [open, refresh]);
+
+  // Tell the trusted side when the user is active, at most every 20 seconds.
+  useEffect(() => {
+    let last = 0;
+    const note = () => {
+      const now = Date.now();
+      if (now - last > 20_000) {
+        last = now;
+        api.activity().catch(() => {});
+      }
+    };
+    window.addEventListener("pointerdown", note);
+    window.addEventListener("keydown", note);
+    return () => {
+      window.removeEventListener("pointerdown", note);
+      window.removeEventListener("keydown", note);
+    };
+  }, []);
+
+  if (session === undefined) return null;
+
+  if (session === null) {
+    return (
+      <Gate
+        notice={autoLocked ? "The wallet locked itself after 10 minutes without activity." : null}
+        onOpen={(opened) => {
+          wasOpen.current = true;
+          setAutoLocked(false);
+          setSession(opened);
+        }}
+      />
+    );
+  }
+
+  const lock = async () => {
+    await api.lock().catch(() => {});
+    wasOpen.current = false;
+    setOverview(null);
+    setTab("home");
+    setSession(null);
+  };
+
+  return (
+    <div className="flex h-full flex-col">
+      <header className="border-b border-line bg-card">
+        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-x-6 gap-y-2 px-6 py-3">
+          <Wordmark />
+          <nav className="flex flex-1 gap-1" aria-label="Sections">
+            {TABS.map((item) => (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                aria-current={tab === item.id ? "page" : undefined}
+                className={`rounded-lg px-3 py-2 text-sm font-semibold ${
+                  tab === item.id ? "bg-tint text-verdigris" : "text-slate hover:text-ink"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+          <span className="text-sm text-slate">{session.name}</span>
+          <Button variant="quiet" onClick={lock}>
+            Lock
+          </Button>
+        </div>
+      </header>
+
+      <main className="flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-4xl px-6 py-8">
+          {tab === "home" && <Home session={session} overview={overview} go={setTab} />}
+          {tab === "send" && <Send overview={overview} onSent={refresh} go={setTab} />}
+          {tab === "receive" && <Receive session={session} />}
+          {tab === "settings" && <SettingsView session={session} overview={overview} onChanged={refresh} />}
+        </div>
+      </main>
+
+      <footer className="border-t border-line bg-card">
+        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-x-4 px-6 py-2 text-xs text-slate">
+          {overview === null ? (
+            <span>Contacting the node…</span>
+          ) : overview.connected ? (
+            <>
+              <span className="flex items-center gap-1.5">
+                <i className="h-2 w-2 rounded-full bg-verdigris" /> Connected
+              </span>
+              <span>Block {group(overview.height)}</span>
+              <span>
+                {overview.peers} {overview.peers === 1 ? "peer" : "peers"}
+              </span>
+              <span>Chain id {overview.chain_id}</span>
+            </>
+          ) : (
+            <span className="flex items-center gap-1.5 text-danger">
+              <i className="h-2 w-2 rounded-full bg-danger" /> {overview.problem}
+            </span>
+          )}
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+export type { Tab };

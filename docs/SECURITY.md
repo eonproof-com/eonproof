@@ -300,6 +300,12 @@ These are understood properties of the current design, not undiscovered bugs.
   rule at its real value of 500, and reorganisations between live nodes with
   maturity on. A reorganisation deeper than the maturity period can still
   undo spent rewards, as in Bitcoin.
+- **The desktop wallet has not been independently reviewed.** It was built
+  after every review round recorded here. Its trusted side has tests against
+  real nodes (wallet lifecycle, idle lock, a full payment, and refusal to sign
+  for a node on another network), and its interface has no file, shell or
+  network permissions, but nobody independent has attacked it, and it brings
+  the Tauri dependency tree with it. Test networks only for now.
 - **The fair launch is a policy of `init`, not a consensus rule.** `init`
   refuses a genesis allocation on a standard network, but a hand-written
   chain file with one is a valid (different) network. Anyone can check a
@@ -350,6 +356,7 @@ is a consensus change.
 - [ ] Continuous integration also running the test that checks signatures
       against a live OpenSSL (`--include-ignored`; needs Node.js with OpenSSL 3.5).
 - [ ] Independent review of the block explorer.
+- [ ] Independent review of the desktop wallet, and signed release builds.
 - [ ] Persistent state database, snapshots, and bounded memory.
 - [ ] Peer discovery and more diverse peer selection.
 - [ ] Cost-based rate limiting of peer requests.

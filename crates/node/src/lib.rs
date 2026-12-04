@@ -1,6 +1,7 @@
 //! The eonproof node: peer-to-peer networking, block storage, wallet files and
 //! the local HTTP interface, built around the consensus core.
 
+pub mod client;
 pub mod explorer;
 pub mod node;
 pub mod protocol;

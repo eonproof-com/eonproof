@@ -104,8 +104,18 @@ to the node. The same listener also serves a plain, script-free HTML explorer
 at its root, useful when you just want to look at a node without running
 anything else. See [`explorer/README.md`](explorer/README.md) for deployment.
 
-There is no graphical wallet yet. Wallets are created and used with the
-command line below.
+
+## Desktop wallet
+
+[`wallet/`](wallet/) is a desktop application (Tauri: a Rust core with a
+TypeScript interface) for creating a wallet, checking its balance and sending
+and receiving EPROOF. Keys stay in the Rust side, encrypted on disk; the
+interface never sees them. It reads the same wallet files as the command line.
+See [`wallet/README.md`](wallet/README.md).
+
+```sh
+cd wallet && npm install && npm run tauri dev
+```
 
 ## Commands
 
@@ -128,11 +138,13 @@ environment variable for scripting.
 crates/core   Consensus rules. No I/O, no threads, no clocks; deterministic.
               codec, hash, sig, tx, state, block, chain, mempool, miner, params
 crates/node   Networking, storage, wallet files, HTTP interface, CLI.
-              transport, protocol, node, store, wallet, rpc, explorer, spec, main
+              transport, protocol, node, store, wallet, client, rpc, explorer,
+              spec, main
 docs/         RESEARCH.md   why these algorithms; state of the field
               DESIGN.md     the protocol, precisely
               SECURITY.md   threat model, review findings, known limits,
                             and what remains before real use
+wallet/       The desktop wallet (Tauri). Its own Cargo workspace.
 explorer/     The block explorer web application (Next.js, TypeScript,
               Tailwind). Talks to a node's read-only explorer API.
 tools/vectors Scripts that regenerate the signature test vectors from

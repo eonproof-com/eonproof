@@ -53,3 +53,22 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+
+  wallet-interface:
+    name: wallet interface (type-check and build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: wallet
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: wallet/package-lock.json
+      - run: npm ci
+      - run: npm run build

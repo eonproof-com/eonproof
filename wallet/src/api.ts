@@ -1,0 +1,121 @@
+import { invoke } from "@tauri-apps/api/core";
+
+/** Typed access to the wallet's Rust side. Keys never cross this boundary. */
+
+export type SchemeInfo = { name: string; note: string; recommended: boolean };
+export type WalletEntry = { name: string; address: string; scheme: string };
+export type Session = { name: string; address: string; scheme: string; locks_in_secs: number };
+export type Settings = { node: string; explorer: string; network: { genesis: string; chain_id: number } | null };
+
+export type HistoryTx = {
+  id: string;
+  type: "transfer" | "rotate_key";
+  from: string;
+  to: string | null;
+  amount_coins: string | null;
+  new_scheme: string | null;
+  fee_coins: string;
+  block_height: number;
+  timestamp: number;
+};
+
+export type Overview = {
+  connected: boolean;
+  problem: string | null;
+  balance: string;
+  pending: number;
+  height: number;
+  peers: number;
+  chain_id: number;
+  genesis: string;
+  chain_scheme: string | null;
+  history: HistoryTx[] | null;
+};
+
+export type Quote = {
+  to: string;
+  amount: string;
+  fee: string;
+  total: string;
+  balance: string;
+  balance_after: string;
+  size_bytes: number;
+  first_payment: boolean;
+};
+
+export type Sent = { outcome: "sent" | "unknown"; id: string; message: string | null };
+
+export const api = {
+  schemes: () => invoke<SchemeInfo[]>("schemes"),
+  listWallets: () => invoke<WalletEntry[]>("list_wallets"),
+  walletFolder: () => invoke<string>("wallet_folder"),
+  createWallet: (name: string, password: string, scheme: string) =>
+    invoke<Session>("create_wallet", { name, password, scheme }),
+  unlock: (name: string, password: string) => invoke<Session>("unlock", { name, password }),
+  lock: () => invoke<void>("lock_wallet"),
+  session: () => invoke<Session | null>("session"),
+  activity: () => invoke<void>("activity"),
+  getSettings: () => invoke<Settings>("get_settings"),
+  setSettings: (node: string, explorer: string) => invoke<Settings>("set_settings", { node, explorer }),
+  forgetNetwork: () => invoke<Settings>("forget_network"),
+  checkAddress: (address: string) => invoke<boolean>("check_address", { address }),
+  overview: () => invoke<Overview>("overview"),
+  quotePayment: (to: string, amount: string) => invoke<Quote>("quote_payment", { to, amount }),
+  sendPayment: (to: string, amount: string, fee: string) => invoke<Sent>("send_payment", { to, amount, fee }),
+};
+
+/** Commands fail with a plain sentence meant for the user. */
+export function message(error: unknown): string {
+  return typeof error === "string" ? error : "Something went wrong. Try again.";
+}
+
+export const TICKER = "EPROOF";
+
+/** Groups the whole part of a decimal amount in threes. */
+export function coins(amount: string): string {
+  const [whole, fraction] = amount.split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return fraction ? `${grouped}.${fraction}` : grouped;
+}
+
+export function group(n: number): string {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+export function shorten(text: string, head = 10, tail = 8): string {
+  return text.length <= head + tail + 1 ? text : `${text.slice(0, head)}…${text.slice(-tail)}`;
+}
+
+/** Splits an address into groups of four so two can be compared by eye. */
+export function chunks(address: string): string[] {
+  return address.match(/.{1,4}/g) ?? [address];
+}
+
+export function when(timestamp: number): string {
+  const seconds = Math.max(0, Math.floor(Date.now() / 1000) - timestamp);
+  if (seconds < 90) return "just now";
+  if (seconds < 5400) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 172800) return `${Math.floor(seconds / 3600)} h ago`;
+  return new Date(timestamp * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+const SCHEMES: Record<string, { label: string; parts: ("classical" | "lattice" | "hash")[] }> = {
+  "hybrid-ed25519-ml-dsa-65": { label: "Hybrid Ed25519 + ML-DSA-65", parts: ["classical", "lattice"] },
+  "ml-dsa-65": { label: "ML-DSA-65", parts: ["lattice"] },
+  "ml-dsa-87": { label: "ML-DSA-87", parts: ["lattice"] },
+  "slh-dsa-shake-192s": { label: "SLH-DSA-SHAKE-192s", parts: ["hash"] },
+  "slh-dsa-shake-256s": { label: "SLH-DSA-SHAKE-256s", parts: ["hash"] },
+};
+
+export function scheme(name: string) {
+  return SCHEMES[name] ?? { label: name, parts: [] };
+}
+
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}

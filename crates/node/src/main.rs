@@ -1,5 +1,6 @@
 //! `eonproof` command-line tool: run a node, manage wallets, send coins.
 
+use eonproof::client::{self, CallError, Context, call, submit};
 use eonproof::explorer;
 use eonproof::node::{self, NodeConfig, PeerAddr, unix_now};
 use eonproof::rpc::{self, format_coins, parse_coins};
@@ -9,10 +10,8 @@ use eonproof_core::hash::Hash32;
 use eonproof_core::params::{COIN, ChainParams};
 use eonproof_core::sig::{Address, Scheme};
 use eonproof_core::tx::Tx;
-use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -129,65 +128,10 @@ fn parse_addr(text: &str, what: &str) -> Result<SocketAddr, String> {
     text.parse().map_err(|_| format!("{what} '{text}' is not a valid IP:PORT address"))
 }
 
-// ----------------------------------------------------------------- HTTP client
-
-/// Why a request to the node failed. The distinction matters for anything
-/// that changes state: only `NotSent` and `Rejected` mean nothing happened.
-enum CallError {
-    /// The request never reached the node.
-    NotSent(String),
-    /// The node answered and refused.
-    Rejected(String),
-    /// The request was sent but no definite answer came back. It may still take effect.
-    Unknown(String),
-}
-
-impl CallError {
-    fn message(self) -> String {
-        match self {
-            CallError::NotSent(m) | CallError::Rejected(m) | CallError::Unknown(m) => m,
-        }
-    }
-}
-
-/// Minimal HTTP client for talking to a local node.
-fn call_checked(rpc: SocketAddr, method: &str, path: &str, body: &str) -> Result<Value, CallError> {
-    let mut stream = TcpStream::connect_timeout(&rpc, Duration::from_secs(5)).map_err(|e| {
-        CallError::NotSent(format!("cannot reach a node at {rpc}: {e}\nIs one running? Start it with `eonproof node`."))
-    })?;
-    let unknown = |e: String| CallError::Unknown(format!("lost contact with the node at {rpc}: {e}"));
-    stream.set_read_timeout(Some(Duration::from_secs(60))).map_err(|e| CallError::NotSent(e.to_string()))?;
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {rpc}\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(request.as_bytes()).map_err(|e| unknown(e.to_string()))?;
-    let mut response = Vec::new();
-    stream.read_to_end(&mut response).map_err(|e| unknown(e.to_string()))?;
-    let text = String::from_utf8_lossy(&response);
-    let malformed = || unknown("malformed response".to_string());
-    let (head, payload) = text.split_once("\r\n\r\n").ok_or_else(malformed)?;
-    let status: u16 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(malformed)?;
-    let value: Value = serde_json::from_str(payload.trim()).map_err(|_| malformed())?;
-    let error = || value["error"].as_str().unwrap_or("request failed").to_string();
-    match status {
-        200 => Ok(value),
-        // The node was reached but could not say what happened to the request.
-        500..=599 => Err(CallError::Unknown(error())),
-        _ => Err(CallError::Rejected(error())),
-    }
-}
-
-fn call(rpc: SocketAddr, method: &str, path: &str, body: &str) -> Result<Value, String> {
-    call_checked(rpc, method, path, body).map_err(CallError::message)
-}
+// ------------------------------------------------------------- node client
 
 fn rpc_addr(args: &Args) -> Result<SocketAddr, String> {
     parse_addr(args.get("rpc").unwrap_or(DEFAULT_RPC), "--rpc")
-}
-
-fn field_u64(value: &Value, name: &str) -> Result<u64, String> {
-    value[name].as_u64().ok_or_else(|| format!("node response is missing '{name}'"))
 }
 
 // -------------------------------------------------------------------- commands
@@ -412,76 +356,31 @@ fn cmd_block(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-/// What a wallet needs to know from the node before it can sign.
-struct Context {
-    chain_id: u32,
-    min_fee_per_byte: u64,
-    balance: u64,
-    next_nonce: u64,
-    reveal_key: bool,
-}
-
+/// Asks the node what the wallet needs before signing. With --chain the
+/// node's network is checked against a chain file the user trusts.
 fn fetch_context(args: &Args, rpc: SocketAddr, wallet: &Wallet) -> Result<Context, String> {
-    let status = call(rpc, "GET", "/status", "")?;
-    // The node tells the wallet which network it is signing for. With --chain
-    // the wallet checks that against a file the user trusts.
-    if let Some(path) = args.get("chain") {
-        let params = ChainSpec::load(&PathBuf::from(path))?.to_params()?;
-        let genesis = eonproof_core::chain::genesis_block(&params).0.hash().to_hex();
-        if status["genesis"].as_str() != Some(genesis.as_str()) || status["chain_id"].as_u64() != Some(u64::from(params.chain_id)) {
-            return Err(format!("the node at {rpc} is not on the network described by {path}; nothing was signed"));
+    let expected = match args.get("chain") {
+        None => None,
+        Some(path) => {
+            let params = ChainSpec::load(&PathBuf::from(path))?.to_params()?;
+            Some((eonproof_core::chain::genesis_block(&params).0.hash().to_hex(), params.chain_id))
         }
-    }
-    let account = call(rpc, "GET", &format!("/account/{}", wallet.address), "")?;
-    if let Some(registered) = account["key_scheme"].as_str() {
-        if registered != wallet.key.scheme().name() {
-            return Err(format!(
-                "this account's key was rotated to scheme {registered}; this wallet file holds an older {} key",
-                wallet.key.scheme().name()
-            ));
-        }
-    }
-    Ok(Context {
-        chain_id: u32::try_from(field_u64(&status, "chain_id")?).map_err(|_| "bad chain id from node")?,
-        min_fee_per_byte: field_u64(&status, "min_fee_per_byte")?,
-        balance: field_u64(&account, "balance")?,
-        next_nonce: field_u64(&account, "next_nonce")?,
-        reveal_key: !account["key_known"].as_bool().unwrap_or(false),
-    })
+    };
+    client::fetch_context(rpc, wallet, expected.as_ref().map(|(genesis, id)| (genesis.as_str(), *id)))
 }
 
-/// Builds the transaction once to learn its size, then again with the fee.
+/// Chooses the fee from --fee and --max-fee, defaulting to the network minimum
+/// under a ceiling of one coin.
 fn with_fee(args: &Args, ctx: &Context, build: impl Fn(u64) -> Result<Tx, String>) -> Result<Tx, String> {
-    let minimum = ctx.min_fee_per_byte.saturating_mul(build(0)?.encoded_len() as u64);
-    // A ceiling on what gets signed, so a misconfigured or dishonest node
-    // cannot talk the wallet into paying an absurd fee.
     let ceiling = match args.get("max-fee") {
         Some(text) => parse_coins(text)?,
         None => COIN,
     };
-    if minimum > ceiling {
-        return Err(format!(
-            "the node says the minimum fee is {} EPROOF, above the limit of {} EPROOF; pass --max-fee to allow it",
-            format_coins(minimum),
-            format_coins(ceiling)
-        ));
-    }
-    let fee = match args.get("fee") {
-        None => minimum,
-        Some(text) => {
-            let fee = parse_coins(text)?;
-            if fee < minimum {
-                return Err(format!("--fee is below the network minimum of {} EPROOF for this transaction", format_coins(minimum)));
-            }
-            fee
-        }
+    let explicit = match args.get("fee") {
+        Some(text) => Some(parse_coins(text)?),
+        None => None,
     };
-    build(fee)
-}
-
-fn submit(rpc: SocketAddr, tx: &Tx) -> Result<String, CallError> {
-    let reply = call_checked(rpc, "POST", "/tx", &rpc::tx_to_hex(tx))?;
-    Ok(reply["id"].as_str().unwrap_or("?").to_string())
+    client::choose_fee(ctx, ceiling, explicit, build)
 }
 
 fn cmd_send(args: &Args) -> Result<(), String> {

@@ -1,0 +1,82 @@
+@import "tailwindcss";
+@import "@fontsource-variable/bricolage-grotesque";
+@import "@fontsource-variable/instrument-sans";
+@import "@fontsource-variable/martian-mono";
+
+/* The same mineral palette as the explorer: fog paper, indigo ink,
+   verdigris for actions and lattice signatures, amber for caution. */
+:root {
+  --fog: #eef0f4;
+  --card: #ffffff;
+  --ink: #1b1f3b;
+  --slate: #5b6282;
+  --line: #d8dce6;
+  --verdigris: #1a7265;
+  --amber: #a56a08;
+  --violet: #6a55c2;
+  --tint: #e3f1ee;
+  --danger: #b3261e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fog: #12142a;
+    --card: #1a1d38;
+    --ink: #e8eaf6;
+    --slate: #9aa1c2;
+    --line: #2c3156;
+    --verdigris: #5fcfbd;
+    --amber: #f0b54a;
+    --violet: #a898f0;
+    --tint: #1d3340;
+    --danger: #ff8a80;
+  }
+}
+
+@theme inline {
+  --color-fog: var(--fog);
+  --color-card: var(--card);
+  --color-ink: var(--ink);
+  --color-slate: var(--slate);
+  --color-line: var(--line);
+  --color-verdigris: var(--verdigris);
+  --color-amber: var(--amber);
+  --color-violet: var(--violet);
+  --color-tint: var(--tint);
+  --color-danger: var(--danger);
+  --font-sans: "Instrument Sans Variable", system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque Variable", system-ui, sans-serif;
+  --font-mono: "Martian Mono Variable", ui-monospace, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--fog);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  /* A desktop app, not a page: text is selected on purpose, not by dragging. */
+  user-select: none;
+  cursor: default;
+}
+
+.selectable {
+  user-select: text;
+  cursor: text;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--verdigris);
+  outline-offset: 2px;
+}
