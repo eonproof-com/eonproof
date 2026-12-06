@@ -388,6 +388,21 @@ therefore trails its mining by `reward_maturity` blocks.
 Still open for a real network: the initial difficulty (set it from the hash
 power expected at launch) and the launch plan.
 
+## 11b. Proving when a network started
+
+A chain spec may carry a `genesis_message`: up to 256 bytes of plain text that
+is hashed into the parameter digest, and so into the genesis hash. A launch
+puts something there that nobody could have known beforehand, by convention
+the height and hash of a Bitcoin block mined shortly before:
+
+    "genesis_message": "Bitcoin block 930000 0000...c0a"
+
+Every block of the network builds on the genesis hash, so none can have been
+mined before that Bitcoin block existed, by the people launching it or by
+anyone else. Anyone can check the claim against Bitcoin's chain. A network
+with no message (the testnet) has the same identity as before the field
+existed: the message is hashed in only when present.
+
 ## 11a. Finding peers
 
 A node keeps an address book (`crates/node/src/addrbook.rs`) with two kinds

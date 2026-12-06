@@ -49,6 +49,9 @@ pub struct ChainSpec {
     /// Blocks before a mining reward can be spent; 0 means at once. Required:
     /// it is a consensus rule, so a file without it is refused, not guessed at.
     pub reward_maturity_blocks: u64,
+    /// Text fixed into the genesis block; see `ChainParams::genesis_message`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub genesis_message: String,
     #[serde(default)]
     pub alloc: Vec<AllocEntry>,
     #[serde(default)]
@@ -83,6 +86,7 @@ impl ChainSpec {
             max_future_drift_secs: p.max_future_drift,
             max_reorg_depth: p.max_reorg_depth,
             reward_maturity_blocks: p.reward_maturity,
+            genesis_message: p.genesis_message.clone(),
             alloc: p.alloc.iter().map(|(a, b)| AllocEntry { address: a.stored(), balance: *b }).collect(),
             checkpoints: p
                 .checkpoints
@@ -125,6 +129,7 @@ impl ChainSpec {
             reward_maturity: self.reward_maturity_blocks,
             alloc,
             checkpoints,
+            genesis_message: self.genesis_message.clone(),
         };
         params.validate().map_err(|e| e.to_string())?;
         if params.max_block_bytes > crate::node::MAX_SUPPORTED_BLOCK_BYTES {

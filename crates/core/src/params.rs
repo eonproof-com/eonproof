@@ -54,7 +54,15 @@ pub struct ChainParams {
     pub alloc: Vec<(Address, u64)>,
     /// Block hashes that must appear at the given heights.
     pub checkpoints: Vec<(u64, Hash32)>,
+    /// Text fixed into the genesis block. A launch puts something here that
+    /// nobody could have known earlier, such as the hash of a recent Bitcoin
+    /// block: since the genesis hash depends on it, no block of this network
+    /// can have been mined before that moment, by anyone. Empty for none.
+    pub genesis_message: String,
 }
+
+/// Longest genesis message, in bytes.
+pub const MAX_GENESIS_MESSAGE: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamsError(pub &'static str);
@@ -94,6 +102,7 @@ impl ChainParams {
             reward_maturity: 500,
             alloc: Vec::new(),
             checkpoints: Vec::new(),
+            genesis_message: String::new(),
         }
     }
 
@@ -118,10 +127,14 @@ impl ChainParams {
             reward_maturity: 0,
             alloc: Vec::new(),
             checkpoints: Vec::new(),
+            genesis_message: String::new(),
         }
     }
 
     pub fn validate(&self) -> Result<(), ParamsError> {
+        if self.genesis_message.len() > MAX_GENESIS_MESSAGE || self.genesis_message.chars().any(char::is_control) {
+            return Err(ParamsError("genesis_message must be at most 256 bytes of plain text"));
+        }
         if self.block_time == 0 || self.difficulty_half_life == 0 {
             return Err(ParamsError("block_time and difficulty_half_life must be positive"));
         }
@@ -228,6 +241,11 @@ impl ChainParams {
         for (addr, amount) in &alloc {
             w.fixed(&addr.0).u64(*amount);
         }
+        // The message is added only when there is one, so a network without
+        // one keeps the identity it had before messages existed.
+        if !self.genesis_message.is_empty() {
+            w.var_bytes(self.genesis_message.as_bytes());
+        }
         // Checkpoints are local policy about which history to accept, not part
         // of the network's identity, so they are deliberately left out.
         tagged("eonproof/params", &[&w.finish()])
@@ -237,6 +255,24 @@ impl ChainParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_genesis_message_is_part_of_the_networks_identity() {
+        let plain = ChainParams::standard(1_800_000_000);
+        // That a network with no message keeps its identity is pinned by the testnet's genesis hash (node crate, networks.rs).
+        let mut dated = plain.clone();
+        dated.genesis_message = "Bitcoin block 930000 0000000000000000000184d3ad0c1c9e5c0a".into();
+        assert!(dated.validate().is_ok());
+        assert_ne!(dated.digest(), plain.digest());
+        let mut other = dated.clone();
+        other.genesis_message.push('!');
+        assert_ne!(other.digest(), dated.digest());
+        // Too long, or not plain text, is refused.
+        other.genesis_message = "x".repeat(MAX_GENESIS_MESSAGE + 1);
+        assert!(other.validate().is_err());
+        other.genesis_message = "line\nbreak".into();
+        assert!(other.validate().is_err());
+    }
 
     #[test]
     fn standard_economics_cap_supply_at_21_million() {
