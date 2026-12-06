@@ -1099,6 +1099,59 @@ fn regression_reorg_larger_than_one_batch_by_size_completes() {
     peer.stop();
 }
 
+/// REGRESSION, found on the testnet. A peer asked for megabytes of blocks
+/// fifteen times over and never read an answer; the node prepared and held
+/// every answer (six such connections cost a server 460 MB, and its 32
+/// inbound slots would have exhausted it). Now a peer with a full answer
+/// still unread gets no further answers until it reads.
+#[test]
+fn regression_a_peer_that_never_reads_cannot_make_the_node_hold_many_answers() {
+    let sender = SecretKey::generate(Scheme::MlDsa65).unwrap();
+    let sender_addr = sender.public_key().unwrap().address();
+    let mut params = fast_params();
+    params.alloc = vec![(sender_addr, 1_000_000 * COIN)];
+    let ts = unix_now() - 600;
+    let mut chain = Chain::new(params.clone()).unwrap();
+    let mut nonce = 0u64;
+    let mut heavy = Vec::new();
+    for _ in 0..4 {
+        let mut txs = Vec::new();
+        let mut bytes = 0usize;
+        while bytes < 1_450_000 {
+            let tx = Tx::transfer(params.chain_id, &sender, sender_addr, nonce, 10_000, Address([0x22; 32]), 1, nonce == 0).unwrap();
+            bytes += tx.encoded_len();
+            nonce += 1;
+            txs.push(tx);
+        }
+        heavy.push(mine_with_txs(&mut chain, txs, Address([0xaa; 32]), ts));
+    }
+    let dir = temp_dir("unread-answers");
+    write_log(&dir, &params, &heavy);
+    let node = start(&params, |c| c.data_dir = Some(dir.clone()));
+    assert_eq!(node.status().unwrap().height, 4);
+
+    let mut greedy = Peer::connect(node.p2p_addr.unwrap(), &params);
+    let ask = Message::GetBlocks { locator: vec![genesis_hash(&params)] };
+    for _ in 0..15 {
+        assert!(greedy.send(&ask));
+    }
+    // Give the node time to deal with all fifteen requests, reading nothing meanwhile.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(node.status().is_ok(), "the node still answers its operator");
+    // Now read: only the answers the node agreed to prepare are there.
+    let mut answers = 0;
+    while let Polled::Message(m) = greedy.poll(Duration::from_secs(2)) {
+        if matches!(m, Message::Blocks { .. }) {
+            answers += 1;
+        }
+    }
+    assert!((1..=3).contains(&answers), "expected a few answers, not one per request; got {answers}");
+    // Having read, the peer is served again: an honest peer asks, reads, and asks again.
+    assert!(greedy.send(&ask));
+    greedy.expect("an answer after reading", |m| matches!(m, Message::Blocks { .. }).then_some(()));
+    node.stop();
+}
+
 /// H5, REGRESSION (count dimension: 32 blocks per batch). A branch that
 /// stays a side branch for MORE than three full batches: the victim's chain
 /// is 6 high-difficulty blocks, the peer's branch is low-difficulty blocks

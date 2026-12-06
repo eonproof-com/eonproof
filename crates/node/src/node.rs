@@ -60,6 +60,18 @@ const PEER_SEND_QUEUE: usize = 16;
 /// of overflowing the queues and disconnecting the nodes from each other.
 const RELAY_PER_TICK: usize = 12;
 const RELAY_QUEUE_ROOM: usize = PEER_SEND_QUEUE / 2;
+/// A peer that has this much waiting to be sent to it gets no answer to
+/// further requests for blocks or headers until it has taken some. An honest
+/// peer asks, reads the answer, and asks again, so it never notices. Without
+/// this, a peer that asks many times and never reads makes the node hold a
+/// full answer (megabytes) for each request.
+const SERVE_BACKLOG_BYTES: usize = MAX_BLOCKS_BYTES;
+/// What is waiting to be written to one peer.
+#[derive(Default)]
+struct SendLoad {
+    messages: AtomicUsize,
+    bytes: AtomicUsize,
+}
 /// Most transactions that may wait to be passed on to one peer.
 const MAX_RELAY_BACKLOG: usize = 100_000;
 /// Messages a peer may send per second before it is dropped for flooding.
@@ -253,7 +265,7 @@ enum Request {
 }
 
 enum Event {
-    PeerUp { id: u64, node_id: Hash32, addr: SocketAddr, outbound: bool, tx: SyncSender<Arc<Vec<u8>>>, queued: Arc<AtomicUsize>, stream: TcpStream },
+    PeerUp { id: u64, node_id: Hash32, addr: SocketAddr, outbound: bool, tx: SyncSender<Arc<Vec<u8>>>, queued: Arc<SendLoad>, stream: TcpStream },
     PeerMessage { id: u64, message: Box<Message> },
     PeerDown { id: u64, addr: SocketAddr, outbound: bool },
     Mined(Box<Block>),
@@ -781,12 +793,15 @@ fn run_connection(stream: TcpStream, addr: SocketAddr, role: Role, conn: Arc<Con
         // Writes happen on their own thread so a slow peer can never stall the event loop.
         let (tx, rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(PEER_SEND_QUEUE);
         let write_stream = stream.try_clone()?;
-        let queued = Arc::new(AtomicUsize::new(0));
+        let queued = Arc::new(SendLoad::default());
         let waiting = queued.clone();
         thread::Builder::new().spawn(move || {
             for bytes in rx {
-                waiting.fetch_sub(1, Ordering::Relaxed);
-                if writer.send(&bytes).is_err() {
+                let sent = writer.send(&bytes);
+                // Counted until it is written: a message being written still occupies memory.
+                waiting.messages.fetch_sub(1, Ordering::Relaxed);
+                waiting.bytes.fetch_sub(bytes.len(), Ordering::Relaxed);
+                if sent.is_err() {
                     break;
                 }
             }
@@ -882,8 +897,8 @@ struct Peer {
     addr: SocketAddr,
     outbound: bool,
     tx: SyncSender<Arc<Vec<u8>>>,
-    /// How many messages wait in `tx` for the peer to take them.
-    queued: Arc<AtomicUsize>,
+    /// How much waits in `tx` for the peer to take.
+    queued: Arc<SendLoad>,
     /// Transactions still to be passed on to this peer, oldest first.
     relay: VecDeque<Hash32>,
     stream: TcpStream,
@@ -1083,7 +1098,8 @@ impl Node {
     fn send_bytes(&mut self, id: u64, bytes: Arc<Vec<u8>>) {
         let Some(peer) = self.peers.get(&id) else { return };
         // Counted before it is queued: the writer may take it at once.
-        peer.queued.fetch_add(1, Ordering::Relaxed);
+        peer.queued.messages.fetch_add(1, Ordering::Relaxed);
+        peer.queued.bytes.fetch_add(bytes.len(), Ordering::Relaxed);
         match peer.tx.try_send(bytes) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => self.drop_peer(id, "send queue full or closed"),
@@ -1096,6 +1112,11 @@ impl Node {
         for id in ids {
             self.send_bytes(id, bytes.clone());
         }
+    }
+
+    /// True if this peer already has a full answer's worth of data waiting to be read.
+    fn has_unread_answers(&self, id: u64) -> bool {
+        self.peers.get(&id).is_some_and(|p| p.queued.bytes.load(Ordering::Relaxed) >= SERVE_BACKLOG_BYTES)
     }
 
     /// Queues a pending transaction to be passed on to every peer but `except`.
@@ -1111,7 +1132,7 @@ impl Node {
     fn relay_pending(&mut self) {
         let mut out: Vec<(u64, Arc<Vec<u8>>)> = Vec::new();
         for (id, peer) in &mut self.peers {
-            let room = RELAY_QUEUE_ROOM.saturating_sub(peer.queued.load(Ordering::Relaxed)).min(RELAY_PER_TICK);
+            let room = RELAY_QUEUE_ROOM.saturating_sub(peer.queued.messages.load(Ordering::Relaxed)).min(RELAY_PER_TICK);
             let mut sent = 0;
             while sent < room {
                 let Some(tx_id) = peer.relay.pop_front() else { break };
@@ -1152,7 +1173,7 @@ impl Node {
         addr: SocketAddr,
         outbound: bool,
         tx: SyncSender<Arc<Vec<u8>>>,
-        queued: Arc<AtomicUsize>,
+        queued: Arc<SendLoad>,
         stream: TcpStream,
     ) {
         let refuse = |stream: &TcpStream| {
@@ -1520,6 +1541,9 @@ impl Node {
                 }
             }
             Message::GetBlocks { locator } => {
+                if self.has_unread_answers(id) {
+                    return;
+                }
                 let fork = self.chain.find_fork_point(&locator);
                 let blocks = self.main_blocks_after(fork);
                 self.send(id, &Message::Blocks { blocks });
@@ -1540,6 +1564,9 @@ impl Node {
             }
             Message::NewTx { tx } => self.on_peer_tx(id, tx),
             Message::GetHeaders { from_height } => {
+                if self.has_unread_answers(id) {
+                    return;
+                }
                 let mut headers: Vec<BlockHeader> = Vec::new();
                 let mut height = from_height;
                 while headers.len() < MAX_HEADERS_PER_MESSAGE {
