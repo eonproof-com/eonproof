@@ -3,6 +3,9 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // Every page shows live chain data, so nothing is prerendered or cached.
   poweredByHeader: false,
+  // A self-contained server in .next/standalone, for deployment.
+  output: "standalone",
+  outputFileTracingRoot: __dirname,
   turbopack: {
     rules: {
       "*.css": {
