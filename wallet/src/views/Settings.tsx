@@ -11,13 +11,14 @@ import {
   type Session,
   type Settings,
 } from "../api";
-import { Alert, Button, Card, CopyButton, Field, SchemeBadge } from "../ui";
+import { Alert, Button, Card, CopyButton, Field, SchemeBadge, Switch } from "../ui";
 import { PhraseGrid } from "./Phrase";
 
 export function SettingsView({ session, overview, onChanged }: { session: Session; overview: Overview | null; onChanged: () => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [node, setNode] = useState("");
   const [explorer, setExplorer] = useState("");
+  const [builtin, setBuiltin] = useState(true);
   const [folder, setFolder] = useState("");
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -27,6 +28,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
     setSettings(s);
     setNode(s.node);
     setExplorer(s.explorer);
+    setBuiltin(s.builtin_node);
   };
 
   useEffect(() => {
@@ -39,7 +41,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
     setError(null);
     setSaved(false);
     try {
-      load(await api.setSettings(node, explorer));
+      load(await api.setSettings(node, explorer, builtin));
       setSaved(true);
       onChanged();
     } catch (e) {
@@ -87,20 +89,32 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
         <h2 className="font-display text-lg font-bold">Connection</h2>
         <Card className="p-6">
           <form onSubmit={save} className="space-y-5">
-            <Field
-              label="Node address"
-              mono
-              value={node}
-              onChange={(e) => setNode(e.target.value)}
-              hint="The wallet interface of a node you run or trust, as IP:port. It shows your balance and relays your payments; it never sees your key."
-            />
-            <Field
-              label="Explorer address (optional)"
-              mono
-              value={explorer}
-              onChange={(e) => setExplorer(e.target.value)}
-              hint="A node's explorer interface, as IP:port. Only used to list past payments."
-            />
+            <div className="space-y-2">
+              <Switch label="Built-in node" on={builtin} onChange={setBuiltin} />
+              <p className="text-sm text-slate">
+                The wallet connects to the network itself, keeps its own copy of the chain and checks every block.
+                Nothing else to install, and mining works from the Mine screen. Turn it off to use a node you run
+                separately.
+              </p>
+            </div>
+            {!builtin && (
+              <>
+                <Field
+                  label="Node address"
+                  mono
+                  value={node}
+                  onChange={(e) => setNode(e.target.value)}
+                  hint="The wallet interface of a node you run or trust, as IP:port. It shows your balance and relays your payments; it never sees your key."
+                />
+                <Field
+                  label="Explorer address (optional)"
+                  mono
+                  value={explorer}
+                  onChange={(e) => setExplorer(e.target.value)}
+                  hint="A node's explorer interface, as IP:port. Only used to list past payments."
+                />
+              </>
+            )}
             {error && <Alert>{error}</Alert>}
             {saved && <Alert tone="ok">Saved.</Alert>}
             <Button type="submit">Save connection</Button>

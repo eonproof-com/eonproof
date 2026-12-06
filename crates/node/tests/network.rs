@@ -284,3 +284,35 @@ fn an_outside_miner_can_take_work_and_hand_back_a_block() {
     a.stop();
     b.stop();
 }
+
+/// The switch a wallet uses: mining can be turned on, resized and off while the node runs.
+#[test]
+fn mining_can_be_switched_on_and_off_while_running() {
+    let params = fast_params();
+    let a = start(&params, |_| {});
+    let client = a.client();
+    let status = a.status().unwrap();
+    assert_eq!((status.mining_threads, status.mining_hashes, status.height), (0, 0, 0));
+
+    client.set_mining(Some(miner_addr()), 2).unwrap();
+    wait_for("blocks to be mined", Duration::from_secs(30), || a.status().unwrap().height >= 3);
+    let status = a.status().unwrap();
+    assert_eq!(status.mining_threads, 2);
+    assert!(status.mining_hashes > 0);
+    assert!(a.account(miner_addr()).unwrap().balance > 0);
+
+    // Off: the chain stops growing.
+    client.set_mining(None, 0).unwrap();
+    assert_eq!(a.status().unwrap().mining_threads, 0);
+    std::thread::sleep(Duration::from_millis(500));
+    let stopped_at = a.status().unwrap().height;
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(a.status().unwrap().height, stopped_at);
+
+    // On again, to someone else, with one thread.
+    let other = Address([0x33; 32]);
+    client.set_mining(Some(other), 1).unwrap();
+    wait_for("mining to resume for the new address", Duration::from_secs(30), || a.account(other).unwrap().balance > 0);
+    assert_eq!(a.status().unwrap().mining_threads, 1);
+    a.stop();
+}

@@ -6,6 +6,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 const address = "ep7e247687124bcb5716653ecb3e9ebd309eca146fec7ab7ebab3775946d197b35deeb3fc9";
 const friend = "epa6e88fad1968dee8870a8a0d5629b0200c07ecaa5d15584fcde185d30bdfbbc5de7b30b0";
 let open = false;
+let mining: { cpu: boolean; gpu: boolean; threads: number; since: number } | null = null;
 const session = { name: "Main", address, scheme: "hybrid-ed25519-ml-dsa-65", has_phrase: true, locks_in_secs: 600 };
 const phrase =
   "void come effort suffer camp survey warrior heavy shoot primary clutch crush open amazing screen patrol group space point ten exist slush involve unfold";
@@ -41,7 +42,24 @@ mockIPC((command, args) => {
     case "get_settings":
     case "set_settings":
     case "forget_network":
-      return { node: "127.0.0.1:8645", explorer: "127.0.0.1:8646", network: { genesis: "5e97806f55486abe09a441561d70948b4d818c7d4992ff619cb19057c32fea7e", chain_id: 2005440426 } };
+      return { node: "127.0.0.1:8645", explorer: "127.0.0.1:8646", builtin_node: true, network: { genesis: "5e97806f55486abe09a441561d70948b4d818c7d4992ff619cb19057c32fea7e", chain_id: 2005440426 } };
+    case "start_mining":
+      mining = { cpu: Boolean(args && (args as Record<string, unknown>).cpu), gpu: Boolean(args && (args as Record<string, unknown>).gpu), threads: Number((args as Record<string, unknown>).threads), since: Date.now() };
+      return null;
+    case "stop_mining":
+      mining = null;
+      return null;
+    case "mining_status": {
+      const warm = mining !== null && Date.now() - mining.since > 3000;
+      const cpuRate = mining?.cpu && warm ? 3.1e6 * mining.threads : 0;
+      const gpuRate = mining?.gpu && warm ? 178.4e6 : 0;
+      return {
+        node: "running", node_problem: null, height: 48211, peers: 6, behind: false, mining: mining !== null, phase: mining && !warm ? "sync" : mining ? "mining" : "idle",
+        cpu: mining?.cpu ?? true, gpu: mining?.gpu ?? false, threads: mining?.threads ?? 5, cores: 10, cpu_rate: cpuRate, gpu_rate: gpuRate,
+        gpu_name: mining?.gpu && warm ? "Apple M4 (Metal)" : null, gpu_problem: null, gpu_found: mining?.gpu && warm ? 2 : 0, address: mining ? address : null,
+        block_secs: warm && cpuRate + gpuRate > 0 ? 21.6e9 / (cpuRate + gpuRate) : null,
+      };
+    }
     case "check_address":
       return /^t?ep[0-9a-f]{72}$/.test(a.address.trim());
     case "overview":

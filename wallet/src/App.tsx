@@ -5,14 +5,16 @@ import { Gate } from "./views/Gate";
 import { Home } from "./views/Home";
 import { Receive } from "./views/Receive";
 import { Send } from "./views/Send";
+import { Mine, MiningNote } from "./views/Mine";
 import { SettingsView } from "./views/Settings";
 
-type Tab = "home" | "send" | "receive" | "settings";
+type Tab = "home" | "send" | "receive" | "mine" | "settings";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "home", label: "Balance" },
   { id: "send", label: "Send" },
   { id: "receive", label: "Receive" },
+  { id: "mine", label: "Mine" },
   { id: "settings", label: "Settings" },
 ];
 
@@ -83,18 +85,21 @@ export default function App() {
 
   if (session === null) {
     return (
-      <Gate
-        notice={autoLocked ? "The wallet locked itself after 10 minutes without activity." : null}
-        hold={(on) => {
-          settingUp.current = on;
-        }}
-        onOpen={(opened) => {
-          settingUp.current = false;
-          wasOpen.current = true;
-          setAutoLocked(false);
-          setSession(opened);
-        }}
-      />
+      <>
+        <Gate
+          notice={autoLocked ? "The wallet locked itself after 10 minutes without activity." : null}
+          hold={(on) => {
+            settingUp.current = on;
+          }}
+          onOpen={(opened) => {
+            settingUp.current = false;
+            wasOpen.current = true;
+            setAutoLocked(false);
+            setSession(opened);
+          }}
+        />
+        <MiningNote />
+      </>
     );
   }
 
@@ -142,6 +147,7 @@ export default function App() {
           {tab === "home" && <Home session={session} overview={overview} go={setTab} />}
           {tab === "send" && <Send overview={overview} onSent={refresh} go={setTab} />}
           {tab === "receive" && <Receive session={session} />}
+          {tab === "mine" && <Mine overview={overview} />}
           {tab === "settings" && <SettingsView session={session} overview={overview} onChanged={refresh} />}
         </div>
       </main>

@@ -48,6 +48,39 @@ export function Field({
   );
 }
 
+/** An on/off control with its label, and optionally a reading shown beside it. */
+export function Switch({
+  label,
+  on,
+  onChange,
+  disabled = false,
+  note,
+}: {
+  label: string;
+  on: boolean;
+  onChange: (on: boolean) => void;
+  disabled?: boolean;
+  note?: string;
+}) {
+  return (
+    <div className="flex items-center gap-3">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label={label}
+        disabled={disabled}
+        onClick={() => onChange(!on)}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition disabled:cursor-not-allowed disabled:opacity-50 ${on ? "bg-verdigris" : "bg-line"}`}
+      >
+        <i className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-card shadow transition-transform ${on ? "translate-x-5" : ""}`} />
+      </button>
+      <span className="flex-1 text-base font-semibold text-ink">{label}</span>
+      <span className="text-sm tabular-nums text-slate">{note ?? (on ? "On" : "Off")}</span>
+    </div>
+  );
+}
+
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
   return <section className={`rounded-xl border border-line bg-card ${className}`}>{children}</section>;
 }

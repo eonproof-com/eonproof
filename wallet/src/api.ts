@@ -6,7 +6,35 @@ export type SchemeInfo = { name: string; note: string; recommended: boolean };
 export type WalletEntry = { name: string; address: string; scheme: string };
 export type Session = { name: string; address: string; scheme: string; has_phrase: boolean; locks_in_secs: number };
 export type Candidate = { scheme: string; address: string; balance: string | null; used: boolean; recommended: boolean };
-export type Settings = { node: string; explorer: string; network: { genesis: string; chain_id: number } | null };
+export type Settings = {
+  node: string;
+  explorer: string;
+  network: { genesis: string; chain_id: number } | null;
+  /** Run a node inside the wallet instead of using the one at `node`. */
+  builtin_node: boolean;
+};
+
+export type MiningStatus = {
+  node: "off" | "starting" | "running" | "failed";
+  node_problem: string | null;
+  height: number;
+  peers: number;
+  behind: boolean;
+  mining: boolean;
+  phase: "peers" | "sync" | "mining" | "idle";
+  cpu: boolean;
+  gpu: boolean;
+  threads: number;
+  cores: number;
+  /** Hashes per second. */
+  cpu_rate: number;
+  gpu_rate: number;
+  gpu_name: string | null;
+  gpu_problem: string | null;
+  gpu_found: number;
+  address: string | null;
+  block_secs: number | null;
+};
 
 export type HistoryTx = {
   id: string;
@@ -76,7 +104,10 @@ export const api = {
   session: () => invoke<Session | null>("session"),
   activity: () => invoke<void>("activity"),
   getSettings: () => invoke<Settings>("get_settings"),
-  setSettings: (node: string, explorer: string) => invoke<Settings>("set_settings", { node, explorer }),
+  setSettings: (node: string, explorer: string, builtinNode: boolean) => invoke<Settings>("set_settings", { node, explorer, builtinNode }),
+  miningStatus: () => invoke<MiningStatus>("mining_status"),
+  startMining: (cpu: boolean, gpu: boolean, threads: number) => invoke<void>("start_mining", { cpu, gpu, threads }),
+  stopMining: () => invoke<void>("stop_mining"),
   forgetNetwork: () => invoke<Settings>("forget_network"),
   checkAddress: (address: string) => invoke<boolean>("check_address", { address }),
   overview: () => invoke<Overview>("overview"),

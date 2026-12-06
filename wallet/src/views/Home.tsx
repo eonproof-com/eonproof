@@ -9,7 +9,10 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
     <div className="space-y-6">
       {offline && (
         <Alert>
-          {overview.problem} The balance cannot be shown until a node answers. Check the node address in Settings.
+          {overview.problem}{" "}
+          {overview.problem?.includes("starting")
+            ? "The balance appears in a moment."
+            : "The balance cannot be shown until a node answers. Check the connection in Settings."}
         </Alert>
       )}
       {overview?.key_missing && (

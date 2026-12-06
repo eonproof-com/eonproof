@@ -13,7 +13,8 @@ fn temp_app(name: &str) -> App {
     let dir = std::env::temp_dir().join(format!("eonproof-wallet-test-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    App { dir, inner: Mutex::new(Inner { settings: Settings::default(), unlocked: None }) }
+    // Tests bring their own nodes.
+    App { dir, inner: Arc::new(Mutex::new(Inner::new(Settings { builtin_node: false, ..Settings::default() }))) }
 }
 
 struct TestNode {
@@ -122,13 +123,13 @@ fn a_payment_is_quoted_sent_confirmed_and_listed() {
     let friend = Address([0x42; 32]).to_string();
 
     // Before a node is configured the wallet says so instead of failing.
-    set_settings_impl(&app, "127.0.0.1:1".into(), String::new()).unwrap();
+    set_settings_impl(&app, "127.0.0.1:1".into(), String::new(), false).unwrap();
     let offline = overview_impl(&app).unwrap();
     assert!(!offline.connected && offline.problem.unwrap().contains("No node is answering"));
 
-    assert!(set_settings_impl(&app, "not an address".into(), String::new()).is_err());
-    assert!(set_settings_impl(&app, "example.com:80".into(), String::new()).is_err());
-    set_settings_impl(&app, node.rpc.to_string(), node.explorer.to_string()).unwrap();
+    assert!(set_settings_impl(&app, "not an address".into(), String::new(), false).is_err());
+    assert!(set_settings_impl(&app, "example.com:80".into(), String::new(), false).is_err());
+    set_settings_impl(&app, node.rpc.to_string(), node.explorer.to_string(), false).unwrap();
 
     let before = overview_impl(&app).unwrap();
     assert!(before.connected);
@@ -196,11 +197,11 @@ fn a_node_on_another_network_cannot_get_anything_signed() {
     let other = start_node(909_003, vec![(my_address, 50 * COIN)]);
     let friend = Address([0x43; 32]).to_string();
 
-    set_settings_impl(&app, home.rpc.to_string(), String::new()).unwrap();
+    set_settings_impl(&app, home.rpc.to_string(), String::new(), false).unwrap();
     assert!(overview_impl(&app).unwrap().connected);
 
     // Pointed at a node on a different network, the wallet shows no balance and signs nothing.
-    set_settings_impl(&app, other.rpc.to_string(), String::new()).unwrap();
+    set_settings_impl(&app, other.rpc.to_string(), String::new(), false).unwrap();
     let view = overview_impl(&app).unwrap();
     assert!(!view.connected);
     assert!(view.problem.unwrap().contains("different network"));
@@ -231,7 +232,7 @@ fn the_signature_scheme_can_be_changed_and_the_address_stays() {
     let my_address = Address::parse(&me.address).unwrap();
     let node = start_node(909_004, vec![(my_address, 100 * COIN)]);
     let friend = Address([0x44; 32]);
-    set_settings_impl(&app, node.rpc.to_string(), node.explorer.to_string()).unwrap();
+    set_settings_impl(&app, node.rpc.to_string(), node.explorer.to_string(), false).unwrap();
     assert_eq!(overview_impl(&app).unwrap().key_change, "none");
 
     let quote = quote_key_change_impl(&app, "hybrid-ed25519-ml-dsa-65".into()).unwrap();
@@ -319,7 +320,7 @@ fn a_key_change_that_never_reached_the_chain_can_be_finished() {
     let my_address = Address::parse(&me.address).unwrap();
     let node = start_node(909_005, vec![(my_address, 100 * COIN)]);
     let friend = Address([0x45; 32]);
-    set_settings_impl(&app, node.rpc.to_string(), String::new()).unwrap();
+    set_settings_impl(&app, node.rpc.to_string(), String::new(), false).unwrap();
     lock_wallet_impl(&app).unwrap();
 
     // As if the app had saved a new key and then lost the node before the change was sent.
@@ -365,7 +366,7 @@ fn a_wallet_is_restored_from_its_phrase_alone() {
     let my_address = Address::parse(&me.address).unwrap();
     let node = start_node(909_006, vec![(my_address, 100 * COIN)]);
     let friend = Address([0x46; 32]);
-    set_settings_impl(&app, node.rpc.to_string(), String::new()).unwrap();
+    set_settings_impl(&app, node.rpc.to_string(), String::new(), false).unwrap();
 
     // The phrase is shown only for the right password, and is the same every time.
     assert!(reveal_phrase_impl(&app, "not the password".into()).unwrap_err().contains("does not open"));
@@ -405,7 +406,7 @@ fn a_wallet_is_restored_from_its_phrase_alone() {
 
     // A different computer: nothing but the phrase, a new name and a new password.
     let other = temp_app("phrase-restored");
-    set_settings_impl(&other, node.rpc.to_string(), String::new()).unwrap();
+    set_settings_impl(&other, node.rpc.to_string(), String::new(), false).unwrap();
     assert!(recovery_candidates_impl(&other, "not a phrase".into()).is_err());
     let candidates = recovery_candidates_impl(&other, phrase.clone()).unwrap();
     assert_eq!(candidates.len(), Scheme::ALL.len());
@@ -455,4 +456,112 @@ fn a_wallet_is_restored_from_its_phrase_alone() {
     });
     assert!(quote_payment_impl(&app, friend.to_string(), "1".into()).is_ok());
     node.handle.stop();
+}
+
+/// Two connected nodes on a private network; mining is driven on the second.
+fn mining_pair(chain_id: u32) -> (NodeHandle, NodeHandle) {
+    let mut params = ChainParams::dev(unix_now() - 1_000_000);
+    params.chain_id = chain_id;
+    params.initial_difficulty = 64;
+    params.min_difficulty = 64;
+    let mut config = NodeConfig::new(params.clone());
+    config.listen = Some("127.0.0.1:0".parse().unwrap());
+    let a = node::start(config).unwrap();
+    let mut config = NodeConfig::new(params);
+    config.peers = vec![a.p2p_addr.unwrap().into()];
+    let b = node::start(config).unwrap();
+    (a, b)
+}
+
+fn mine_and_check(chain_id: u32, cpu: bool, gpu: bool) {
+    let (a, b) = mining_pair(chain_id);
+    let miner = Address([0x77; 32]);
+    let session = mining::Mining::start(b.client(), miner, cpu, gpu, 1).unwrap();
+    wait_for("mined coins to arrive", || b.account(miner).unwrap().balance > 0 || session.gpu_problem().is_some());
+    assert_eq!(session.gpu_problem(), None);
+    assert_eq!(session.phase(), mining::Phase::Mining);
+    // What was mined here reaches the rest of the network.
+    wait_for("the other node to see the blocks", || a.account(miner).unwrap().balance > 0);
+    assert_eq!(b.status().unwrap().mining_threads, usize::from(cpu));
+    if gpu {
+        // With the processor also mining at this test's trivial difficulty the card rarely wins a block; it must at least be running.
+        wait_for("the graphics card to start", || session.gpu_name().is_some() || session.gpu_problem().is_some());
+        assert_eq!(session.gpu_problem(), None);
+        assert!(session.gpu_found() > 0 || cpu);
+    }
+    session.stop();
+    assert_eq!(b.status().unwrap().mining_threads, 0);
+    let height = b.status().unwrap().height;
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(b.status().unwrap().height, height, "mining went on after it was stopped");
+    a.stop();
+    b.stop();
+}
+
+#[test]
+fn the_wallet_mines_on_the_processor_and_stops_when_told() {
+    mine_and_check(881, true, false);
+}
+
+/// Needs a real graphics card, which test machines in CI do not have:
+/// run with `cargo test -- --ignored` on a desktop.
+#[test]
+#[ignore]
+fn the_wallet_mines_on_the_graphics_card() {
+    mine_and_check(882, false, true);
+    mine_and_check(883, true, true);
+}
+
+#[test]
+fn mining_waits_for_another_node_and_needs_an_open_wallet() {
+    // Alone, a node may be on a stale copy of the chain: nothing is mined.
+    let mut params = ChainParams::dev(unix_now() - 1_000_000);
+    params.chain_id = 884;
+    let alone = node::start(NodeConfig::new(params)).unwrap();
+    let session = mining::Mining::start(alone.client(), Address([0x77; 32]), true, false, 1).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(session.phase(), mining::Phase::Peers);
+    assert_eq!(alone.status().unwrap().height, 0);
+    session.stop();
+    alone.stop();
+
+    // Through the wallet: no built-in node, or no open wallet, means no mining.
+    let app = temp_app("mining-refused");
+    assert!(start_mining_impl(&app, true, false, 0).unwrap_err().contains("locked"));
+    create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    assert!(start_mining_impl(&app, false, false, 0).unwrap_err().contains("Choose"));
+    assert!(start_mining_impl(&app, true, false, 0).unwrap_err().contains("built-in node"));
+    let view = mining_status_impl(&app).unwrap();
+    assert_eq!((view.node, view.mining), ("off", false));
+    stop_mining_impl(&app).unwrap();
+}
+
+#[test]
+fn settings_from_before_mining_existed_still_load() {
+    let old: Settings = serde_json::from_str(r#"{"node":"127.0.0.1:8645","explorer":""}"#).unwrap();
+    assert!(old.builtin_node && old.mine_cpu && !old.mine_gpu);
+    assert_eq!(mining_threads(0), (cores() / 2).max(1));
+    assert_eq!(mining_threads(10_000), cores());
+}
+
+/// Uses the internet and the real testnet, so it is not run by default:
+/// `cargo test --release the_built_in_node -- --ignored`.
+#[test]
+#[ignore]
+fn the_built_in_node_joins_the_public_testnet_without_opening_a_port() {
+    let dir = std::env::temp_dir().join(format!("eonproof-wallet-test-{}-builtin", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let node = mining::Embedded::start(&dir, networks::by_name("testnet").unwrap()).unwrap();
+    let client = node.client();
+    wait_for("the node to find the network and catch up", || {
+        let status = client.status().unwrap();
+        status.peers > 0 && status.height > 300 && !status.behind
+    });
+    // The wallet reads it the way it reads any node.
+    let status = client::call(node.rpc, "GET", "/status", "").unwrap();
+    assert_eq!(status["network"], "eonproof-testnet");
+    assert_eq!(status["address_prefix"], "tep");
+    assert!(client::call(node.explorer, "GET", "/api/status", "").is_ok() || client::call(node.explorer, "GET", "/api/blocks", "").is_ok());
+    println!("height {} with {} peers", client.status().unwrap().height, client.status().unwrap().peers);
+    node.stop();
 }

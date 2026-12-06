@@ -1,10 +1,14 @@
 //! Runs the hashing program on a GPU.
 
 use crate::work::Job;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const SHADER: &str = include_str!("keccak.wgsl");
 /// The shader's workgroup size.
 const GROUP: u32 = 256;
+/// Workgroups per row of the dispatch grid: a row is 262,144 nonces.
+const ROW_GROUPS: u32 = 1024;
 
 pub struct Gpu {
     pub name: String,
@@ -15,8 +19,10 @@ pub struct Gpu {
     job: wgpu::Buffer,
     result: wgpu::Buffer,
     readback: wgpu::Buffer,
-    groups_x: u32,
-    groups_y: u32,
+    rows: u32,
+    max_rows: u32,
+    /// The first error the device reported outside a call, if any.
+    fault: Arc<Mutex<Option<String>>>,
 }
 
 impl Gpu {
@@ -44,6 +50,15 @@ impl Gpu {
             })
             .await
             .map_err(|e| format!("cannot open the GPU \"{}\": {e}", info.name))?;
+
+        // Without this a device error ends the whole program; with it, mining stops and says why.
+        let fault = Arc::new(Mutex::new(None::<String>));
+        let noted = fault.clone();
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            if let Ok(mut slot) = noted.lock() {
+                slot.get_or_insert_with(|| error.to_string());
+            }
+        }));
 
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("keccak"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -81,23 +96,50 @@ impl Gpu {
             ],
         });
 
-        // A grid of workgroups: as wide as the device allows, and as many rows as the batch needs.
-        let max = device.limits().max_compute_workgroups_per_dimension.min(32_768);
-        let groups = (batch / u64::from(GROUP)).max(1);
-        let groups_x = u32::try_from(groups).unwrap_or(u32::MAX).min(max);
-        let groups_y = u32::try_from(groups.div_ceil(u64::from(groups_x))).unwrap_or(u32::MAX).clamp(1, max);
-        Ok(Gpu { name: format!("{} ({:?})", info.name, info.backend), device, queue, pipeline, bind, job, result, readback, groups_x, groups_y })
+        let max_rows = device.limits().max_compute_workgroups_per_dimension.min(16_384);
+        let mut gpu = Gpu { name: format!("{} ({:?})", info.name, info.backend), device, queue, pipeline, bind, job, result, readback, rows: 1, max_rows, fault };
+        gpu.set_batch(batch);
+        gpu.check()?;
+        Ok(gpu)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        match self.fault.lock().ok().and_then(|slot| slot.clone()) {
+            Some(problem) => Err(format!("the GPU reported an error: {}", problem.lines().next().unwrap_or("unknown"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Sets how many nonces a pass tries, rounded to whole rows.
+    pub fn set_batch(&mut self, batch: u64) {
+        let row = u64::from(ROW_GROUPS) * u64::from(GROUP);
+        self.rows = u32::try_from(batch.div_ceil(row)).unwrap_or(u32::MAX).clamp(1, self.max_rows);
+    }
+
+    /// Sizes passes to take about `target` each: short passes keep the rest
+    /// of the computer's display responsive while mining.
+    pub fn tune(&mut self, target: Duration) -> Result<(), String> {
+        let job = Job::new(crate::sample_header(u64::MAX));
+        self.set_batch(1 << 20);
+        self.search(&job, 0)?; // the first pass includes one-off set-up
+        for _ in 0..4 {
+            let began = Instant::now();
+            self.search(&job, 0)?;
+            let took = began.elapsed().as_secs_f64().max(1e-4);
+            self.set_batch((self.batch() as f64 * target.as_secs_f64() / took) as u64);
+        }
+        Ok(())
     }
 
     /// Nonces tried by one call to `search`.
     pub fn batch(&self) -> u64 {
-        u64::from(self.groups_x) * u64::from(self.groups_y) * u64::from(GROUP)
+        u64::from(ROW_GROUPS) * u64::from(self.rows) * u64::from(GROUP)
     }
 
     /// Tries `batch()` nonces from `first`. Returns one that the GPU says
     /// satisfies the job, if any; the caller must check it.
     pub fn search(&self, job: &Job, first: u64) -> Result<Option<u64>, String> {
-        let row = u64::from(self.groups_x) * u64::from(GROUP);
+        let row = u64::from(ROW_GROUPS) * u64::from(GROUP);
         let mut words = [0u64; 29];
         words[..25].copy_from_slice(&job.state);
         words[25] = first;
@@ -112,7 +154,7 @@ impl Gpu {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("mine"), timestamp_writes: None });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind, &[]);
-            pass.dispatch_workgroups(self.groups_x, self.groups_y, 1);
+            pass.dispatch_workgroups(ROW_GROUPS, self.rows, 1);
         }
         encoder.copy_buffer_to_buffer(&self.result, 0, &self.readback, 0, 16);
         self.queue.submit([encoder.finish()]);
@@ -129,6 +171,7 @@ impl Gpu {
             (words[0] > 0).then(|| u64::from(words[1]) | (u64::from(words[2]) << 32))
         };
         self.readback.unmap();
+        self.check()?;
         Ok(found)
     }
 }

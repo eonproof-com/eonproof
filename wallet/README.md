@@ -104,6 +104,31 @@ npm run dev                # interface only, in a browser, with made-up data
 (cd src-tauri && cargo test)   # the trusted side, against real in-process nodes
 ```
 
-The wallet needs a node to talk to. In Settings, the node address is that
-node's `--rpc` address; the optional explorer address is its `--explorer`
-address and is used only to list past payments.
+## The built-in node
+
+By default the wallet runs a node inside itself (`src-tauri/src/mining.rs`):
+it joins the network, keeps its own copy of the chain under the app's data
+folder and checks every block, so nothing else has to be installed. It makes
+outbound connections only and opens no port to the network; its wallet and
+explorer interfaces listen on this computer alone, on ports chosen at start.
+
+The built-in node can be turned off in Settings, to use a node run
+separately: the node address is then that node's `--rpc` address, and the
+optional explorer address its `--explorer` address, used only to list past
+payments.
+
+## Mining
+
+The Mine screen mines to the open wallet through the built-in node, with two
+separate switches:
+
+- **Processor**, on a chosen number of threads (half of them by default).
+- **Graphics card**, off by default because it makes a computer run hot. It
+  uses the GPU miner in [`../miner`](../miner), which must pass a self-test
+  against the consensus hash before it mines; if the card cannot be used the
+  screen says why and the processor carries on.
+
+Mining waits until the node is connected and has caught up with the chain. It
+needs only the address, not the key, so it continues while the wallet is
+locked (the lock screen says so and offers to stop it) and ends when the
+wallet is closed.

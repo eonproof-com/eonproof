@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -176,6 +176,13 @@ pub struct Status {
     pub mempool_txs: usize,
     pub genesis: Hash32,
     pub node_id: Hash32,
+    /// True while some peer claims a chain with more work than ours: this
+    /// node is probably still catching up. A claim, not a fact; peers can lie.
+    pub behind: bool,
+    /// Processor threads mining in this node now.
+    pub mining_threads: usize,
+    /// Hashes this node's own miner has tried since it started.
+    pub mining_hashes: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -228,6 +235,8 @@ enum Request {
     Account(Address, Sender<AccountInfo>),
     Block(BlockRef, Sender<Option<Block>>),
     SubmitTx(Box<Tx>, Sender<Result<Hash32, String>>),
+    /// Start, stop or resize this node's own processor miner.
+    SetMining(Option<Address>, usize, Sender<Result<(), String>>),
     /// An unmined block paying the address, for a miner outside this process.
     Work(Address, Sender<BlockHeader>),
     /// A header handed out by `Work`, now with a nonce that satisfies it.
@@ -245,6 +254,9 @@ enum Event {
     Tick,
     Stop,
 }
+
+/// More mining threads than any computer has cores for; a guard against a wild request.
+const MAX_MINING_THREADS: usize = 256;
 
 /// Unsolved blocks kept for outside miners. A miner asks every few seconds, so this is minutes of work.
 const MAX_WORK_KEPT: usize = 64;
@@ -325,6 +337,12 @@ impl NodeClient {
             Ok(Err(refused)) => Err(SubmitError::Rejected(refused)),
             Ok(Ok(id)) => Ok(id),
         }
+    }
+
+    /// Starts this node's processor miner paying `to` with `threads` threads,
+    /// changes either, or with `None` stops it.
+    pub fn set_mining(&self, to: Option<Address>, threads: usize) -> Result<(), String> {
+        ask(&self.events, |reply| Request::SetMining(to, threads, reply))?
     }
 
     /// The header of a block for an outside miner to find a nonce for. The
@@ -456,7 +474,14 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
         max_connects_per_window: config.max_connects_per_window,
         max_pending_per_ip: config.max_pending_per_ip,
     });
-    let miner = Arc::new(MinerShared { generation: AtomicU64::new(0), job: Mutex::new(None), stop: stop.clone() });
+    let miner = Arc::new(MinerShared {
+        generation: AtomicU64::new(0),
+        job: Mutex::new(None),
+        stop: stop.clone(),
+        wanted: AtomicUsize::new(0),
+        started: AtomicUsize::new(0),
+        hashes: AtomicU64::new(0),
+    });
     let mut threads = Vec::new();
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| thread::Builder::new().name(name.to_string()).spawn(f);
 
@@ -479,11 +504,13 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
         )?);
     }
     if config.mine_to.is_some() {
+        miner.wanted.store(config.mining_threads.max(1), Ordering::SeqCst);
         for n in 0..config.mining_threads.max(1) {
             let miner = miner.clone();
             let events = events_tx.clone();
             threads.push(spawn("miner", Box::new(move || mine_loop(miner, events, n as u64)))?);
         }
+        miner.started.store(config.mining_threads.max(1), Ordering::SeqCst);
     }
 
     let mempool = Mempool::new(params.clone(), config.mempool_bytes);
@@ -797,12 +824,22 @@ struct MinerShared {
     generation: AtomicU64,
     job: Mutex<Option<Block>>,
     stop: Arc<AtomicBool>,
+    /// How many threads should be mining now. Threads numbered at or above this rest.
+    wanted: AtomicUsize,
+    /// How many miner threads exist. They are started when first needed and kept.
+    started: AtomicUsize,
+    /// Hashes tried since start-up, for reporting a rate.
+    hashes: AtomicU64,
 }
 
 fn mine_loop(shared: Arc<MinerShared>, events: SyncSender<Event>, thread_index: u64) {
     const BATCH: u64 = 2_000;
     let mut solved_generation = u64::MAX;
     while !shared.stop.load(Ordering::SeqCst) {
+        if thread_index as usize >= shared.wanted.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(200));
+            continue;
+        }
         let generation = shared.generation.load(Ordering::SeqCst);
         let job = if generation == solved_generation { None } else { shared.job.lock().ok().and_then(|j| j.clone()) };
         let Some(mut block) = job else {
@@ -811,8 +848,13 @@ fn mine_loop(shared: Arc<MinerShared>, events: SyncSender<Event>, thread_index: 
         };
         // Each thread searches its own slice of the nonce space.
         block.header.nonce = thread_index << 56;
-        while shared.generation.load(Ordering::SeqCst) == generation && !shared.stop.load(Ordering::SeqCst) {
-            if block.header.grind(BATCH) {
+        while shared.generation.load(Ordering::SeqCst) == generation
+            && !shared.stop.load(Ordering::SeqCst)
+            && (thread_index as usize) < shared.wanted.load(Ordering::SeqCst)
+        {
+            let solved = block.header.grind(BATCH);
+            shared.hashes.fetch_add(BATCH, Ordering::Relaxed);
+            if solved {
                 solved_generation = generation;
                 let _ = events.send(Event::Mined(Box::new(block)));
                 break;
@@ -1839,6 +1881,9 @@ impl Node {
                     mempool_txs: self.mempool.len(),
                     genesis: self.chain.genesis_hash(),
                     node_id: self.my_node_id,
+                    behind: self.peers.values().any(|p| p.claimed_work > self.chain.total_work()),
+                    mining_threads: if self.config.mine_to.is_some() { self.miner.wanted.load(Ordering::SeqCst) } else { 0 },
+                    mining_hashes: self.miner.hashes.load(Ordering::Relaxed),
                 });
             }
             Request::Account(addr, reply) => {
@@ -1880,6 +1925,32 @@ impl Node {
                     Err(MempoolError::AlreadyKnown) => Ok(tx.id()),
                     Err(e) => Err(e.to_string()),
                 };
+                let _ = reply.send(result);
+            }
+            Request::SetMining(to, threads, reply) => {
+                let threads = if to.is_some() { threads.clamp(1, MAX_MINING_THREADS) } else { 0 };
+                let mut result = Ok(());
+                // Threads are created the first time they are needed and then kept.
+                while self.miner.started.load(Ordering::SeqCst) < threads {
+                    let n = self.miner.started.load(Ordering::SeqCst);
+                    let (miner, events) = (self.miner.clone(), self.conn.events.clone());
+                    match thread::Builder::new().name("miner".to_string()).spawn(move || mine_loop(miner, events, n as u64)) {
+                        Ok(_) => self.miner.started.store(n + 1, Ordering::SeqCst),
+                        Err(e) => {
+                            result = Err(format!("cannot start a mining thread: {e}"));
+                            break;
+                        }
+                    }
+                }
+                self.config.mine_to = to;
+                self.miner.wanted.store(threads.min(self.miner.started.load(Ordering::SeqCst)), Ordering::SeqCst);
+                if to.is_none() {
+                    if let Ok(mut job) = self.miner.job.lock() {
+                        *job = None;
+                    }
+                    self.miner.generation.fetch_add(1, Ordering::SeqCst);
+                }
+                self.refresh_job();
                 let _ = reply.send(result);
             }
             Request::Work(miner, reply) => {

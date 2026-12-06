@@ -9,6 +9,8 @@
 //! Wallet files are the same password-encrypted format the command-line tool
 //! uses, so a file made by either opens in the other.
 
+mod mining;
+
 use eonproof::client::{self, CallError};
 use eonproof::networks;
 use eonproof::rpc::{format_coins, parse_coins};
@@ -21,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Manager, State};
 use zeroize::Zeroizing;
@@ -58,13 +60,38 @@ struct Settings {
     explorer: String,
     #[serde(default)]
     network: Option<Network>,
+    /// Run a node inside the wallet instead of using the one at `node`.
+    #[serde(default = "yes")]
+    builtin_node: bool,
+    /// What the Mine screen last used: the processor, and how many of its
+    /// threads (0 means half of them); the graphics card.
+    #[serde(default = "yes")]
+    mine_cpu: bool,
+    #[serde(default)]
+    mine_threads: usize,
+    #[serde(default)]
+    mine_gpu: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { node: DEFAULT_NODE.into(), explorer: String::new(), network: None }
+        Settings { node: DEFAULT_NODE.into(), explorer: String::new(), network: None, builtin_node: true, mine_cpu: true, mine_threads: 0, mine_gpu: false }
     }
 }
+
+/// The node inside the wallet.
+enum BuiltIn {
+    Off,
+    Starting,
+    Running(mining::Embedded),
+    Failed(String),
+}
+
+const NODE_STARTING: &str = "The built-in node is starting.";
 
 struct Unlocked {
     name: String,
@@ -155,11 +182,20 @@ fn digest_of(wallet: &Wallet) -> Reply<String> {
 struct Inner {
     settings: Settings,
     unlocked: Option<Unlocked>,
+    builtin: BuiltIn,
+    /// Set while mining. Mining goes on when the wallet locks: it needs the address, not the key.
+    mining: Option<mining::Mining>,
+}
+
+impl Inner {
+    fn new(settings: Settings) -> Inner {
+        Inner { settings, unlocked: None, builtin: BuiltIn::Off, mining: None }
+    }
 }
 
 struct App {
     dir: PathBuf,
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
 }
 
 type Reply<T> = Result<T, String>;
@@ -248,8 +284,25 @@ impl Inner {
         self.unlocked.as_mut().ok_or_else(|| "The wallet is locked.".to_string())
     }
 
+    /// The wallet interface of the node in use.
     fn node(&self) -> Reply<SocketAddr> {
-        parse_socket(&self.settings.node, "node")
+        if !self.settings.builtin_node {
+            return parse_socket(&self.settings.node, "node");
+        }
+        match &self.builtin {
+            BuiltIn::Running(node) => Ok(node.rpc),
+            BuiltIn::Failed(problem) => Err(problem.clone()),
+            BuiltIn::Off | BuiltIn::Starting => Err(NODE_STARTING.into()),
+        }
+    }
+
+    /// The explorer interface used to list past payments; empty for none.
+    fn explorer(&self) -> String {
+        match &self.builtin {
+            BuiltIn::Running(node) if self.settings.builtin_node => node.explorer.to_string(),
+            _ if self.settings.builtin_node => String::new(),
+            _ => self.settings.explorer.clone(),
+        }
     }
 }
 
@@ -495,14 +548,205 @@ fn get_settings_impl(app: &App) -> Reply<Settings> {
     Ok(app.lock()?.settings.clone())
 }
 
-fn set_settings_impl(app: &App, node: String, explorer: String) -> Reply<Settings> {
+fn set_settings_impl(app: &App, node: String, explorer: String, builtin_node: bool) -> Reply<Settings> {
     let node = parse_socket(&node, "node")?.to_string();
     let explorer = if explorer.trim().is_empty() { String::new() } else { parse_socket(&explorer, "explorer")?.to_string() };
-    let mut inner = app.lock()?;
-    let settings = Settings { node, explorer, network: inner.settings.network.clone() };
-    app.save_settings(&settings)?;
-    inner.settings = settings.clone();
+    let settings = {
+        let mut inner = app.lock()?;
+        let settings = Settings { node, explorer, builtin_node, ..inner.settings.clone() };
+        app.save_settings(&settings)?;
+        inner.settings = settings.clone();
+        settings
+    };
+    if builtin_node { start_builtin(app) } else { stop_builtin(app) }
     Ok(settings)
+}
+
+/// Starts the node inside the wallet, if it should run and is not running.
+/// Returns at once; the node comes up in the background.
+fn start_builtin(app: &App) {
+    let network = {
+        let Ok(mut inner) = app.lock() else { return };
+        if !inner.settings.builtin_node || matches!(inner.builtin, BuiltIn::Starting | BuiltIn::Running(_)) {
+            return;
+        }
+        inner.builtin = BuiltIn::Starting;
+        inner.settings.network.clone()
+    };
+    let (shared, dir) = (app.inner.clone(), app.dir.clone());
+    let begin = move || {
+        // The network this wallet has been using; a new wallet starts on the first one known.
+        let known = match &network {
+            None => networks::KNOWN.first(),
+            Some(pinned) => networks::by_identity(&pinned.genesis, pinned.chain_id),
+        };
+        let outcome = match known {
+            Some(known) => mining::Embedded::start(&dir, known),
+            None => Err("This wallet has been using a private network, which the built-in node cannot join. \
+                         Turn the built-in node off in Settings and give the address of your own node."
+                .into()),
+        };
+        let Ok(mut inner) = shared.lock() else { return };
+        match (matches!(inner.builtin, BuiltIn::Starting), outcome) {
+            (true, Ok(node)) => inner.builtin = BuiltIn::Running(node),
+            (true, Err(problem)) => inner.builtin = BuiltIn::Failed(problem),
+            // Turned off while it was starting.
+            (false, Ok(node)) => {
+                drop(inner);
+                node.stop();
+            }
+            (false, Err(_)) => {}
+        }
+    };
+    if std::thread::Builder::new().name("built-in node".into()).spawn(begin).is_err() {
+        if let Ok(mut inner) = app.lock() {
+            inner.builtin = BuiltIn::Failed("The built-in node could not start.".into());
+        }
+    }
+}
+
+fn stop_builtin(app: &App) {
+    let (mining, node) = {
+        let Ok(mut inner) = app.lock() else { return };
+        (inner.mining.take(), std::mem::replace(&mut inner.builtin, BuiltIn::Off))
+    };
+    if let Some(mining) = mining {
+        mining.stop();
+    }
+    if let BuiltIn::Running(node) = node {
+        node.stop();
+    }
+}
+
+#[derive(Serialize, Debug)]
+struct MiningView {
+    /// The built-in node: "off", "starting", "running" or "failed".
+    node: &'static str,
+    node_problem: Option<String>,
+    height: u64,
+    peers: usize,
+    /// True while the node is still downloading the chain.
+    behind: bool,
+    mining: bool,
+    /// While mining: "peers", "sync", "mining" or "idle".
+    phase: &'static str,
+    /// The choices in force while mining, otherwise the ones last used.
+    cpu: bool,
+    gpu: bool,
+    threads: usize,
+    /// Processor threads this computer has.
+    cores: usize,
+    /// Hashes per second.
+    cpu_rate: f64,
+    gpu_rate: f64,
+    gpu_name: Option<String>,
+    gpu_problem: Option<String>,
+    /// Blocks the graphics card has found since mining started.
+    gpu_found: u64,
+    /// Where rewards go while mining.
+    address: Option<String>,
+    /// Seconds a block is expected to take at the current speed, when that is known.
+    block_secs: Option<f64>,
+}
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+/// The number of processor threads to mine with: what was asked, within what the computer has.
+fn mining_threads(asked: usize) -> usize {
+    if asked == 0 { (cores() / 2).max(1) } else { asked.min(cores()) }
+}
+
+fn mining_status_impl(app: &App) -> Reply<MiningView> {
+    let inner = app.lock()?;
+    let settings = &inner.settings;
+    let mut view = MiningView {
+        node: "off",
+        node_problem: None,
+        height: 0,
+        peers: 0,
+        behind: false,
+        mining: false,
+        phase: "idle",
+        cpu: settings.mine_cpu,
+        gpu: settings.mine_gpu,
+        threads: mining_threads(settings.mine_threads),
+        cores: cores(),
+        cpu_rate: 0.0,
+        gpu_rate: 0.0,
+        gpu_name: None,
+        gpu_problem: None,
+        gpu_found: 0,
+        address: None,
+        block_secs: None,
+    };
+    let node = match &inner.builtin {
+        BuiltIn::Off => return Ok(view),
+        BuiltIn::Starting => {
+            view.node = "starting";
+            return Ok(view);
+        }
+        BuiltIn::Failed(problem) => {
+            (view.node, view.node_problem) = ("failed", Some(problem.clone()));
+            return Ok(view);
+        }
+        BuiltIn::Running(node) => node,
+    };
+    view.node = "running";
+    let status = node.client().status()?;
+    (view.height, view.peers, view.behind) = (status.height, status.peers, status.behind);
+    if let Some(mining) = &inner.mining {
+        let phase = mining.phase();
+        (view.mining, view.phase) = (true, phase.name());
+        (view.cpu, view.gpu, view.threads) = (mining.cpu, mining.gpu, mining.threads);
+        (view.cpu_rate, view.gpu_rate) = mining.rates(status.mining_hashes);
+        (view.gpu_name, view.gpu_problem, view.gpu_found) = (mining.gpu_name(), mining.gpu_problem(), mining.gpu_found());
+        view.address = Some(mining.address.to_string());
+        let rate = view.cpu_rate + view.gpu_rate;
+        // A hash succeeds one time in `difficulty`.
+        if phase == mining::Phase::Mining && rate > 0.0 {
+            view.block_secs = Some(status.difficulty as f64 / rate);
+        }
+    }
+    Ok(view)
+}
+
+/// Starts mining to the open wallet, or changes what an already running miner uses.
+fn start_mining_impl(app: &App, cpu: bool, gpu: bool, threads: usize) -> Reply<()> {
+    if !cpu && !gpu {
+        return Err("Choose the processor, the graphics card, or both.".into());
+    }
+    let threads = mining_threads(threads);
+    let mut inner = app.lock()?;
+    let address = inner.unlocked()?.address;
+    if !inner.settings.builtin_node {
+        return Err("Mining from the wallet uses the built-in node. Turn it on in Settings.".into());
+    }
+    let client = match &inner.builtin {
+        BuiltIn::Running(node) => node.client(),
+        BuiltIn::Failed(problem) => return Err(problem.clone()),
+        BuiltIn::Off | BuiltIn::Starting => return Err(NODE_STARTING.into()),
+    };
+    let settings = Settings { mine_cpu: cpu, mine_gpu: gpu, mine_threads: threads, ..inner.settings.clone() };
+    app.save_settings(&settings)?;
+    inner.settings = settings;
+    // The old session must have let go of the processor and graphics card before the new one takes them.
+    if let Some(previous) = inner.mining.take() {
+        drop(inner);
+        previous.stop();
+        inner = app.lock()?;
+    }
+    inner.mining = Some(mining::Mining::start(client, address, cpu, gpu, threads)?);
+    Ok(())
+}
+
+fn stop_mining_impl(app: &App) -> Reply<()> {
+    let mining = app.lock()?.mining.take();
+    if let Some(mining) = mining {
+        mining.stop();
+    }
+    Ok(())
 }
 
 /// Forgets the remembered network, so the next node contacted defines it
@@ -624,7 +868,12 @@ fn overview_impl(app: &App) -> Reply<Overview> {
     let (address, node, explorer) = {
         let mut inner = app.lock()?;
         let address = inner.unlocked()?.address;
-        (address, inner.node()?, inner.settings.explorer.clone())
+        match inner.node() {
+            Ok(node) => (address, node, inner.explorer()),
+            // The built-in node is not up (yet): say so on the balance screen.
+            Err(problem) if inner.settings.builtin_node => return Ok(Overview::offline(problem)),
+            Err(problem) => return Err(problem),
+        }
     };
     let status = match client::call(node, "GET", "/status", "") {
         Ok(status) => status,
@@ -1007,8 +1256,23 @@ fn get_settings(app: State<'_, App>) -> Reply<Settings> {
 }
 
 #[tauri::command]
-fn set_settings(app: State<'_, App>, node: String, explorer: String) -> Reply<Settings> {
-    set_settings_impl(&app, node, explorer)
+fn set_settings(app: State<'_, App>, node: String, explorer: String, builtin_node: bool) -> Reply<Settings> {
+    set_settings_impl(&app, node, explorer, builtin_node)
+}
+
+#[tauri::command]
+fn mining_status(app: State<'_, App>) -> Reply<MiningView> {
+    mining_status_impl(&app)
+}
+
+#[tauri::command]
+fn start_mining(app: State<'_, App>, cpu: bool, gpu: bool, threads: usize) -> Reply<()> {
+    start_mining_impl(&app, cpu, gpu, threads)
+}
+
+#[tauri::command]
+fn stop_mining(app: State<'_, App>) -> Reply<()> {
+    stop_mining_impl(&app)
 }
 
 #[tauri::command]
@@ -1069,7 +1333,9 @@ pub fn run() {
             if let Some(network) = &settings.network {
                 show_addresses_for(&network.genesis, network.chain_id, None);
             }
-            app.manage(App { dir, inner: Mutex::new(Inner { settings, unlocked: None }) });
+            let state = App { dir, inner: Arc::new(Mutex::new(Inner::new(settings))) };
+            start_builtin(&state);
+            app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1083,6 +1349,9 @@ pub fn run() {
             activity,
             get_settings,
             set_settings,
+            mining_status,
+            start_mining,
+            stop_mining,
             forget_network,
             check_address,
             overview,

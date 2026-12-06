@@ -129,6 +129,8 @@ anything else. See [`explorer/README.md`](explorer/README.md) for deployment.
 [`wallet/`](wallet/) is a desktop application (Tauri: a Rust core with a
 TypeScript interface) for creating a wallet, checking its balance, sending and
 receiving EPROOF, and moving the account to a different signature scheme.
+It runs a node inside itself, so nothing else needs installing, and can mine
+to the open wallet on the processor, the graphics card, or both.
 A 24-word recovery phrase restores a wallet on any computer. It
 builds for macOS, Windows and Linux. Keys stay in the Rust side, encrypted on disk; the
 interface never sees them. It reads the same wallet files as the command line.
