@@ -157,7 +157,7 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
           mono
           value={to}
           onChange={(e) => setTo(e.target.value)}
-          placeholder="ep…"
+          placeholder="Paste the address"
           error={addressOk === false ? "This is not a valid address. One wrong character is enough; compare it with the original." : null}
           hint={addressOk ? "The address is well formed and its checksum matches." : "Paste the address you were given."}
         />

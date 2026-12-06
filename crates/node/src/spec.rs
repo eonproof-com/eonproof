@@ -5,7 +5,7 @@
 
 use eonproof_core::hash::Hash32;
 use eonproof_core::params::ChainParams;
-use eonproof_core::sig::Address;
+use eonproof_core::sig::{ADDRESS_PREFIX, Address, valid_address_prefix};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -29,6 +29,11 @@ pub struct CheckpointEntry {
 pub struct ChainSpec {
     pub name: String,
     pub chain_id: u32,
+    /// What this network's addresses start with when shown or typed. A test
+    /// network uses its own, so its addresses cannot pass for mainnet ones.
+    /// Presentation only: not part of the network's identity.
+    #[serde(default = "default_prefix")]
+    pub address_prefix: String,
     pub genesis_time: u64,
     pub block_time_secs: u64,
     pub initial_difficulty: u64,
@@ -55,11 +60,16 @@ pub struct ChainSpec {
     pub seeds: Vec<String>,
 }
 
+fn default_prefix() -> String {
+    ADDRESS_PREFIX.to_string()
+}
+
 impl ChainSpec {
     pub fn from_params(name: &str, p: &ChainParams) -> ChainSpec {
         ChainSpec {
             name: name.to_string(),
             chain_id: p.chain_id,
+            address_prefix: default_prefix(),
             genesis_time: p.genesis_time,
             block_time_secs: p.block_time,
             initial_difficulty: p.initial_difficulty,
@@ -73,7 +83,7 @@ impl ChainSpec {
             max_future_drift_secs: p.max_future_drift,
             max_reorg_depth: p.max_reorg_depth,
             reward_maturity_blocks: p.reward_maturity,
-            alloc: p.alloc.iter().map(|(a, b)| AllocEntry { address: a.to_string(), balance: *b }).collect(),
+            alloc: p.alloc.iter().map(|(a, b)| AllocEntry { address: a.stored(), balance: *b }).collect(),
             checkpoints: p
                 .checkpoints
                 .iter()
@@ -84,9 +94,13 @@ impl ChainSpec {
     }
 
     pub fn to_params(&self) -> Result<ChainParams, String> {
+        if !valid_address_prefix(&self.address_prefix) {
+            return Err("address_prefix must be 1 to 8 lowercase letters".into());
+        }
         let mut alloc = Vec::with_capacity(self.alloc.len());
         for entry in &self.alloc {
-            let addr = Address::parse(&entry.address).map_err(|e| format!("alloc address {}: {e}", entry.address))?;
+            // Always in the stored form (`ep`), whatever prefix the network shows.
+            let addr = Address::parse_stored(&entry.address).map_err(|e| format!("alloc address {}: {e}", entry.address))?;
             alloc.push((addr, entry.balance));
         }
         let mut checkpoints = Vec::with_capacity(self.checkpoints.len());
@@ -117,6 +131,19 @@ impl ChainSpec {
             return Err(format!("max_block_bytes above {} is not supported", crate::node::MAX_SUPPORTED_BLOCK_BYTES));
         }
         Ok(params)
+    }
+
+    /// The chain id as the four characters it spells (`EPT1`), when it does.
+    pub fn chain_tag(&self) -> Option<String> {
+        chain_tag(self.chain_id)
+    }
+
+    /// Makes this the network this process talks about: addresses are shown
+    /// and expected with its prefix from now on.
+    pub fn announce(&self) -> Result<(), String> {
+        eonproof_core::sig::set_address_prefix(&self.address_prefix).map_err(|e| e.to_string())?;
+        crate::networks::set_current_name(&self.name);
+        Ok(())
     }
 
     pub fn load(path: &Path) -> Result<ChainSpec, String> {
@@ -160,4 +187,11 @@ mod tests {
         bad.min_difficulty = 0;
         assert!(bad.to_params().is_err());
     }
+}
+
+/// Chain ids of the official networks are four characters read as a number:
+/// `EPT1` for the first testnet, `EPM1` for mainnet.
+pub fn chain_tag(chain_id: u32) -> Option<String> {
+    let bytes = chain_id.to_be_bytes();
+    bytes.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()).then(|| bytes.iter().map(|b| *b as char).collect())
 }

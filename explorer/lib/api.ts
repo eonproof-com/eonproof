@@ -9,6 +9,7 @@ const API = (process.env.EXPLORER_API_URL ?? "http://127.0.0.1:8646").replace(/\
 export type Status = {
   network: string;
   chain_id: number;
+  chain_tag: string | null;
   height: number;
   tip: string;
   genesis: string;
@@ -126,7 +127,8 @@ export async function getBlocks(limit: number, before?: number): Promise<BlockSu
 // Everything interpolated below is checked first, so user input never shapes the request path.
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEIGHT = /^[0-9]{1,19}$/;
-const ADDRESS = /^ep[0-9a-f]{72}$/;
+// Any network's prefix (ep on mainnet, tep on testnet); the node checks it is this network's.
+const ADDRESS = /^[a-z]{1,8}[0-9a-f]{72}$/;
 
 export const getBlock = (ref: string) =>
   HEX64.test(ref) || HEIGHT.test(ref) ? get<Block>(`/api/block/${ref}`) : Promise.resolve(null);

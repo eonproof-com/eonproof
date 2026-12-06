@@ -125,6 +125,11 @@ export default function App() {
               </button>
             ))}
           </nav>
+          {overview?.connected && overview.network_test && (
+            <span className="rounded-full bg-amber/15 px-2.5 py-0.5 text-xs font-semibold text-amber" title="Coins on this network have no value.">
+              {overview.network}
+            </span>
+          )}
           <span className="text-sm text-slate">{session.name}</span>
           <Button variant="quiet" onClick={lock}>
             Lock
@@ -155,7 +160,10 @@ export default function App() {
               <span>
                 {overview.peers} {overview.peers === 1 ? "peer" : "peers"}
               </span>
-              <span>Chain id {overview.chain_id}</span>
+              <span title={`Chain id ${overview.chain_id}`}>
+                {overview.network}
+                {overview.chain_tag ? ` · ${overview.chain_tag}` : ` · chain id ${overview.chain_id}`}
+              </span>
             </>
           ) : (
             <span className="flex items-center gap-1.5 text-danger">

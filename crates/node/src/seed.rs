@@ -145,7 +145,7 @@ pub fn save_new(path: &Path, password: &str, iterations: u32, entropy: &[u8; ENT
         .map_err(|_| "encryption failed".to_string())?;
     let file = SeedFile {
         version: SEED_FILE_VERSION,
-        address: address.to_string(),
+        address: address.stored(),
         kdf: KdfParams { name: KDF_NAME.into(), iterations, salt: to_hex(&salt) },
         cipher: CipherParams { name: CIPHER_NAME.into(), nonce: to_hex(&nonce), ciphertext: to_hex(&data) },
     };
@@ -281,7 +281,7 @@ mod tests {
         let entropy: [u8; 32] = std::array::from_fn(|i| i as u8);
         let got: Vec<String> = Scheme::ALL
             .iter()
-            .flat_map(|scheme| [0u32, 1].map(|index| derive_key(&entropy, *scheme, index).unwrap().public_key().unwrap().address().to_string()))
+            .flat_map(|scheme| [0u32, 1].map(|index| derive_key(&entropy, *scheme, index).unwrap().public_key().unwrap().address().stored()))
             .collect();
         let expected: [&str; 10] = FROZEN;
         assert_eq!(got, expected, "\n{got:#?}");

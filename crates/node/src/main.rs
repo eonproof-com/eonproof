@@ -2,6 +2,7 @@
 
 use eonproof::client::{self, CallError, Context, call, submit};
 use eonproof::explorer;
+use eonproof::networks;
 use eonproof::node::{self, NodeConfig, PeerAddr, unix_now};
 use eonproof::rpc::{self, format_coins, parse_coins};
 use eonproof::spec::ChainSpec;
@@ -40,10 +41,12 @@ NETWORK SETUP
       --reward-maturity sets a waiting period to test with.
 
 RUNNING A NODE
-  node --chain FILE [--data DIR] [--listen ADDR] [--peer ADDR[@NODEID]]...
+  node --network testnet | --chain FILE
+       [--data DIR] [--listen ADDR] [--peer ADDR[@NODEID]]...
        [--seed HOST:PORT]... [--no-discovery] [--allow-private-peers]
        [--rpc ADDR] [--explorer ADDR] [--mine ADDRESS] [--threads N] [--quiet]
-      Run a node. --listen defaults to 0.0.0.0:8644, --rpc to 127.0.0.1:8645.
+      Run a node. --network joins a public network by name; --chain uses a
+      chain file, for a private network. --listen defaults to 0.0.0.0:8644, --rpc to 127.0.0.1:8645.
       With --explorer the node also serves a read-only block explorer for
       web browsers at that address, e.g. --explorer 127.0.0.1:8646.
       With --mine the node mines and pays rewards to ADDRESS.
@@ -54,6 +57,9 @@ WALLETS
   keygen --out FILE [--scheme NAME]   Create a new password-encrypted wallet.
   address --wallet FILE [--verify]    Show a wallet's address. With --verify the password is
                                       asked and the file is checked; do this before sharing it.
+      Both take --network testnet to show the address the way that network
+      writes it (testnet addresses start with tep, mainnet ones with ep).
+      The wallet file and the key are the same on every network.
   schemes                             List the available signature schemes.
 
 USING THE CHAIN  (these talk to a running node; --rpc ADDR to choose which)
@@ -133,6 +139,25 @@ fn parse_addr(text: &str, what: &str) -> Result<SocketAddr, String> {
 
 fn rpc_addr(args: &Args) -> Result<SocketAddr, String> {
     parse_addr(args.get("rpc").unwrap_or(DEFAULT_RPC), "--rpc")
+}
+
+/// For commands that talk to a node: finds out how its network writes
+/// addresses, so that they are read and shown the same way here.
+fn online_network(args: &Args) -> Result<SocketAddr, String> {
+    let rpc = rpc_addr(args)?;
+    let status = call(rpc, "GET", "/status", "")?;
+    if let Some(prefix) = status["address_prefix"].as_str() {
+        eonproof_core::sig::set_address_prefix(prefix).map_err(|e| format!("the node reports an address prefix that cannot be used: {e}"))?;
+    }
+    Ok(rpc)
+}
+
+/// For commands that work without a node: --network says whose addresses to show.
+fn offline_network(args: &Args) -> Result<(), String> {
+    match args.get("network") {
+        None => Ok(()),
+        Some(name) => networks::by_name(name)?.spec().announce(),
+    }
 }
 
 // -------------------------------------------------------------------- commands
@@ -220,7 +245,8 @@ fn cmd_init(args: &Args) -> Result<(), String> {
 }
 
 fn cmd_keygen(args: &Args) -> Result<(), String> {
-    args.allow(&["out", "scheme"])?;
+    args.allow(&["out", "scheme", "network"])?;
+    offline_network(args)?;
     let out = PathBuf::from(args.require("out")?);
     if out.exists() {
         return Err(format!("{} already exists; refusing to overwrite a wallet", out.display()));
@@ -240,7 +266,8 @@ fn cmd_keygen(args: &Args) -> Result<(), String> {
 }
 
 fn cmd_address(args: &Args) -> Result<(), String> {
-    args.allow(&["wallet", "verify"])?;
+    args.allow(&["wallet", "verify", "network"])?;
+    offline_network(args)?;
     let path = PathBuf::from(args.require("wallet")?);
     if args.flag("verify") {
         // Opening the wallet authenticates every field of the file, the address included.
@@ -261,9 +288,18 @@ fn cmd_address(args: &Args) -> Result<(), String> {
 }
 
 fn cmd_node(args: &Args) -> Result<(), String> {
-    args.allow(&["chain", "data", "listen", "peer", "seed", "no-discovery", "allow-private-peers", "rpc", "explorer", "mine", "threads", "quiet"])?;
-    let spec = ChainSpec::load(&PathBuf::from(args.require("chain")?))?;
+    args.allow(&[
+        "chain", "network", "data", "listen", "peer", "seed", "no-discovery", "allow-private-peers", "rpc", "explorer", "mine", "threads", "quiet",
+    ])?;
+    let spec = match (args.get("chain"), args.get("network")) {
+        (Some(_), Some(_)) => return Err("give --network or --chain, not both".into()),
+        (Some(path), None) => ChainSpec::load(&PathBuf::from(path))?,
+        (None, Some(name)) => networks::by_name(name)?.spec(),
+        (None, None) => return Err("say which network to join: --network testnet, or --chain FILE for a private one".into()),
+    };
     let params = spec.to_params()?;
+    // From here on addresses are read and shown the way this network writes them.
+    spec.announce()?;
     let mut config = NodeConfig::new(params);
     config.data_dir = Some(PathBuf::from(args.get("data").unwrap_or("data")));
     config.listen = Some(parse_addr(args.get("listen").unwrap_or(DEFAULT_LISTEN), "--listen")?);
@@ -315,7 +351,10 @@ fn cmd_node(args: &Args) -> Result<(), String> {
         }
     };
     let status = handle.status()?;
-    eprintln!("network  {} (chain id {})", spec.name, handle.params.chain_id);
+    match spec.chain_tag() {
+        Some(tag) => eprintln!("network  {} ({tag}, chain id {})", spec.name, handle.params.chain_id),
+        None => eprintln!("network  {} (chain id {})", spec.name, handle.params.chain_id),
+    }
     eprintln!("genesis  {}", status.genesis);
     eprintln!("node id  {}", status.node_id);
     if let Some(addr) = handle.p2p_addr {
@@ -336,6 +375,9 @@ fn cmd_node(args: &Args) -> Result<(), String> {
 fn cmd_status(args: &Args) -> Result<(), String> {
     args.allow(&["rpc"])?;
     let s = call(rpc_addr(args)?, "GET", "/status", "")?;
+    if let Some(name) = s["network"].as_str().filter(|n| !n.is_empty()) {
+        println!("network           {name}{}", s["chain_tag"].as_str().map(|tag| format!(" ({tag})")).unwrap_or_default());
+    }
     println!("height            {}", s["height"]);
     println!("tip               {}", s["tip"].as_str().unwrap_or("?"));
     println!("next difficulty   {}", s["next_difficulty"]);
@@ -352,8 +394,9 @@ fn cmd_status(args: &Args) -> Result<(), String> {
 fn cmd_balance(args: &Args) -> Result<(), String> {
     args.allow(&["rpc"])?;
     let address = args.positional.get(1).ok_or("usage: eonproof balance ADDRESS")?;
+    let rpc = online_network(args)?;
     Address::parse(address).map_err(|e| e.to_string())?;
-    let a = call(rpc_addr(args)?, "GET", &format!("/account/{address}"), "")?;
+    let a = call(rpc, "GET", &format!("/account/{address}"), "")?;
     println!("{} EPROOF", a["balance_coins"].as_str().unwrap_or("?"));
     if a["maturing_rewards"].as_u64().unwrap_or(0) > 0 {
         println!(
@@ -377,11 +420,15 @@ fn cmd_block(args: &Args) -> Result<(), String> {
 /// Asks the node what the wallet needs before signing. With --chain the
 /// node's network is checked against a chain file the user trusts.
 fn fetch_context(args: &Args, rpc: SocketAddr, wallet: &Wallet) -> Result<Context, String> {
-    let expected = match args.get("chain") {
-        None => None,
-        Some(path) => {
+    let expected = match (args.get("chain"), args.get("network")) {
+        (None, None) => None,
+        (Some(path), _) => {
             let params = ChainSpec::load(&PathBuf::from(path))?.to_params()?;
             Some((eonproof_core::chain::genesis_block(&params).0.hash().to_hex(), params.chain_id))
+        }
+        (None, Some(name)) => {
+            let known = networks::by_name(name)?;
+            Some((known.genesis(), known.spec().chain_id))
         }
     };
     client::fetch_context(rpc, wallet, expected.as_ref().map(|(genesis, id)| (genesis.as_str(), *id)))
@@ -402,8 +449,8 @@ fn with_fee(args: &Args, ctx: &Context, build: impl Fn(u64) -> Result<Tx, String
 }
 
 fn cmd_send(args: &Args) -> Result<(), String> {
-    args.allow(&["wallet", "to", "amount", "fee", "max-fee", "chain", "rpc"])?;
-    let rpc = rpc_addr(args)?;
+    args.allow(&["wallet", "to", "amount", "fee", "max-fee", "chain", "network", "rpc"])?;
+    let rpc = online_network(args)?;
     let path = PathBuf::from(args.require("wallet")?);
     let to = Address::parse(args.require("to")?).map_err(|e| format!("--to: {e}"))?;
     let amount = parse_coins(args.require("amount")?)?;
@@ -441,8 +488,8 @@ fn cmd_send(args: &Args) -> Result<(), String> {
 }
 
 fn cmd_rotate(args: &Args) -> Result<(), String> {
-    args.allow(&["wallet", "out", "scheme", "fee", "max-fee", "chain", "rpc"])?;
-    let rpc = rpc_addr(args)?;
+    args.allow(&["wallet", "out", "scheme", "fee", "max-fee", "chain", "network", "rpc"])?;
+    let rpc = online_network(args)?;
     let path = PathBuf::from(args.require("wallet")?);
     let out = PathBuf::from(args.require("out")?);
     if out.exists() {

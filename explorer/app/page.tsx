@@ -29,7 +29,7 @@ export default async function Home({ searchParams }: PageProps<"/">) {
           <div className="mb-5 flex flex-wrap items-end justify-between gap-x-8 gap-y-2">
             <div>
               <p className="text-sm text-slate">
-                {status.network} · chain id {status.chain_id}
+                {status.network} · {status.chain_tag ?? `chain id ${status.chain_id}`}
               </p>
               <h1 className="font-display text-4xl font-extrabold tracking-tight sm:text-5xl">
                 Block <span className="tabular-nums">{group(status.height)}</span>

@@ -10,11 +10,12 @@
 //! uses, so a file made by either opens in the other.
 
 use eonproof::client::{self, CallError};
+use eonproof::networks;
 use eonproof::rpc::{format_coins, parse_coins};
 use eonproof::seed::{self, Entropy};
 use eonproof::wallet::{DEFAULT_KDF_ITERATIONS, Wallet};
 use eonproof_core::params::COIN;
-use eonproof_core::sig::{Address, Scheme};
+use eonproof_core::sig::{ADDRESS_PREFIX, Address, Scheme, set_address_prefix, valid_address_prefix};
 use eonproof_core::tx::Tx;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -529,6 +530,12 @@ struct Overview {
     balance: String,
     /// Payments sent that are not yet in a block.
     pending: u64,
+    /// "Testnet" and the like for a network this build knows; otherwise "Private network".
+    network: &'static str,
+    /// True when this network's coins are worth nothing.
+    network_test: bool,
+    /// The chain id as the four characters it spells, when it does (`EPT1`).
+    chain_tag: Option<String>,
     /// Mining rewards earned but not yet spendable; not part of `balance`.
     maturing: String,
     maturing_rewards: u64,
@@ -560,6 +567,9 @@ impl Overview {
             problem: Some(problem),
             balance: String::new(),
             pending: 0,
+            network: "",
+            network_test: false,
+            chain_tag: None,
             maturing: String::new(),
             maturing_rewards: 0,
             unlock_in_blocks: 0,
@@ -596,6 +606,20 @@ fn check_network(app: &App, inner: &mut Inner, genesis: &str, chain_id: u32) -> 
     }
 }
 
+/// Shows addresses the way the given network writes them. A network this
+/// build knows is recognised by its genesis and chain id, which a node
+/// cannot fake; for any other the node's word is taken, since the prefix
+/// changes only how an address looks, never where coins go.
+fn show_addresses_for(genesis: &str, chain_id: u32, claimed_prefix: Option<&str>) -> Option<&'static networks::Known> {
+    let known = networks::by_identity(genesis, chain_id);
+    let prefix = match known {
+        Some(known) => known.spec().address_prefix,
+        None => claimed_prefix.filter(|p| valid_address_prefix(p)).unwrap_or(ADDRESS_PREFIX).to_string(),
+    };
+    let _ = set_address_prefix(&prefix);
+    known
+}
+
 fn overview_impl(app: &App) -> Reply<Overview> {
     let (address, node, explorer) = {
         let mut inner = app.lock()?;
@@ -617,6 +641,7 @@ fn overview_impl(app: &App) -> Reply<Overview> {
             return Ok(Overview::offline(problem));
         }
     }
+    let known = show_addresses_for(&genesis, chain_id, status["address_prefix"].as_str());
     let account = client::call(node, "GET", &format!("/account/{address}"), "")?;
     let history = explorer
         .parse::<SocketAddr>()
@@ -642,6 +667,9 @@ fn overview_impl(app: &App) -> Reply<Overview> {
         problem: None,
         balance: account["balance_coins"].as_str().unwrap_or("0").to_string(),
         pending: next_nonce.saturating_sub(nonce),
+        network: known.map_or("Private network", |k| k.title),
+        network_test: known.is_some_and(|k| k.test),
+        chain_tag: eonproof::spec::chain_tag(chain_id),
         maturing: account["maturing_coins"].as_str().unwrap_or("0").to_string(),
         maturing_rewards: account["maturing_rewards"].as_u64().unwrap_or(0),
         unlock_in_blocks: account["next_unlock_height"]
@@ -724,7 +752,13 @@ fn with_fee(ctx: &client::Context, build: impl Fn(u64) -> Result<Tx, String>) ->
 /// Builds and signs the payment, checked against the remembered network and
 /// the account's balance. Nothing is sent.
 fn build_payment(app: &App, to: &str, amount: &str) -> Reply<(Tx, client::Context, SocketAddr)> {
-    let to = Address::parse(to.trim()).map_err(|_| "That is not a valid address. Check it against the original.".to_string())?;
+    let to = Address::parse(to.trim()).map_err(|e| {
+        if e.to_string().contains("different Eonproof network") {
+            "That address is for a different Eonproof network than the one this wallet is connected to.".to_string()
+        } else {
+            "That is not a valid address. Check it against the original.".to_string()
+        }
+    })?;
     let amount = parse_coins(amount.trim()).map_err(|_| "Enter an amount such as 1.5, with at most 8 decimal places.".to_string())?;
     if amount == 0 {
         return Err("Enter an amount greater than zero.".into());
@@ -1031,6 +1065,10 @@ pub fn run() {
                 .ok()
                 .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
                 .unwrap_or_default();
+            // Addresses look right from the first screen, before any node has answered.
+            if let Some(network) = &settings.network {
+                show_addresses_for(&network.genesis, network.chain_id, None);
+            }
             app.manage(App { dir, inner: Mutex::new(Inner { settings, unlocked: None }) });
             Ok(())
         })

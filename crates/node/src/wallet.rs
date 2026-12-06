@@ -123,7 +123,7 @@ impl Wallet {
             .map_err(|_| "encryption failed".to_string())?;
         let keystore = Keystore {
             version: KEYSTORE_VERSION,
-            address: self.address.to_string(),
+            address: self.address.stored(),
             scheme: scheme.name().to_string(),
             public_key: to_hex(self.key.public_key().map_err(|e| e.to_string())?.as_bytes()),
             kdf: KdfParams { name: KDF_NAME.into(), iterations, salt: to_hex(&salt) },
@@ -155,7 +155,7 @@ impl Wallet {
             return Err("unsupported wallet encryption".into());
         }
         let scheme = Scheme::from_name(&ks.scheme).ok_or_else(|| format!("unknown signature scheme {}", ks.scheme))?;
-        let address = Address::parse(&ks.address).map_err(|e| format!("wallet address: {e}"))?;
+        let address = Address::parse_stored(&ks.address).map_err(|e| format!("wallet address: {e}"))?;
         let public_key = PublicKey::new(scheme, from_hex(&ks.public_key).map_err(|e| e.to_string())?)
             .map_err(|e| format!("wallet public key: {e}"))?;
         let address_matches_key = public_key.address() == address;

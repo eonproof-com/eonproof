@@ -1,0 +1,28 @@
+{
+  "name": "eonproof-testnet",
+  "chain_id": 1162892337,
+  "address_prefix": "tep",
+  "genesis_time": 1796531518,
+  "block_time_secs": 120,
+  "initial_difficulty": 16777216,
+  "min_difficulty": 65536,
+  "difficulty_half_life_secs": 43200,
+  "initial_subsidy": 1000000000,
+  "halving_interval": 1050000,
+  "max_block_bytes": 2097152,
+  "max_tx_bytes": 102400,
+  "min_fee_per_byte": 1,
+  "max_future_drift_secs": 120,
+  "max_reorg_depth": 1000,
+  "reward_maturity_blocks": 500,
+  "alloc": [],
+  "checkpoints": [],
+  "seeds": [
+    "seed1.testnet.eonproof.com:8644",
+    "seed2.testnet.eonproof.com:8644",
+    "seed3.testnet.eonproof.com:8644",
+    "34.202.132.173:8644",
+    "52.57.210.58:8644",
+    "3.1.30.84:8644"
+  ]
+}

@@ -25,6 +25,9 @@ export type Overview = {
   problem: string | null;
   balance: string;
   pending: number;
+  network: string;
+  network_test: boolean;
+  chain_tag: string | null;
   maturing: string;
   maturing_rewards: number;
   unlock_in_blocks: number;

@@ -43,10 +43,10 @@ mockIPC((command, args) => {
     case "forget_network":
       return { node: "127.0.0.1:8645", explorer: "127.0.0.1:8646", network: { genesis: "5e97806f55486abe09a441561d70948b4d818c7d4992ff619cb19057c32fea7e", chain_id: 2005440426 } };
     case "check_address":
-      return /^ep[0-9a-f]{72}$/.test(a.address.trim());
+      return /^t?ep[0-9a-f]{72}$/.test(a.address.trim());
     case "overview":
       return {
-        connected: true, problem: null, balance: "1284.49994543", pending: 1, maturing: "3120", maturing_rewards: 312, unlock_in_blocks: 188, block_time_secs: 120, height: 48211, peers: 6, chain_id: 2005440426,
+        connected: true, problem: null, balance: "1284.49994543", pending: 1, network: "Testnet", network_test: true, chain_tag: "EPT1", maturing: "3120", maturing_rewards: 312, unlock_in_blocks: 188, block_time_secs: 120, height: 48211, peers: 6, chain_id: 2005440426,
         genesis: "5e97806f55486abe", chain_scheme: session.scheme, key_missing: false, key_change: "none", new_scheme: null,
         history: [
           { id: "a1".repeat(32), type: "transfer", from: friend, to: address, amount_coins: "250", new_scheme: null, fee_coins: "0.00003541", block_height: 48190, timestamp: now - 2400 },

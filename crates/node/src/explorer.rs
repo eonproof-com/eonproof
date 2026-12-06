@@ -260,6 +260,8 @@ impl Explorer {
         Page::Json(json!({
             "network": self.network,
             "chain_id": params.chain_id,
+            "chain_tag": crate::spec::chain_tag(params.chain_id),
+            "address_prefix": eonproof_core::sig::address_prefix(),
             "height": status.height,
             "tip": status.tip.to_hex(),
             "genesis": status.genesis.to_hex(),

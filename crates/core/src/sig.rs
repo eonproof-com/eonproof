@@ -431,7 +431,35 @@ fn slh_sign<P: ParameterSet>(sk: &[u8], msg: &[u8]) -> Result<Vec<u8>, CryptoErr
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Address(pub [u8; 32]);
 
-const ADDRESS_PREFIX: &str = "ep";
+/// The prefix addresses are stored under, and the one mainnet shows.
+pub const ADDRESS_PREFIX: &str = "ep";
+
+/// The prefix this process shows addresses with and expects them typed with.
+/// Test networks use their own (`tep`), so that an address copied from one
+/// cannot be mistaken for, or pasted as, a mainnet address. It is a matter of
+/// presentation only: the 32 bytes, and everything consensus sees, are the
+/// same on every network.
+static SHOWN_PREFIX: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// A prefix is 1 to 8 lowercase letters.
+pub fn valid_address_prefix(prefix: &str) -> bool {
+    (1..=8).contains(&prefix.len()) && prefix.bytes().all(|c| c.is_ascii_lowercase())
+}
+
+/// Chooses the prefix addresses are shown and typed with from now on. Call it
+/// once the network is known; until then it is `ep`.
+pub fn set_address_prefix(prefix: &str) -> Result<(), DecodeError> {
+    if !valid_address_prefix(prefix) {
+        return Err(DecodeError::Invalid("an address prefix is 1 to 8 lowercase letters"));
+    }
+    *SHOWN_PREFIX.write().unwrap_or_else(|e| e.into_inner()) = (prefix != ADDRESS_PREFIX).then(|| prefix.to_string());
+    Ok(())
+}
+
+/// The prefix currently in use.
+pub fn address_prefix() -> String {
+    SHOWN_PREFIX.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| ADDRESS_PREFIX.to_string())
+}
 
 impl Address {
     fn checksum(&self) -> [u8; 4] {
@@ -439,11 +467,19 @@ impl Address {
         [h.0[0], h.0[1], h.0[2], h.0[3]]
     }
 
-    /// Parses the text form: `ep`, 64 hex digits, then an 8-digit checksum that
-    /// catches typos before funds are sent to a mistyped address.
-    pub fn parse(s: &str) -> Result<Address, DecodeError> {
-        let rest = s.strip_prefix(ADDRESS_PREFIX).ok_or(DecodeError::Invalid("address must start with 'ep'"))?;
-        if rest.len() != 72 || !rest.is_ascii() {
+    fn parse_under(prefix: &str, s: &str) -> Result<Address, DecodeError> {
+        let Some(rest) = s.strip_prefix(prefix).filter(|rest| rest.len() == 72) else {
+            // Well-formed apart from the prefix: an address of another network.
+            let digits = s.len().checked_sub(72).filter(|at| s.is_char_boundary(*at)).map(|at| s.split_at(at));
+            return Err(match digits {
+                Some((other, rest)) if valid_address_prefix(other) && Self::parse_under(other, &format!("{other}{rest}")).is_ok() => {
+                    DecodeError::Invalid("this address belongs to a different Eonproof network")
+                }
+                _ if s.starts_with(prefix) => DecodeError::Invalid("address has the wrong length"),
+                _ => DecodeError::Invalid("address does not start with this network's prefix"),
+            });
+        };
+        if !rest.is_ascii() {
             return Err(DecodeError::Invalid("address has the wrong length"));
         }
         if rest.bytes().any(|c| c.is_ascii_uppercase()) {
@@ -456,11 +492,32 @@ impl Address {
         }
         Ok(addr)
     }
+
+    /// Parses the text form: this network's prefix, 64 hex digits, then an
+    /// 8-digit checksum that catches typos before funds are sent to a
+    /// mistyped address. An address written for another network is refused.
+    pub fn parse(s: &str) -> Result<Address, DecodeError> {
+        Self::parse_under(&address_prefix(), s)
+    }
+
+    /// Parses the form kept in files (always `ep`), whatever the network.
+    pub fn parse_stored(s: &str) -> Result<Address, DecodeError> {
+        Self::parse_under(ADDRESS_PREFIX, s)
+    }
+
+    /// The form kept in files: always `ep`, so a wallet file reads the same on every network.
+    pub fn stored(&self) -> String {
+        self.with_prefix(ADDRESS_PREFIX)
+    }
+
+    pub fn with_prefix(&self, prefix: &str) -> String {
+        format!("{prefix}{}{}", to_hex(&self.0), to_hex(&self.checksum()))
+    }
 }
 
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{ADDRESS_PREFIX}{}{}", to_hex(&self.0), to_hex(&self.checksum()))
+        f.write_str(&self.with_prefix(&address_prefix()))
     }
 }
 
@@ -596,6 +653,15 @@ mod tests {
         for other in ["pq", "EP", "eq", "0x", "e"] {
             assert!(Address::parse(&format!("{other}{}", &text[2..])).is_err(), "prefix {other:?} was accepted");
         }
+
+        // Another network's prefix over the same digits is recognised for what it is.
+        let testnet = addr.with_prefix("tep");
+        assert!(matches!(Address::parse(&testnet), Err(DecodeError::Invalid(m)) if m.contains("different Eonproof network")));
+        assert_eq!(Address::parse_under("tep", &testnet).unwrap(), addr);
+        assert!(Address::parse_under("tep", &text).is_err());
+        assert_eq!(Address::parse_stored(&addr.stored()).unwrap(), addr);
+        assert!(valid_address_prefix("tep") && !valid_address_prefix("") && !valid_address_prefix("Tep") && !valid_address_prefix("ep1"));
+        assert!(set_address_prefix("0x").is_err());
 
         // Same key bytes under a different scheme id give a different address.
         let a = tagged("eonproof/address", &[&[2], pk.as_bytes()]);

@@ -4,6 +4,7 @@
 pub mod addrbook;
 pub mod client;
 pub mod explorer;
+pub mod networks;
 pub mod node;
 pub mod protocol;
 pub mod rpc;
