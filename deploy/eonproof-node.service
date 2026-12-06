@@ -10,7 +10,7 @@
 # /etc/eonproof/node.env as EONPROOF_NODE_ARGS="...".
 [Unit]
 Description=Eonproof node
-Documentation=https://github.com/0xquant/eonproof
+Documentation=https://github.com/eonproof-com/eonproof
 After=network-online.target
 Wants=network-online.target
 
