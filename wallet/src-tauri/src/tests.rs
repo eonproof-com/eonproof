@@ -212,6 +212,11 @@ fn a_node_on_another_network_cannot_get_anything_signed() {
     assert_eq!(other.handle.account(Address([0x43; 32])).unwrap().balance, 0);
 
     // Only a deliberate reset lets the wallet adopt the other network.
+    // With the built-in node there is nothing to reset, and the wallet refuses to.
+    app.lock().unwrap().settings.builtin_node = true;
+    assert!(forget_network_impl(&app).unwrap_err().contains("built-in node is off"));
+    assert!(app.lock().unwrap().settings.network.is_some());
+    app.lock().unwrap().settings.builtin_node = false;
     assert!(forget_network_impl(&app).unwrap().network.is_none());
     assert!(overview_impl(&app).unwrap().connected);
     assert_eq!(get_settings_impl(&app).unwrap().network.unwrap().chain_id, 909_003);

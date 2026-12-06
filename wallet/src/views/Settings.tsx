@@ -125,7 +125,17 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
       <section className="space-y-3">
         <h2 className="font-display text-lg font-bold">Network</h2>
         <Card className="space-y-4 p-6 text-sm">
-          {settings.network ? (
+          {settings.builtin_node ? (
+            <>
+              <p className="text-base font-semibold">
+                {overview?.connected ? `${overview.network}${overview.chain_tag ? ` · ${overview.chain_tag}` : ""}` : "Connecting…"}
+              </p>
+              <p className="text-slate">
+                The built-in node joins this network and the wallet signs for no other.
+                {overview?.connected && overview.network_test && " Its coins have no value."}
+              </p>
+            </>
+          ) : settings.network ? (
             <>
               <p>
                 This wallet signs only for chain id <strong>{settings.network.chain_id}</strong>, genesis{" "}

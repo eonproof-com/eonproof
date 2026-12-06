@@ -750,9 +750,14 @@ fn stop_mining_impl(app: &App) -> Reply<()> {
 }
 
 /// Forgets the remembered network, so the next node contacted defines it
-/// again. Only for moving the wallet to a different network on purpose.
+/// again. Only for moving a wallet that uses a separate node to a different
+/// network on purpose.
 fn forget_network_impl(app: &App) -> Reply<Settings> {
     let mut inner = app.lock()?;
+    // The built-in node is on the wallet's network by construction: there is nothing to move.
+    if inner.settings.builtin_node {
+        return Err("The network can only be reset when the built-in node is off.".into());
+    }
     let mut settings = inner.settings.clone();
     settings.network = None;
     app.save_settings(&settings)?;
