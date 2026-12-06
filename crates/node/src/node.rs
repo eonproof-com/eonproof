@@ -17,7 +17,7 @@ use eonproof_core::params::ChainParams;
 use eonproof_core::sig::{Address, Scheme, SecretKey};
 use eonproof_core::state::TxError;
 use eonproof_core::tx::Tx;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -53,6 +53,15 @@ const BOOK_SAVE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const SEED_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// Outbound messages queued per peer before the peer is judged too slow and dropped.
 const PEER_SEND_QUEUE: usize = 16;
+/// Transactions are passed on a few at a time, every quarter of a second,
+/// and only to a peer whose send queue is at most half full. A burst of
+/// thousands of transactions then trickles to every peer at a rate each can
+/// take (well under the limit at which a peer counts as flooding), instead
+/// of overflowing the queues and disconnecting the nodes from each other.
+const RELAY_PER_TICK: usize = 12;
+const RELAY_QUEUE_ROOM: usize = PEER_SEND_QUEUE / 2;
+/// Most transactions that may wait to be passed on to one peer.
+const MAX_RELAY_BACKLOG: usize = 100_000;
 /// Messages a peer may send per second before it is dropped for flooding.
 const MAX_MESSAGES_PER_SECOND: u32 = 200;
 /// A chain replacement that makes no progress for this long is abandoned.
@@ -244,7 +253,7 @@ enum Request {
 }
 
 enum Event {
-    PeerUp { id: u64, node_id: Hash32, addr: SocketAddr, outbound: bool, tx: SyncSender<Arc<Vec<u8>>>, stream: TcpStream },
+    PeerUp { id: u64, node_id: Hash32, addr: SocketAddr, outbound: bool, tx: SyncSender<Arc<Vec<u8>>>, queued: Arc<AtomicUsize>, stream: TcpStream },
     PeerMessage { id: u64, message: Box<Message> },
     PeerDown { id: u64, addr: SocketAddr, outbound: bool },
     Mined(Box<Block>),
@@ -772,8 +781,11 @@ fn run_connection(stream: TcpStream, addr: SocketAddr, role: Role, conn: Arc<Con
         // Writes happen on their own thread so a slow peer can never stall the event loop.
         let (tx, rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(PEER_SEND_QUEUE);
         let write_stream = stream.try_clone()?;
+        let queued = Arc::new(AtomicUsize::new(0));
+        let waiting = queued.clone();
         thread::Builder::new().spawn(move || {
             for bytes in rx {
+                waiting.fetch_sub(1, Ordering::Relaxed);
                 if writer.send(&bytes).is_err() {
                     break;
                 }
@@ -781,7 +793,7 @@ fn run_connection(stream: TcpStream, addr: SocketAddr, role: Role, conn: Arc<Con
             let _ = write_stream.shutdown(Shutdown::Both);
         })?;
 
-        let up = Event::PeerUp { id, node_id: transport::node_id(&peer_key), addr, outbound, tx, stream: stream.try_clone()? };
+        let up = Event::PeerUp { id, node_id: transport::node_id(&peer_key), addr, outbound, tx, queued, stream: stream.try_clone()? };
         if conn.events.send(up).is_err() {
             return Ok(());
         }
@@ -870,6 +882,10 @@ struct Peer {
     addr: SocketAddr,
     outbound: bool,
     tx: SyncSender<Arc<Vec<u8>>>,
+    /// How many messages wait in `tx` for the peer to take them.
+    queued: Arc<AtomicUsize>,
+    /// Transactions still to be passed on to this peer, oldest first.
+    relay: VecDeque<Hash32>,
     stream: TcpStream,
     /// Total work the peer last claimed.
     claimed_work: u128,
@@ -1030,7 +1046,7 @@ impl Node {
             match event {
                 Event::Stop => break,
                 Event::Tick => self.on_tick(),
-                Event::PeerUp { id, node_id, addr, outbound, tx, stream } => self.on_peer_up(id, node_id, addr, outbound, tx, stream),
+                Event::PeerUp { id, node_id, addr, outbound, tx, queued, stream } => self.on_peer_up(id, node_id, addr, outbound, tx, queued, stream),
                 Event::PeerDown { id, addr, outbound } => self.on_peer_down(id, addr, outbound),
                 Event::PeerMessage { id, message } => {
                     if self.peers.contains_key(&id) {
@@ -1066,6 +1082,8 @@ impl Node {
 
     fn send_bytes(&mut self, id: u64, bytes: Arc<Vec<u8>>) {
         let Some(peer) = self.peers.get(&id) else { return };
+        // Counted before it is queued: the writer may take it at once.
+        peer.queued.fetch_add(1, Ordering::Relaxed);
         match peer.tx.try_send(bytes) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => self.drop_peer(id, "send queue full or closed"),
@@ -1077,6 +1095,35 @@ impl Node {
         let ids: Vec<u64> = self.peers.keys().copied().filter(|id| Some(*id) != except).collect();
         for id in ids {
             self.send_bytes(id, bytes.clone());
+        }
+    }
+
+    /// Queues a pending transaction to be passed on to every peer but `except`.
+    fn relay_tx(&mut self, tx: Hash32, except: Option<u64>) {
+        for (id, peer) in &mut self.peers {
+            if Some(*id) != except && peer.relay.len() < MAX_RELAY_BACKLOG {
+                peer.relay.push_back(tx);
+            }
+        }
+    }
+
+    /// Passes on the next few queued transactions to each peer that has room for them.
+    fn relay_pending(&mut self) {
+        let mut out: Vec<(u64, Arc<Vec<u8>>)> = Vec::new();
+        for (id, peer) in &mut self.peers {
+            let room = RELAY_QUEUE_ROOM.saturating_sub(peer.queued.load(Ordering::Relaxed)).min(RELAY_PER_TICK);
+            let mut sent = 0;
+            while sent < room {
+                let Some(tx_id) = peer.relay.pop_front() else { break };
+                // Mined or dropped since it was queued: nothing to pass on.
+                if let Some(tx) = self.mempool.get(&tx_id) {
+                    out.push((*id, Arc::new(Message::NewTx { tx: (*tx).clone() }.encode())));
+                    sent += 1;
+                }
+            }
+        }
+        for (id, bytes) in out {
+            self.send_bytes(id, bytes);
         }
     }
 
@@ -1097,7 +1144,17 @@ impl Node {
         Message::Status { height: self.chain.height(), total_work: self.chain.total_work(), tip: self.chain.tip_hash() }
     }
 
-    fn on_peer_up(&mut self, id: u64, node_id: Hash32, addr: SocketAddr, outbound: bool, tx: SyncSender<Arc<Vec<u8>>>, stream: TcpStream) {
+    #[allow(clippy::too_many_arguments)]
+    fn on_peer_up(
+        &mut self,
+        id: u64,
+        node_id: Hash32,
+        addr: SocketAddr,
+        outbound: bool,
+        tx: SyncSender<Arc<Vec<u8>>>,
+        queued: Arc<AtomicUsize>,
+        stream: TcpStream,
+    ) {
         let refuse = |stream: &TcpStream| {
             let _ = stream.shutdown(Shutdown::Both);
         };
@@ -1148,7 +1205,22 @@ impl Node {
         self.log(|| format!("peer connected: {addr} ({})", if outbound { "outbound" } else { "inbound" }));
         self.peers.insert(
             id,
-            Peer { node_id, addr, outbound, tx, stream, claimed_work: 0, sync_tip: None, asked_peers: false, last_shared: None, listen_addr: None },
+            Peer {
+                node_id,
+                addr,
+                outbound,
+                tx,
+                queued,
+                // A new peer is told about everything pending here, so a transaction
+                // that was made while this node had no peers still gets out.
+                relay: self.mempool.ids_by_sender().into(),
+                stream,
+                claimed_work: 0,
+                sync_tip: None,
+                asked_peers: false,
+                last_shared: None,
+                listen_addr: None,
+            },
         );
         let status = self.status_message();
         self.send(id, &status);
@@ -1259,6 +1331,7 @@ impl Node {
     }
 
     fn on_tick(&mut self) {
+        self.relay_pending();
         // Keep configured peers connected. This is not limited by how many inbound peers there are.
         let addrs: Vec<SocketAddr> = self.config.peers.iter().map(|p| p.addr).collect();
         for addr in addrs {
@@ -1582,7 +1655,7 @@ impl Node {
         match self.mempool.add(tx.clone(), self.chain.tip_state()) {
             Ok(_) => {
                 self.job_dirty = true;
-                self.broadcast(&Message::NewTx { tx }, Some(id));
+                self.relay_tx(tx.id(), Some(id));
             }
             Err(MempoolError::Invalid(error)) => {
                 if rejection_is_stable(&error) {
@@ -1919,7 +1992,7 @@ impl Node {
                 let result = match self.mempool.add((*tx).clone(), self.chain.tip_state()) {
                     Ok(id) => {
                         self.job_dirty = true;
-                        self.broadcast(&Message::NewTx { tx: *tx }, None);
+                        self.relay_tx(id, None);
                         Ok(id)
                     }
                     Err(MempoolError::AlreadyKnown) => Ok(tx.id()),

@@ -316,3 +316,49 @@ fn mining_can_be_switched_on_and_off_while_running() {
     assert_eq!(a.status().unwrap().mining_threads, 1);
     a.stop();
 }
+
+/// Signs `count` payments from each of `senders` fresh accounts funded at genesis.
+fn many_payments(params: &mut ChainParams, senders: usize, count: u64) -> Vec<Tx> {
+    let keys: Vec<SecretKey> = (0..senders).map(|_| SecretKey::generate(Scheme::MlDsa65).unwrap()).collect();
+    params.alloc = keys.iter().map(|k| (k.public_key().unwrap().address(), 100 * COIN)).collect();
+    let mut txs = Vec::new();
+    for key in &keys {
+        let from = key.public_key().unwrap().address();
+        for nonce in 0..count {
+            txs.push(Tx::transfer(params.chain_id, key, from, nonce, 10_000, Address([0x22; 32]), 1, nonce == 0).unwrap());
+        }
+    }
+    txs
+}
+
+#[test]
+fn a_burst_of_payments_reaches_every_node() {
+    // Found on the testnet: 1,700 payments handed to one node within a few
+    // seconds overflowed the queues between nodes, which then disconnected
+    // from each other, and the payments that had not crossed yet never did.
+    let mut params = fast_params();
+    let txs = many_payments(&mut params, 20, 40);
+    let a = start(&params, |_| {});
+    let b = start(&params, |c| c.peers = vec![a.p2p_addr.unwrap().into()]);
+    let c = start(&params, |c| c.peers = vec![b.p2p_addr.unwrap().into()]);
+    wait_for("the nodes to connect", Duration::from_secs(20), || b.status().unwrap().peers == 2 && c.status().unwrap().peers == 1);
+    for tx in &txs {
+        a.submit_tx(tx.clone()).unwrap();
+    }
+    // Nobody mines, so every payment must end up pending on the far node, two hops away.
+    wait_for("every payment to reach the far node", Duration::from_secs(120), || c.status().unwrap().mempool_txs == txs.len());
+    assert_eq!(b.status().unwrap().mempool_txs, txs.len());
+    assert_eq!((a.status().unwrap().peers, b.status().unwrap().peers, c.status().unwrap().peers), (1, 2, 1));
+}
+
+#[test]
+fn a_payment_made_while_alone_reaches_a_node_that_connects_later() {
+    let mut params = fast_params();
+    let txs = many_payments(&mut params, 3, 5);
+    let a = start(&params, |_| {});
+    for tx in &txs {
+        a.submit_tx(tx.clone()).unwrap();
+    }
+    let b = start(&params, |c| c.peers = vec![a.p2p_addr.unwrap().into()]);
+    wait_for("the newcomer to learn of the pending payments", Duration::from_secs(30), || b.status().unwrap().mempool_txs == txs.len());
+}

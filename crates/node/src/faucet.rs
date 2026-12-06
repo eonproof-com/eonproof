@@ -24,7 +24,7 @@ use eonproof_core::tx::Tx;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -103,6 +103,24 @@ fn status(config: &FaucetConfig) -> (u16, Value) {
 /// One request for coins. Holding the ledger for the whole of it means
 /// payments are made one at a time, so their sequence numbers never collide
 /// and the limits cannot be raced.
+/// Who a visitor counts as. One internet connection is one visitor: an IPv6
+/// connection comes with billions of addresses (a /64, often more), so those
+/// count together, and an IPv4 address written the IPv6 way counts as itself.
+/// Anything that is not an IP address counts as written.
+fn visitor_group(visitor: &str) -> String {
+    match visitor.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.to_string(),
+        Ok(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
+        Err(_) => visitor.to_string(),
+    }
+}
+
 fn drip(config: &FaucetConfig, ledger: &Mutex<Ledger>, body: &[u8]) -> (u16, Value) {
     let Ok(request) = serde_json::from_slice::<Value>(body) else {
         return error(400, "the request must be JSON");
@@ -117,7 +135,7 @@ fn drip(config: &FaucetConfig, ledger: &Mutex<Ledger>, body: &[u8]) -> (u16, Val
     if visitor.is_empty() || visitor.len() > 64 {
         return error(400, "the request does not say who is asking");
     }
-    let (address_key, visitor_key) = (format!("a:{to}"), format!("v:{visitor}"));
+    let (address_key, visitor_key) = (format!("a:{to}"), format!("v:{}", visitor_group(visitor)));
 
     let Ok(mut ledger) = ledger.lock() else { return error(503, "The faucet is unavailable.") };
     ledger.forget_old(config.wait);
@@ -181,4 +199,21 @@ pub fn serve(addr: SocketAddr, config: FaucetConfig, stop: Arc<AtomicBool>) -> i
         Reply::json(status, &value)
     });
     serve_http(addr, stop, 1024, "faucet", handler)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visitor_group;
+
+    #[test]
+    fn one_connection_is_one_visitor_however_many_addresses_it_has() {
+        // Two addresses on the same IPv6 connection are one visitor; a neighbour's is another.
+        assert_eq!(visitor_group("2001:db8:1:2:aaaa::1"), visitor_group("2001:db8:1:2:ffff:1:2:3"));
+        assert_ne!(visitor_group("2001:db8:1:2::1"), visitor_group("2001:db8:1:3::1"));
+        // IPv4 is one address per visitor, however it is written.
+        assert_eq!(visitor_group("::ffff:203.0.113.7"), visitor_group("203.0.113.7"));
+        assert_ne!(visitor_group("203.0.113.7"), visitor_group("203.0.113.8"));
+        // Not an address at all: taken as written.
+        assert_eq!(visitor_group("unknown"), "unknown");
+    }
 }

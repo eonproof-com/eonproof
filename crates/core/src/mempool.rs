@@ -214,6 +214,12 @@ impl Mempool {
         }
     }
 
+    /// Every pending transaction's id, each sender's in nonce order, which is
+    /// an order in which another node can accept them.
+    pub fn ids_by_sender(&self) -> Vec<Hash32> {
+        self.senders.values().flat_map(|s| s.txs.values().copied()).collect()
+    }
+
     /// Picks transactions for a block of at most `max_bytes`, highest fee rate
     /// first, while keeping each sender's transactions in nonce order.
     pub fn select(&self, max_bytes: usize) -> Vec<Arc<Tx>> {
