@@ -230,6 +230,58 @@ in turn:
 The last fix (round 3) is covered by a regression test written by the author
 but was not itself re-examined by the independent reviewer.
 
+### Stress test of the public testnet (December 2026)
+
+The earlier work attacked nodes started inside test programs. This attacked
+the testnet's real servers over the internet, from one address, with a
+purpose-built tool: silent connections, handshake floods, repeated requests
+for data, requests whose answers are never read, and a flood of valid
+payments that kept every block full (2 MB, about 615 payments) for 16 blocks.
+
+What held:
+
+- 640 silent connections: the node kept 8 and closed them at its handshake
+  deadline. A handshake flood from 32 threads completed 8 handshakes per ten
+  seconds; the rest were refused at once. Blocks kept arriving throughout.
+- Full blocks reached a server in the same region 0.25 s after the miner
+  accepted them and a server on another continent 1.9 s after. The interval
+  between blocks did not change.
+- The public explorer answered 300 uncached requests, 30 at a time, without
+  errors (2 s on average, 5 s at worst).
+
+What broke, and was fixed:
+
+1. **A burst of payments disconnected the network's nodes from each other.**
+   About 1,700 payments handed to one node within seconds overflowed the send
+   queues between nodes; they dropped their connections, reconnected seconds
+   later, and the payments that had not crossed yet were never sent again.
+   Transactions are now passed on from a queue per peer, a few at a time and
+   only while the peer has room, and a newly connected peer is told about
+   everything pending. Tests: `a_burst_of_payments_reaches_every_node`,
+   `a_payment_made_while_alone_reaches_a_node_that_connects_later`.
+2. **A peer that asked for blocks and never read the answers made the node
+   hold every answer in memory.** Six such connections cost a server 460 MB;
+   a node's 32 inbound slots would have exhausted a 2 GB server. A peer with
+   a full answer still unread now gets no further answers until it reads; the
+   same attack afterwards cost about 80 MB and did not grow. Test:
+   `regression_a_peer_that_never_reads_cannot_make_the_node_hold_many_answers`.
+3. **The faucet counted every IPv6 address as a different visitor.** One
+   connection has billions of them. A /64 now counts as one visitor.
+
+What it showed and is not fixed:
+
+- **Filling every block is cheap.** At the minimum fee of one base unit per
+  byte, a full block costs its sender about 0.02 EPROOF while the block pays
+  10. Sustained, that grows the chain by about 1.4 GB a day. Whether the
+  minimum fee should be higher is an economic decision, not made here.
+- One address can download about 2 MB/s from a node by asking for the same
+  data repeatedly. This costs the node's operator bandwidth, not stability.
+  There is no bandwidth budget per peer.
+- Pending transactions are held in memory only: a node that restarts forgets
+  them. Other nodes that still hold them now pass them back.
+- Deep reorganisations were not attempted on the live network; they are
+  covered by the tests above, on private networks.
+
 ### Open risks in the node, as assessed by that reviewer
 
 In order of severity:
