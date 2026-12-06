@@ -22,8 +22,8 @@ changes only.
 
 **Status: audit-ready prototype, not production.** It has an extensive test
 suite and has been through internal adversarial review, but it has not had an
-independent external security audit or a public test network. Do not put real
-value on it until both have happened. See [docs/SECURITY.md](docs/SECURITY.md)
+independent external security audit, and its public test network is new. Do
+not put real value on it until it has had both an audit and time under attack. See [docs/SECURITY.md](docs/SECURITY.md)
 for exactly what has and has not been verified.
 
 ## Build
@@ -80,6 +80,19 @@ eonproof rotate --wallet alice.wallet.json --out alice2.wallet.json \
 The address stays the same. Once the rotation is confirmed in a block, only the
 new wallet file can sign for the account. This is the mechanism that lets the
 chain outlive any single signature algorithm.
+
+## The public testnet
+
+```sh
+eonproof node --network testnet --data testnet-data     # add --mine ADDRESS to mine
+eonproof address --wallet miner.wallet.json --network testnet
+```
+
+The testnet's definition is built in. It follows the mainnet rules, its coins
+have no value, and its addresses start with `tep` so that they cannot be
+mistaken for mainnet (`ep`) addresses. See [`deploy/testnet`](deploy/testnet/)
+for how the public servers are run, and <https://explorer.testnet.eonproof.com>
+to watch it.
 
 ## Block explorer
 

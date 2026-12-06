@@ -51,6 +51,14 @@ composite-signature format.)
 bytes. Text form: `ep`, 64 lowercase hex digits, then 8 hex digits of
 `H("eonproof/address-checksum", address)`.
 
+The prefix belongs to the network: `ep` on mainnet, `tep` on the testnet, and
+whatever a chain file's `address_prefix` says elsewhere (1 to 8 lowercase
+letters, default `ep`). It is presentation only. The 32 bytes are the same
+on every network, the checksum does not cover the prefix, and files always
+store the `ep` form. Software refuses an address written with another
+network's prefix, so a testnet address cannot be pasted into a mainnet
+payment.
+
 **Secret keys** are stored as seeds: 32 bytes for ML-DSA, 32 + 32 for the
 hybrid, and the 4n-byte FIPS 205 private key for SLH-DSA (whose public half is
 re-derived and checked on load).
