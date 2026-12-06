@@ -45,6 +45,9 @@ impl Embedded {
         config.data_dir = Some(dir.join("node").join(network.name));
         // Outbound connections only: a wallet should not open a port on its owner's computer.
         config.listen = None;
+        // Nobody catches up from this node (it accepts no connections), so it need
+        // not keep old signatures: the chain then takes a fraction of the disk.
+        config.keep_signatures = Some(eonproof::node::DEFAULT_KEEP_SIGNATURES);
         config.discover = true;
         config.seeds = spec.seeds.clone();
         let handle = node::start(config).map_err(|e| format!("The built-in node could not start: {e}"))?;

@@ -255,3 +255,62 @@ mod tests {
         assert!(Tx::decode(&bytes).is_err());
     }
 }
+
+/// A transaction with its signatures removed, as a node keeps it once the
+/// block that holds it is buried too deep to ever be re-examined.
+///
+/// What remains is everything that changes balances (the body, and the public
+/// key if this transaction registered one), the hash of the full transaction
+/// (so the block's transaction root can still be recomputed and matched to
+/// its header), and the full transaction's size (which the fee rule needs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StrippedTx {
+    pub body: TxBody,
+    pub auth_key: Option<PublicKey>,
+    pub witness_hash: Hash32,
+    pub size: u32,
+}
+
+impl Tx {
+    pub fn strip(&self) -> StrippedTx {
+        StrippedTx { body: self.body.clone(), auth_key: self.auth_key.clone(), witness_hash: self.witness_hash(), size: self.encoded_len() as u32 }
+    }
+}
+
+impl StrippedTx {
+    pub fn id(&self) -> Hash32 {
+        self.body.id()
+    }
+
+    pub fn encode_into(&self, w: &mut Writer) {
+        self.body.encode(w);
+        match &self.auth_key {
+            None => {
+                w.u8(0);
+            }
+            Some(key) => {
+                w.u8(1);
+                key.encode(w);
+            }
+        }
+        w.fixed(&self.witness_hash.0);
+        w.u32(self.size);
+    }
+
+    pub fn decode_from(r: &mut Reader<'_>) -> Result<StrippedTx, DecodeError> {
+        let body = TxBody::decode(r)?;
+        let auth_key = match r.u8()? {
+            0 => None,
+            1 => Some(PublicKey::decode(r)?),
+            _ => return Err(DecodeError::Invalid("bad key-present flag")),
+        };
+        Ok(StrippedTx { body, auth_key, witness_hash: Hash32(r.fixed()?), size: r.u32()? })
+    }
+
+    /// The transaction as it can still be shown: the body and key are real,
+    /// the signatures are gone. Never valid, so it can never be mistaken for
+    /// the original by anything that checks.
+    pub fn for_display(&self) -> Tx {
+        Tx { body: self.body.clone(), auth_key: self.auth_key.clone(), signature: Vec::new(), rotation_proof: Vec::new() }
+    }
+}

@@ -275,7 +275,9 @@ What it showed, and what was done afterwards:
   smaller share than on Bitcoin. The standard minimum for new networks is now
   2, which makes it a larger share (the comparison is in DESIGN.md). The
   testnet keeps the rules it was created with. Sustained, full blocks grow the
-  chain by about 1.4 GB a day at most; old signatures cannot yet be discarded.
+  chain by about 1.4 GB a day at most. A node may now discard the signatures
+  of old blocks (`--prune`, on by default in the wallet), which leaves about
+  a twentieth; nodes that others catch up from must still keep everything.
 - **One address could download the same data without limit** (about 2 MB/s
   in the test), at the operator's expense. Each source now has an allowance
   for blocks and headers it asks for: 64 MB at once, then 1 MB a second, and

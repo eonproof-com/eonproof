@@ -13,7 +13,7 @@ use crate::codec::Writer;
 use crate::hash::{Hash32, tagged};
 use crate::params::ChainParams;
 use crate::sig::{self, Address, Domain, PublicKey};
-use crate::tx::{Tx, TxAction};
+use crate::tx::{StrippedTx, Tx, TxAction, TxBody};
 use std::fmt;
 use std::sync::Arc;
 
@@ -243,11 +243,30 @@ pub fn min_fee(params: &ChainParams, size: usize) -> u64 {
 /// Cheap checks run before signature verification so that invalid
 /// transactions cost little to reject.
 pub fn apply_tx(state: &mut State, tx: &Tx, params: &ChainParams) -> Result<u64, TxError> {
-    let body = &tx.body;
+    apply(state, &tx.body, tx.auth_key.as_ref(), tx.encoded_len(), Some((&tx.signature, &tx.rotation_proof)), params)
+}
+
+/// Applies a transaction whose signatures were checked when its block was
+/// accepted and have since been discarded. Every other rule is applied as
+/// for a full transaction; the caller must compare the resulting state with
+/// the one the block's header commits to.
+pub fn apply_stripped_tx(state: &mut State, tx: &StrippedTx, params: &ChainParams) -> Result<u64, TxError> {
+    apply(state, &tx.body, tx.auth_key.as_ref(), tx.size as usize, None, params)
+}
+
+/// `signatures` is the transaction's signature and rotation proof, or `None`
+/// when they were verified earlier and are no longer held.
+fn apply(
+    state: &mut State,
+    body: &TxBody,
+    revealed_key: Option<&PublicKey>,
+    size: usize,
+    signatures: Option<(&[u8], &[u8])>,
+    params: &ChainParams,
+) -> Result<u64, TxError> {
     if body.chain_id != params.chain_id {
         return Err(TxError::WrongChain);
     }
-    let size = tx.encoded_len();
     if size > params.max_tx_bytes as usize {
         return Err(TxError::TooLarge { size, max: params.max_tx_bytes as usize });
     }
@@ -267,7 +286,7 @@ pub fn apply_tx(state: &mut State, tx: &Tx, params: &ChainParams) -> Result<u64,
             if *amount == 0 {
                 return Err(TxError::ZeroAmount);
             }
-            if !tx.rotation_proof.is_empty() {
+            if signatures.is_some_and(|(_, proof)| !proof.is_empty()) {
                 return Err(TxError::UnexpectedRotationProof);
             }
             *amount
@@ -281,7 +300,7 @@ pub fn apply_tx(state: &mut State, tx: &Tx, params: &ChainParams) -> Result<u64,
 
     // Which key must have signed: the registered one, or, for a first
     // transaction, a revealed key that hashes to the address.
-    let auth_key: Arc<PublicKey> = match (&sender.key, &tx.auth_key) {
+    let auth_key: Arc<PublicKey> = match (&sender.key, revealed_key) {
         (Some(registered), None) => registered.clone(),
         (Some(_), Some(_)) => return Err(TxError::UnexpectedKey),
         (None, None) => return Err(TxError::MissingKey),
@@ -301,14 +320,18 @@ pub fn apply_tx(state: &mut State, tx: &Tx, params: &ChainParams) -> Result<u64,
     }
 
     let signed = body.signing_bytes();
-    if !sig::verify(&auth_key, Domain::Transaction, &signed, &tx.signature) {
-        return Err(TxError::BadSignature);
+    if let Some((signature, _)) = signatures {
+        if !sig::verify(&auth_key, Domain::Transaction, &signed, signature) {
+            return Err(TxError::BadSignature);
+        }
     }
 
     let mut new_key = auth_key.clone();
     if let TxAction::RotateKey { new_key: rotated } = &body.action {
-        if !sig::verify(rotated, Domain::RotationProof, &signed, &tx.rotation_proof) {
-            return Err(TxError::BadRotationProof);
+        if let Some((_, proof)) = signatures {
+            if !sig::verify(rotated, Domain::RotationProof, &signed, proof) {
+                return Err(TxError::BadRotationProof);
+            }
         }
         new_key = Arc::new(rotated.clone());
     }

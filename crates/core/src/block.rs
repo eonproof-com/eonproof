@@ -11,7 +11,7 @@ use crate::codec::{DecodeError, Reader, Writer};
 use crate::hash::{Hash32, merkle_root, tagged};
 use crate::params::ChainParams;
 use crate::sig::Address;
-use crate::tx::Tx;
+use crate::tx::{StrippedTx, Tx};
 
 pub const BLOCK_VERSION: u32 = 1;
 pub const HEADER_LEN: usize = 168;
@@ -194,6 +194,69 @@ impl Block {
         }
         r.finish()?;
         Ok(Block { header, txs })
+    }
+}
+
+/// A block whose transactions have had their signatures removed. See [`StrippedTx`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StrippedBlock {
+    pub header: BlockHeader,
+    pub txs: Vec<StrippedTx>,
+    /// Size of the full block, in bytes.
+    pub size: u32,
+}
+
+impl Block {
+    pub fn strip(&self) -> StrippedBlock {
+        StrippedBlock { header: self.header.clone(), txs: self.txs.iter().map(Tx::strip).collect(), size: self.encode().len() as u32 }
+    }
+}
+
+impl StrippedBlock {
+    /// The same root the full block has: it is built from the hashes of the full transactions.
+    pub fn tx_root(&self) -> Hash32 {
+        let hashes: Vec<Hash32> = self.txs.iter().map(|tx| tx.witness_hash).collect();
+        merkle_root(&hashes)
+    }
+
+    pub fn hash(&self) -> Hash32 {
+        self.header.hash()
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.fixed(&self.header.encode());
+        w.u32(self.size);
+        w.u32(self.txs.len() as u32);
+        for tx in &self.txs {
+            tx.encode_into(&mut w);
+        }
+        w.finish()
+    }
+
+    pub fn decode(bytes: &[u8], max_bytes: usize) -> Result<StrippedBlock, DecodeError> {
+        if bytes.len() > max_bytes {
+            return Err(DecodeError::TooLong { len: bytes.len(), max: max_bytes });
+        }
+        let mut r = Reader::new(bytes);
+        let header = BlockHeader::decode_from(&mut r)?;
+        let size = r.u32()?;
+        let count = r.u32()? as usize;
+        // A stripped transaction is still more than 64 bytes; this bounds `count` by the input size.
+        if count > r.remaining() / 64 {
+            return Err(DecodeError::Invalid("transaction count exceeds block size"));
+        }
+        let mut txs = Vec::with_capacity(count);
+        for _ in 0..count {
+            txs.push(StrippedTx::decode_from(&mut r)?);
+        }
+        r.finish()?;
+        Ok(StrippedBlock { header, txs, size })
+    }
+
+    /// The block as it can still be shown. See [`StrippedTx::for_display`].
+    pub fn for_display(&self) -> Block {
+        Block { header: self.header.clone(), txs: self.txs.iter().map(StrippedTx::for_display).collect() }
     }
 }
 

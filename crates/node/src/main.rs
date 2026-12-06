@@ -44,12 +44,16 @@ RUNNING A NODE
   node --network testnet | --chain FILE
        [--data DIR] [--listen ADDR] [--peer ADDR[@NODEID]]...
        [--seed HOST:PORT]... [--no-discovery] [--allow-private-peers]
-       [--rpc ADDR] [--explorer ADDR] [--mine ADDRESS] [--threads N] [--quiet]
+       [--rpc ADDR] [--explorer ADDR] [--mine ADDRESS] [--threads N] [--prune] [--quiet]
       Run a node. --network joins a public network by name; --chain uses a
       chain file, for a private network. --listen defaults to 0.0.0.0:8644, --rpc to 127.0.0.1:8645.
       With --explorer the node also serves a read-only block explorer for
       web browsers at that address, e.g. --explorer 127.0.0.1:8646.
       With --mine the node mines and pays rewards to ADDRESS.
+      With --prune the node discards the signatures of blocks older than
+      about three days, which are most of the chain's size; balances and
+      history are kept. Such a node cannot help a new node catch up on old
+      blocks, so leave it off on a node meant to serve others.
       Give a peer as ADDR@NODEID to accept only that identity at that address
       (the node id is printed when a node starts, and by `eonproof status`).
 
@@ -90,7 +94,7 @@ struct Args {
 }
 
 /// Options that are flags and take no value.
-const FLAGS: &[&str] = &["quiet", "help", "verify", "dev", "no-discovery", "allow-private-peers"];
+const FLAGS: &[&str] = &["quiet", "help", "verify", "dev", "no-discovery", "allow-private-peers", "prune"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Args, String> {
@@ -296,7 +300,7 @@ fn cmd_address(args: &Args) -> Result<(), String> {
 
 fn cmd_node(args: &Args) -> Result<(), String> {
     args.allow(&[
-        "chain", "network", "data", "listen", "peer", "seed", "no-discovery", "allow-private-peers", "rpc", "explorer", "mine", "threads", "quiet",
+        "chain", "network", "data", "listen", "peer", "seed", "no-discovery", "allow-private-peers", "rpc", "explorer", "mine", "threads", "quiet", "prune",
     ])?;
     let spec = match (args.get("chain"), args.get("network")) {
         (Some(_), Some(_)) => return Err("give --network or --chain, not both".into()),
@@ -324,6 +328,9 @@ fn cmd_node(args: &Args) -> Result<(), String> {
         config.peers.push(PeerAddr { addr, node_id });
     }
     // Discovery: find other nodes from the network's bootstrap list, plus any given here.
+    if args.flag("prune") {
+        config.keep_signatures = Some(eonproof::node::DEFAULT_KEEP_SIGNATURES);
+    }
     config.discover = !args.flag("no-discovery");
     config.allow_private_peers = args.flag("allow-private-peers");
     config.seeds = spec.seeds.clone();
@@ -391,6 +398,11 @@ fn cmd_status(args: &Args) -> Result<(), String> {
     println!("total work        {}", s["total_work"].as_str().unwrap_or("?"));
     println!("peers             {} ({} outbound)", s["peers"], s["outbound_peers"]);
     println!("known addresses   {}", s["known_addresses"]);
+    if let Some(bytes) = s["store_bytes"].as_u64() {
+        let from = s["signatures_from"].as_u64().unwrap_or(1);
+        let which = if from > 1 { format!(", signatures from block {from}") } else { String::new() };
+        println!("blocks on disk    {:.1} MB{which}", bytes as f64 / 1e6);
+    }
     println!("pending txs       {}", s["mempool_transactions"]);
     println!("chain id          {}", s["chain_id"]);
     println!("genesis           {}", s["genesis"].as_str().unwrap_or("?"));

@@ -5,12 +5,12 @@
 //! with proof of work ahead of anything expensive, so junk costs an attacker
 //! far more to produce than it costs us to reject.
 
-use crate::block::{BLOCK_VERSION, Block, BlockHeader, next_difficulty, pow_ok};
+use crate::block::{BLOCK_VERSION, Block, BlockHeader, StrippedBlock, next_difficulty, pow_ok};
 use crate::hash::{Hash32, merkle_root, tagged};
 use crate::params::{ChainParams, ParamsError};
 use crate::sig::Address;
-use crate::state::{Account, State, TxError, apply_tx};
-use crate::tx::Tx;
+use crate::state::{Account, State, TxError, apply_stripped_tx, apply_tx};
+use crate::tx::{StrippedTx, Tx};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 
@@ -190,6 +190,25 @@ pub fn execute_block(
     let mut reward = params.subsidy(height);
     for (index, tx) in txs.iter().enumerate() {
         let fee = apply_tx(&mut state, tx, params).map_err(|error| BlockError::BadTx { index, error })?;
+        reward = reward.checked_add(fee).ok_or(BlockError::RewardOverflow)?;
+    }
+    pay_reward(params, &mut state, height, miner, reward, matured_miner)?;
+    Ok(state)
+}
+
+/// As [`execute_block`], for a block whose signatures are no longer held.
+pub fn execute_stripped_block(
+    params: &ChainParams,
+    parent_state: &State,
+    height: u64,
+    miner: &Address,
+    txs: &[StrippedTx],
+    matured_miner: Option<&Address>,
+) -> Result<State, BlockError> {
+    let mut state = parent_state.clone();
+    let mut reward = params.subsidy(height);
+    for (index, tx) in txs.iter().enumerate() {
+        let fee = apply_stripped_tx(&mut state, tx, params).map_err(|error| BlockError::BadTx { index, error })?;
         reward = reward.checked_add(fee).ok_or(BlockError::RewardOverflow)?;
     }
     pay_reward(params, &mut state, height, miner, reward, matured_miner)?;
@@ -388,7 +407,32 @@ impl Chain {
 
     /// Fully validates `block` and adds it. `now` is the local clock in Unix seconds.
     pub fn add_block(&mut self, block: &Block, now: u64) -> Result<Added, BlockError> {
-        let header = &block.header;
+        let h = &block.header;
+        self.add(h, block.encode().len(), || Block::tx_root(&block.txs), |params, parent, matured| {
+            execute_block(params, parent, h.height, &h.miner, &block.txs, matured)
+        }, now)
+    }
+
+    /// Adds a block this node accepted in full earlier and has since
+    /// stripped of its signatures: on start-up, from its own disk. Every
+    /// rule is applied except the signature checks themselves, and the
+    /// result must still be exactly the state the header commits to, so the
+    /// stored transactions cannot have been altered in any way that matters.
+    pub fn add_stripped_block(&mut self, block: &StrippedBlock, now: u64) -> Result<Added, BlockError> {
+        let h = &block.header;
+        self.add(h, block.size as usize, || block.tx_root(), |params, parent, matured| {
+            execute_stripped_block(params, parent, h.height, &h.miner, &block.txs, matured)
+        }, now)
+    }
+
+    fn add(
+        &mut self,
+        header: &BlockHeader,
+        size: usize,
+        tx_root: impl FnOnce() -> Hash32,
+        execute: impl FnOnce(&ChainParams, &State, Option<&Address>) -> Result<State, BlockError>,
+        now: u64,
+    ) -> Result<Added, BlockError> {
         let hash = header.hash();
         if self.entries.contains_key(&hash) {
             return Ok(Added::AlreadyKnown);
@@ -410,14 +454,14 @@ impl Chain {
             return Err(BlockError::ForkTooDeep);
         }
 
-        if block.encode().len() > self.params.max_block_bytes as usize {
+        if size > self.params.max_block_bytes as usize {
             return Err(BlockError::TooLarge);
         }
-        if Block::tx_root(&block.txs) != header.tx_root {
+        if tx_root() != header.tx_root {
             return Err(BlockError::BadTxRoot);
         }
         let matured = self.matured_miner(&header.prev_hash, header.height)?;
-        let state = execute_block(&self.params, parent_state, header.height, &header.miner, &block.txs, matured.as_ref())?;
+        let state = execute(&self.params, parent_state, matured.as_ref())?;
         if state.root_hash() != header.state_root {
             return Err(BlockError::BadStateRoot);
         }

@@ -5,7 +5,7 @@
 
 use crate::addrbook::{AddrBook, NetGroup, net_group};
 use crate::protocol::{MAX_BLOCKS_BYTES, MAX_BLOCKS_PER_MESSAGE, MAX_HEADERS_PER_MESSAGE, MAX_PEERS_PER_MESSAGE, Message};
-use crate::store::BlockStore;
+use crate::store::{BlockStore, Keep, Stored};
 use crate::transport::{self, Role, SecureReader};
 use eonproof_core::block::{Block, BlockHeader};
 use eonproof_core::chain::{Added, BlockError, Chain, HeaderVerifier};
@@ -93,6 +93,12 @@ impl Budget {
         self.bytes -= bytes as f64;
     }
 }
+
+/// Signatures kept by a node asked to discard old ones without saying how
+/// many to keep: about three days of blocks.
+pub const DEFAULT_KEEP_SIGNATURES: u64 = 2000;
+/// The block file is rewritten once this many more blocks have become old enough to strip.
+const PRUNE_EVERY: u64 = 200;
 
 /// How often pending transactions are written to disk, and how soon after one is handed to this node directly.
 const PENDING_SAVE_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -201,6 +207,10 @@ pub struct NodeConfig {
     /// Newly found blocks are announced regardless.
     pub serve_rate: u64,
     pub serve_burst: u64,
+    /// Keep the signatures of only this many of the newest blocks; older
+    /// blocks are kept without them (see `prune_store`). `None` keeps
+    /// everything, which a node that others catch up from must do.
+    pub keep_signatures: Option<u64>,
     /// Find other nodes by asking peers for addresses, and keep
     /// `target_outbound` connections to nodes found that way.
     pub discover: bool,
@@ -236,6 +246,7 @@ impl NodeConfig {
             // data over and over gets no more than that either.
             serve_rate: 1024 * 1024,
             serve_burst: 64 * 1024 * 1024,
+            keep_signatures: None,
             discover: false,
             seeds: Vec::new(),
             target_outbound: 8,
@@ -266,6 +277,10 @@ pub struct Status {
     pub mining_threads: usize,
     /// Hashes this node's own miner has tried since it started.
     pub mining_hashes: u64,
+    /// Bytes the stored blocks occupy.
+    pub store_bytes: u64,
+    /// The lowest height from which this node still holds signatures (1 if it holds them all).
+    pub signatures_from: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -480,18 +495,29 @@ fn load_or_create_identity(data_dir: Option<&PathBuf>) -> io::Result<SecretKey> 
 /// first, but after a disk error a parent can end up written after its
 /// children, so blocks whose parent is not yet known are retried until a pass
 /// makes no progress. Returns how many blocks could not be applied.
-fn replay(chain: &mut Chain, blocks: Vec<Block>, now: u64) -> usize {
-    let mut waiting = blocks;
+fn replay(chain: &mut Chain, store: &mut BlockStore, order: Vec<Hash32>, now: u64) -> usize {
+    let mut waiting = order;
     let mut rejected = 0usize;
     loop {
         let before = waiting.len();
         let mut next = Vec::new();
-        for block in waiting {
-            // Stored blocks were valid when written; re-validating on start-up
-            // means a damaged or doctored file cannot alter state.
-            match chain.add_block(&block, now) {
+        for hash in waiting {
+            // One block in memory at a time. Stored blocks were valid when
+            // written; re-validating on start-up means a damaged or doctored
+            // file cannot alter state. A block kept without its signatures is
+            // checked in every other respect, including that it produces
+            // exactly the state its header commits to.
+            let added = match store.get_stored(&hash) {
+                Ok(Some(Stored::Full(block))) => chain.add_block(&block, now),
+                Ok(Some(Stored::Stripped(block))) => chain.add_stripped_block(&block, now),
+                _ => {
+                    rejected += 1;
+                    continue;
+                }
+            };
+            match added {
                 Ok(_) => {}
-                Err(BlockError::UnknownParent) => next.push(block),
+                Err(BlockError::UnknownParent) => next.push(hash),
                 Err(_) => rejected += 1,
             }
         }
@@ -522,9 +548,9 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
         Some(dir) => {
             // A leftover from an interrupted chain replacement is never trusted.
             let _ = std::fs::remove_file(dir.join("blocks.candidate.log"));
-            let (store, blocks) = BlockStore::open(&dir.join("blocks.log"), max_block)?;
-            let count = blocks.len();
-            let rejected = replay(&mut chain, blocks, unix_now());
+            let (mut store, order) = BlockStore::open(&dir.join("blocks.log"), max_block)?;
+            let count = order.len();
+            let rejected = replay(&mut chain, &mut store, order, unix_now());
             if config.log {
                 eprintln!("loaded {count} blocks from disk ({rejected} rejected), height {}", chain.height());
             }
@@ -636,6 +662,7 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
         pending_save_soon: false,
         serve_total: Budget::full(config.serve_burst.saturating_mul(8)),
         serve_by_source: HashMap::new(),
+        stripped_below: 1,
         last_seed_lookup: Instant::now(),
         conn,
         miner,
@@ -1117,6 +1144,8 @@ struct Node {
     /// What is left of the allowance for answering requests for blocks and headers.
     serve_total: Budget,
     serve_by_source: HashMap<IpGroup, Budget>,
+    /// Main-chain blocks below this height are held without signatures.
+    stripped_below: u64,
     last_seed_lookup: Instant,
     conn: Arc<ConnContext>,
     miner: Arc<MinerShared>,
@@ -1143,6 +1172,8 @@ impl Node {
     }
 
     fn run(&mut self, events: Receiver<Event>) {
+        self.find_stripped_below();
+        self.prune_store(true);
         self.refresh_job();
         for event in events {
             match event {
@@ -1362,6 +1393,59 @@ impl Node {
             if let Err(e) = self.book.save(&dir.join("peers.json")) {
                 self.log(|| format!("cannot save the peer list: {e}"));
             }
+        }
+    }
+
+    /// How many of the newest blocks keep their signatures, if this node discards old ones.
+    /// Never fewer than can still be reorganised away, with as many again to spare.
+    fn signatures_kept(&self) -> Option<u64> {
+        self.config.keep_signatures.map(|keep| keep.max(2 * self.chain.params().max_reorg_depth))
+    }
+
+    /// Finds where the stored main chain's signatures begin.
+    fn find_stripped_below(&mut self) {
+        let mut height = 1;
+        while self.chain.main_hash_at(height).is_some_and(|hash| self.store.is_stripped(&hash)) {
+            height += 1;
+        }
+        self.stripped_below = height;
+    }
+
+    /// Discards the signatures of blocks buried deeper than this node keeps
+    /// them, and blocks that are no longer part of any chain it follows.
+    ///
+    /// A signature proves a transaction was authorised. This node checked it
+    /// when the block arrived; once the block can no longer be reorganised
+    /// away, nothing here will check it again. What is kept of each
+    /// transaction is everything that affects balances, and the hash of the
+    /// full transaction, so the block still matches its header. Signatures
+    /// are about 95% of a payment's bytes.
+    ///
+    /// A node that has done this cannot give those blocks to a node that is
+    /// catching up, which must verify signatures for itself; it answers such
+    /// requests with nothing, and the other node asks elsewhere.
+    fn prune_store(&mut self, force: bool) {
+        let Some(keep) = self.signatures_kept() else { return };
+        let strip_below = self.chain.height().saturating_sub(keep).saturating_add(1);
+        if strip_below <= self.stripped_below || (!force && strip_below - self.stripped_below < PRUNE_EVERY) {
+            return;
+        }
+        let chain = &self.chain;
+        let result = self.store.rewrite(|hash, header| {
+            if header.height >= strip_below {
+                Keep::AsItIs
+            } else if chain.main_hash_at(header.height) == Some(*hash) {
+                Keep::Stripped
+            } else {
+                Keep::Not
+            }
+        });
+        match result {
+            Ok((before, after)) => {
+                self.stripped_below = strip_below;
+                self.log(|| format!("discarded signatures below height {strip_below}: block file {before} -> {after} bytes"));
+            }
+            Err(e) => self.log(|| format!("could not rewrite the block file: {e}")),
         }
     }
 
@@ -1594,6 +1678,7 @@ impl Node {
             Added::SideBranch => self.persist(block),
             Added::NewTip { disconnected, .. } => {
                 self.persist(block);
+                self.prune_store(false);
                 // Transactions from blocks that left the main chain go back to the pool.
                 let mut returned = Vec::new();
                 for hash in disconnected {
@@ -2122,6 +2207,7 @@ impl Node {
         };
         self.chain = chain;
         self.store = new_store;
+        self.find_stripped_below();
         for peer in self.peers.values_mut() {
             peer.sync_tip = None;
         }
@@ -2151,6 +2237,8 @@ impl Node {
                     behind: self.peers.values().any(|p| p.claimed_work > self.chain.total_work()),
                     mining_threads: if self.config.mine_to.is_some() { self.miner.wanted.load(Ordering::SeqCst) } else { 0 },
                     mining_hashes: self.miner.hashes.load(Ordering::Relaxed),
+                    store_bytes: self.store.bytes(),
+                    signatures_from: self.stripped_below,
                 });
             }
             Request::Account(addr, reply) => {
@@ -2177,7 +2265,8 @@ impl Node {
                 };
                 let block = match hash {
                     Some(h) if h == self.chain.genesis_hash() => Some(eonproof_core::chain::genesis_block(self.chain.params()).0),
-                    Some(h) => self.store.get(&h).ok().flatten(),
+                    // For showing, not for checking: an old block may come without its signatures.
+                    Some(h) => self.store.get_stored(&h).ok().flatten().map(Stored::for_display),
                     None => None,
                 };
                 let _ = reply.send(block);

@@ -362,3 +362,60 @@ fn a_payment_made_while_alone_reaches_a_node_that_connects_later() {
     let b = start(&params, |c| c.peers = vec![a.p2p_addr.unwrap().into()]);
     wait_for("the newcomer to learn of the pending payments", Duration::from_secs(30), || b.status().unwrap().mempool_txs == txs.len());
 }
+
+/// A node asked to discard old signatures keeps balances, history and its
+/// place on the chain, in a fraction of the space, across a restart.
+#[test]
+fn a_node_that_discards_old_signatures_keeps_everything_else() {
+    let mut params = fast_params();
+    params.max_reorg_depth = 5; // so that "old" comes quickly: signatures are kept for at least twice this
+    let txs = many_payments(&mut params, 4, 30);
+    let sender = txs[0].body.from;
+    let dir = temp_dir("discard-signatures");
+    let configure = |c: &mut NodeConfig| {
+        c.data_dir = Some(dir.clone());
+        c.keep_signatures = Some(10);
+    };
+    let a = start(&params, |c| {
+        configure(c);
+        c.mine_to = Some(miner_addr());
+    });
+    for tx in &txs {
+        a.submit_tx(tx.clone()).unwrap();
+    }
+    wait_for("the payments to be mined and buried", Duration::from_secs(120), || {
+        let s = a.status().unwrap();
+        s.mempool_txs == 0 && s.signatures_from > 250
+    });
+    let paid_in = (1..).find(|h| !a.block(BlockRef::Height(*h)).unwrap().unwrap().txs.is_empty()).unwrap();
+    let before = a.status().unwrap();
+    // 120 payments of about 3.4 KB each were stored; almost none of that is left.
+    assert!(before.store_bytes < 200_000, "the block file is still {} bytes", before.store_bytes);
+    let old = a.block(BlockRef::Height(paid_in)).unwrap().unwrap();
+    assert!(old.txs.iter().all(|tx| tx.signature.is_empty()), "old signatures are gone");
+    assert!(old.txs.iter().all(|tx| txs.iter().any(|sent| sent.id() == tx.id())), "the payments themselves are still there");
+    let newest = a.block(BlockRef::Height(before.height)).unwrap().unwrap();
+    assert_eq!(newest.hash(), before.tip);
+    assert_eq!(a.account(sender).unwrap().next_nonce, 30);
+    let balance = a.account(Address([0x22; 32])).unwrap().balance;
+    assert_eq!(balance, 120);
+    a.stop();
+
+    // The same data directory, started again without mining.
+    let again = start(&params, configure);
+    let after = again.status().unwrap();
+    assert!(after.height >= before.height && after.signatures_from >= before.signatures_from);
+    assert_eq!(again.block(BlockRef::Height(before.height)).unwrap().unwrap().hash(), before.tip);
+    assert_eq!(again.account(Address([0x22; 32])).unwrap().balance, balance);
+    assert_eq!(again.account(sender).unwrap().next_nonce, 30);
+
+    // A new node cannot get the old blocks from it (it must check signatures
+    // itself), and is not harmed by asking. From a node that kept everything it catches up.
+    let newcomer = start(&params, |c| c.peers = vec![again.p2p_addr.unwrap().into()]);
+    wait_for("the newcomer to connect", Duration::from_secs(20), || newcomer.status().unwrap().peers == 1);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(newcomer.status().unwrap().height, 0);
+    assert_eq!(again.status().unwrap().peers, 1, "the two stay connected");
+    again.stop();
+    newcomer.stop();
+}

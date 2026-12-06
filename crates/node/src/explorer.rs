@@ -363,6 +363,9 @@ impl Explorer {
             object.insert("confirmations".into(), json!(status.height.saturating_sub(block.header.height) + 1));
             object.insert("nonce".into(), json!(tx.body.nonce.to_string()));
             object.insert("signature_bytes".into(), json!(tx.signature.len()));
+            // A node that discards old signatures (--prune) no longer holds this one;
+            // the sizes it reports for such a transaction are of what it kept.
+            object.insert("signature_discarded".into(), json!(tx.signature.is_empty()));
             object.insert("registers_key".into(), json!(tx.auth_key.as_ref().map(|key| key.scheme().name())));
         }
         Page::Json(value)
@@ -631,7 +634,11 @@ impl Explorer {
         if let Some(key) = &tx.auth_key {
             fact(&mut body, "Registers key", &format!("{} (first transaction from this account)", esc(key.scheme().name())));
         }
-        fact(&mut body, "Signature", &bytes(tx.signature.len() as u64));
+        if tx.signature.is_empty() {
+            fact(&mut body, "Signature", "checked when the block arrived; this node has since discarded it");
+        } else {
+            fact(&mut body, "Signature", &bytes(tx.signature.len() as u64));
+        }
         body.push_str("</dl>");
         Page::Html { title: "Transaction".into(), body }
     }

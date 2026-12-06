@@ -322,6 +322,54 @@ everything it serves is public. The same data is served as JSON under `/api`
 for the separate web application in `explorer/`, which renders on its own
 server so that browsers never contact a node.
 
+### Discarding old signatures (`--prune`)
+
+A payment is about 3,400 bytes, of which about 3,300 are its signature. The
+signature proves the sender authorised the payment. A node checks it when the
+block arrives. Once the block is buried too deep to be reorganised away,
+that node will never check it again.
+
+A node run with `--prune` therefore keeps old blocks *stripped*: for each
+transaction the body (who, to whom, how much, the fee, the nonce), the public
+key if that transaction registered one, the hash of the full transaction, and
+the full transaction's size. That is everything that affects balances, plus
+what is needed to show that the block is still the one its header describes:
+
+- the transaction root in the header is built from the hashes of the full
+  transactions, which are kept, so it can still be recomputed;
+- the header commits to the state after the block, so applying the stripped
+  transactions must reproduce exactly that state. A stripped transaction
+  that had been altered in any way that changes a balance, a nonce or a key
+  fails this check;
+- the header's proof of work is checked as always.
+
+On start-up a node replays its stored blocks. A stripped block goes through
+every rule a full block does except the signature checks themselves.
+
+Signatures are kept for the newest 2,000 blocks (about three days), and never
+for fewer than twice the depth at which a reorganisation is still allowed.
+Every 200 blocks the block file is written out again, with the newly old
+blocks stripped and blocks that belong to no surviving branch left out. The
+new file replaces the old one only when it is complete and on disk.
+
+What this costs. A node catching up must check every signature itself, so a
+stripped block is of no use to it, and a pruning node answers requests for
+such blocks with nothing; the other node asks elsewhere. The network
+therefore needs some nodes that keep everything, as Bitcoin's does. Nodes
+meant to serve others (the seed nodes, anything behind a public explorer)
+should not prune. The desktop wallet's own node accepts no connections, so
+it prunes. What a pruning node shows of an old transaction comes without the
+signature, and the sizes it reports for it are of what it kept.
+
+Compared with Bitcoin: a pruning Bitcoin node deletes old blocks entirely and
+can no longer show old transactions. Here the history stays, in about a
+twentieth of the space. A year of completely full blocks is about 525 GB
+whole and about 25 GB stripped.
+
+Not done: letting a new node catch up from stripped blocks alone, trusting
+the accumulated proof of work for the signatures it cannot see. That is a
+change to what a new node verifies, and needs its own design.
+
 ## 10. Wallet files (`crates/node/src/wallet.rs`)
 
 A wallet file is JSON holding the address, scheme, public key, and the secret
