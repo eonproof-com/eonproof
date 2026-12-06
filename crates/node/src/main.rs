@@ -74,6 +74,13 @@ USING THE CHAIN  (these talk to a running node; --rpc ADDR to choose which)
   Both accept --chain FILE to check the node is on the network you expect,
   and --max-fee COINS (default 1) as a ceiling on the fee they will sign.
 
+RUNNING A TEST NETWORK
+  faucet --wallet FILE [--listen ADDR] [--amount COINS] [--wait-hours N] [--per-hour N]
+      Give COINS (default 5) from the wallet to any address that asks, once
+      per address and per visitor every N hours (default 24), and at most
+      N payments an hour (default 60). Listens on 127.0.0.1:8647 for a
+      website to call. Refuses to run on a network whose coins have value.
+
 The wallet password is read from the terminal, or from EONPROOF_PASSWORD.
 ";
 
@@ -487,6 +494,47 @@ fn cmd_send(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_faucet(args: &Args) -> Result<(), String> {
+    args.allow(&["wallet", "listen", "amount", "wait-hours", "per-hour", "rpc"])?;
+    let rpc = online_network(args)?;
+    let status = call(rpc, "GET", "/status", "")?;
+    let genesis = status["genesis"].as_str().ok_or("the node did not say which network it is on")?.to_string();
+    let chain_id = status["chain_id"].as_u64().and_then(|id| u32::try_from(id).ok()).ok_or("the node did not say which network it is on")?;
+    // Giving coins away is for networks where they are worth nothing.
+    if networks::by_identity(&genesis, chain_id).is_some_and(|known| !known.test) {
+        return Err("this network's coins have value; a faucet only runs on a test network".into());
+    }
+    let number = |name: &str, default: u64| -> Result<u64, String> {
+        match args.get(name) {
+            None => Ok(default),
+            Some(text) => text.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| format!("--{name} must be a whole number above zero")),
+        }
+    };
+    let amount = parse_coins(args.get("amount").unwrap_or("5"))?;
+    if amount == 0 {
+        return Err("--amount must be greater than zero".into());
+    }
+    let listen = parse_addr(args.get("listen").unwrap_or("127.0.0.1:8647"), "--listen")?;
+    let path = PathBuf::from(args.require("wallet")?);
+    Wallet::info(&path)?;
+    let wallet = Wallet::load(&path, &read_password("Wallet password: ")?)?;
+    let address = wallet.address;
+    let config = eonproof::faucet::FaucetConfig {
+        rpc,
+        wallet,
+        network: (genesis, chain_id),
+        amount,
+        wait: Duration::from_secs(number("wait-hours", 24)?.saturating_mul(3600)),
+        max_per_hour: number("per-hour", 60)? as usize,
+    };
+    let (bound, _server) = eonproof::faucet::serve(listen, config, Arc::new(AtomicBool::new(false))).map_err(|e| format!("cannot start the faucet on {listen}: {e}"))?;
+    eprintln!("faucet   listening on {bound}");
+    eprintln!("paying   {} EPROOF a request from {address}", format_coins(amount));
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
 fn cmd_rotate(args: &Args) -> Result<(), String> {
     args.allow(&["wallet", "out", "scheme", "fee", "max-fee", "chain", "network", "rpc"])?;
     let rpc = online_network(args)?;
@@ -554,6 +602,7 @@ fn run() -> Result<(), String> {
         Some("balance") => cmd_balance(&args),
         Some("block") => cmd_block(&args),
         Some("send") => cmd_send(&args),
+        Some("faucet") => cmd_faucet(&args),
         Some("rotate") => cmd_rotate(&args),
         Some(other) => Err(format!("unknown command '{other}'; run `eonproof help`")),
     }

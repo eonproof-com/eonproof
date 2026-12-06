@@ -258,7 +258,7 @@ impl HttpRequest {
 /// using DNS rebinding reaches us under a domain name instead of an IP address
 /// or `localhost`. Refusing both stops a website the user happens to visit
 /// from driving the node through their browser.
-fn from_browser(request: &HttpRequest) -> bool {
+pub(crate) fn from_browser(request: &HttpRequest) -> bool {
     if request.header("origin").is_some() {
         return true;
     }

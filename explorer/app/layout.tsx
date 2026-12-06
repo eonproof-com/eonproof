@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Bricolage_Grotesque, Instrument_Sans, Martian_Mono } from "next/font/google";
 import Link from "next/link";
+import { faucetEnabled } from "@/lib/faucet";
 import "./globals.css";
 
 const display = Bricolage_Grotesque({ variable: "--font-display", subsets: ["latin"] });
@@ -49,6 +50,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 Search
               </button>
             </form>
+            {faucetEnabled && (
+              <Link href="/faucet" className="text-sm font-semibold text-verdigris hover:underline">
+                Faucet
+              </Link>
+            )}
           </div>
         </header>
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8">{children}</main>
