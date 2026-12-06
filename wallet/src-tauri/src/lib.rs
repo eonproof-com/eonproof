@@ -780,6 +780,8 @@ struct Overview {
     network_test: bool,
     /// The chain id as the four characters it spells, when it does (`EPT1`).
     chain_tag: Option<String>,
+    /// The host of this network's public explorer, if it has one (`explorer.testnet.eonproof.com`).
+    explorer_site: Option<&'static str>,
     /// Mining rewards earned but not yet spendable; not part of `balance`.
     maturing: String,
     maturing_rewards: u64,
@@ -814,6 +816,7 @@ impl Overview {
             network: "",
             network_test: false,
             chain_tag: None,
+            explorer_site: None,
             maturing: String::new(),
             maturing_rewards: 0,
             unlock_in_blocks: 0,
@@ -919,6 +922,7 @@ fn overview_impl(app: &App) -> Reply<Overview> {
         network: known.map_or("Private network", |k| k.title),
         network_test: known.is_some_and(|k| k.test),
         chain_tag: eonproof::spec::chain_tag(chain_id),
+        explorer_site: known.map(|k| k.explorer_url.trim_start_matches("https://")),
         maturing: account["maturing_coins"].as_str().unwrap_or("0").to_string(),
         maturing_rewards: account["maturing_rewards"].as_u64().unwrap_or(0),
         unlock_in_blocks: account["next_unlock_height"]
@@ -1260,6 +1264,38 @@ fn set_settings(app: State<'_, App>, node: String, explorer: String, builtin_nod
     set_settings_impl(&app, node, explorer, builtin_node)
 }
 
+/// The page of this wallet's network's public explorer for an address, a
+/// transaction or a block. The interface names the thing; the address of the
+/// site is fixed here, so the interface can never send the browser elsewhere.
+fn explorer_page(app: &App, what: &str, id: &str) -> Reply<String> {
+    let network = app.lock()?.settings.network.clone().ok_or("The wallet has not connected to a network yet.")?;
+    let known = networks::by_identity(&network.genesis, network.chain_id).ok_or("There is no public explorer for this network.")?;
+    let id = id.trim();
+    let path = match what {
+        "address" => format!("address/{}", Address::parse(id).map_err(|e| e.to_string())?),
+        "tx" if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) => format!("tx/{}", id.to_ascii_lowercase()),
+        "block" if !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()) => format!("block/{id}"),
+        _ => return Err("That cannot be shown in the explorer.".into()),
+    };
+    Ok(format!("{}/{path}", known.explorer_url))
+}
+
+/// Opens a page of the public explorer in the computer's web browser.
+#[tauri::command]
+fn open_explorer(app: State<'_, App>, what: String, id: String) -> Reply<()> {
+    let url = explorer_page(&app, &what, &id)?;
+    let mut command = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(target_os = "windows") {
+        let mut command = std::process::Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    command.arg(&url).spawn().map(|_| ()).map_err(|_| format!("Could not open the web browser. The page is {url}"))
+}
+
 #[tauri::command]
 fn mining_status(app: State<'_, App>) -> Reply<MiningView> {
     mining_status_impl(&app)
@@ -1349,6 +1385,7 @@ pub fn run() {
             activity,
             get_settings,
             set_settings,
+            open_explorer,
             mining_status,
             start_mining,
             stop_mining,

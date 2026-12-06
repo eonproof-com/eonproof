@@ -12,11 +12,19 @@ pub struct Known {
     pub title: &'static str,
     /// True for networks whose coins are worth nothing.
     pub test: bool,
+    /// The public block explorer for this network, without a trailing slash.
+    pub explorer_url: &'static str,
     spec_json: &'static str,
 }
 
 pub const KNOWN: &[Known] =
-    &[Known { name: "testnet", title: "Testnet", test: true, spec_json: include_str!("../networks/testnet.json") }];
+    &[Known {
+        name: "testnet",
+        title: "Testnet",
+        test: true,
+        explorer_url: "https://explorer.testnet.eonproof.com",
+        spec_json: include_str!("../networks/testnet.json"),
+    }];
 
 impl Known {
     pub fn spec(&self) -> ChainSpec {

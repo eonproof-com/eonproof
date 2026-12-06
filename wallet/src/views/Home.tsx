@@ -1,5 +1,5 @@
 import type { Tab } from "../App";
-import { coins, group, shorten, TICKER, when, type HistoryTx, type Overview, type Session } from "../api";
+import { api, coins, group, shorten, TICKER, when, type HistoryTx, type Overview, type Session } from "../api";
 import { Alert, Button, Card, SchemeBadge } from "../ui";
 
 export function Home({ session, overview, go }: { session: Session; overview: Overview | null; go: (tab: Tab) => void }) {
@@ -60,6 +60,11 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
           <Button variant="quiet" onClick={() => go("receive")}>
             Receive
           </Button>
+          {overview?.explorer_site && (
+            <ExplorerLink what="address" id={session.address} site={overview.explorer_site} className="ml-auto self-center">
+              View in explorer
+            </ExplorerLink>
+          )}
         </div>
         <div className="mt-6 border-t border-line pt-4 text-sm">
           <span className="text-slate">Signs with </span>
@@ -79,7 +84,7 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
           <Card>
             <ul className="divide-y divide-line">
               {overview.history.map((tx) => (
-                <Row key={tx.id} tx={tx} me={session.address} />
+                <Row key={tx.id} tx={tx} me={session.address} site={overview.explorer_site} />
               ))}
             </ul>
           </Card>
@@ -111,7 +116,33 @@ function Balance({ amount }: { amount: string }) {
   );
 }
 
-function Row({ tx, me }: { tx: HistoryTx; me: string }) {
+/** Opens a page of the network's public explorer in the web browser. */
+function ExplorerLink({
+  what,
+  id,
+  site,
+  className = "",
+  children,
+}: {
+  what: "address" | "tx" | "block";
+  id: string;
+  site: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={`Opens ${site} in your web browser`}
+      onClick={() => api.openExplorer(what, id).catch(() => {})}
+      className={`text-sm font-semibold text-verdigris underline-offset-2 hover:underline ${className}`}
+    >
+      {children} ↗
+    </button>
+  );
+}
+
+function Row({ tx, me, site }: { tx: HistoryTx; me: string; site: string | null }) {
   const sent = tx.from === me;
   const toSelf = sent && tx.to === me;
   let title: string;
@@ -148,6 +179,11 @@ function Row({ tx, me }: { tx: HistoryTx; me: string }) {
           {when(tx.timestamp)} · block {group(tx.block_height)}
           {sent && ` · fee ${tx.fee_coins}`}
         </div>
+        {site && (
+          <ExplorerLink what="tx" id={tx.id} site={site} className="text-xs">
+            Details
+          </ExplorerLink>
+        )}
       </div>
     </li>
   );

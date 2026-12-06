@@ -565,3 +565,23 @@ fn the_built_in_node_joins_the_public_testnet_without_opening_a_port() {
     println!("height {} with {} peers", client.status().unwrap().height, client.status().unwrap().peers);
     node.stop();
 }
+
+#[test]
+fn explorer_links_go_only_to_the_networks_own_explorer() {
+    let app = temp_app("explorer-links");
+    assert!(explorer_page(&app, "block", "5").unwrap_err().contains("not connected"));
+    let testnet = networks::by_name("testnet").unwrap();
+    app.lock().unwrap().settings.network = Some(Network { genesis: testnet.genesis(), chain_id: testnet.spec().chain_id });
+    let tx = "AB".repeat(32);
+    assert_eq!(explorer_page(&app, "tx", &tx).unwrap(), format!("https://explorer.testnet.eonproof.com/tx/{}", tx.to_lowercase()));
+    assert_eq!(explorer_page(&app, "block", "501").unwrap(), "https://explorer.testnet.eonproof.com/block/501");
+    let address = Address([7; 32]).to_string();
+    assert_eq!(explorer_page(&app, "address", &address).unwrap(), format!("https://explorer.testnet.eonproof.com/address/{address}"));
+    // Nothing that could change where the browser goes gets through.
+    for (what, id) in [("tx", "../../evil"), ("tx", "ab"), ("block", "5/../x"), ("block", "-1"), ("address", "https://evil.example"), ("page", "5"), ("tx", &format!("{}?x", "a".repeat(62)))] {
+        assert!(explorer_page(&app, what, id).is_err(), "{what} {id} accepted");
+    }
+    // A private network has no public explorer.
+    app.lock().unwrap().settings.network = Some(Network { genesis: "00".repeat(32), chain_id: 7 });
+    assert!(explorer_page(&app, "block", "5").unwrap_err().contains("no public explorer"));
+}

@@ -56,6 +56,8 @@ export type Overview = {
   network: string;
   network_test: boolean;
   chain_tag: string | null;
+  /** The host of this network's public explorer, if it has one. */
+  explorer_site: string | null;
   maturing: string;
   maturing_rewards: number;
   unlock_in_blocks: number;
@@ -105,6 +107,7 @@ export const api = {
   activity: () => invoke<void>("activity"),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (node: string, explorer: string, builtinNode: boolean) => invoke<Settings>("set_settings", { node, explorer, builtinNode }),
+  openExplorer: (what: "address" | "tx" | "block", id: string) => invoke<void>("open_explorer", { what, id }),
   miningStatus: () => invoke<MiningStatus>("mining_status"),
   startMining: (cpu: boolean, gpu: boolean, threads: number) => invoke<void>("start_mining", { cpu, gpu, threads }),
   stopMining: () => invoke<void>("stop_mining"),
