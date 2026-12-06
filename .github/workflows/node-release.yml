@@ -1,9 +1,12 @@
-# Builds the node for Linux servers.
+# Builds the node and the GPU miner for Linux, macOS and Windows.
 #
 #   Run by hand (Actions > node release > Run workflow): the builds are
 #   attached to the run as artifacts.
 #   Push a tag named v*: the same builds, plus SHA256SUMS, go into a draft
 #   release that a person reviews and publishes.
+#
+# The Linux packages are also what the project's own servers install; they
+# look for the `eonproof` binary and the service file by name.
 name: node release
 
 on:
@@ -16,38 +19,71 @@ permissions:
 
 jobs:
   build:
-    name: node (${{ matrix.arch }})
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          # An older Ubuntu, so the binary runs on older servers too.
-          - arch: x86_64
+          # An older Ubuntu, so the binaries run on older systems too.
+          - name: linux-x86_64
             os: ubuntu-22.04
-          - arch: aarch64
+            target: x86_64-unknown-linux-gnu
+          - name: linux-aarch64
             os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - name: macos-aarch64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          # Built on an Apple silicon machine, so it is not run here.
+          - name: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            cross: true
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: .exe
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      NAME: eonproof-${{ matrix.name }}
+      EXE: ${{ matrix.exe }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal
-      - run: cargo build --release --locked -p eonproof
-      - name: Check the binary runs
-        run: ./target/release/eonproof help | head -5
-      - name: Package
-        env:
-          ARCH: ${{ matrix.arch }}
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET"
+      - name: Build the node
+        run: cargo build --release --locked -p eonproof --target "$TARGET"
+      - name: Build the GPU miner
+        working-directory: miner
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Check the binaries run
+        if: ${{ !matrix.cross }}
         run: |
-          name="eonproof-linux-$ARCH"
-          mkdir "$name"
-          cp target/release/eonproof deploy/eonproof-node.service LICENSE-MIT LICENSE-APACHE "$name/"
-          tar -czf "$name.tar.gz" "$name"
+          "./target/$TARGET/release/eonproof$EXE" help | head -5
+          "./miner/target/$TARGET/release/eonproof-miner$EXE" --help | head -3
+      - name: Package
+        run: |
+          mkdir "$NAME"
+          cp "target/$TARGET/release/eonproof$EXE" "miner/target/$TARGET/release/eonproof-miner$EXE" LICENSE-MIT LICENSE-APACHE "$NAME/"
+          cp packaging/README.txt "$NAME/"
+          case "$NAME" in *linux*) cp deploy/eonproof-node.service "$NAME/" ;; esac
+          if [ -n "$EXE" ]; then
+            7z a -tzip "$NAME.zip" "$NAME" > /dev/null
+          else
+            tar -czf "$NAME.tar.gz" "$NAME"
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: eonproof-linux-${{ matrix.arch }}
-          path: eonproof-linux-${{ matrix.arch }}.tar.gz
+          name: eonproof-${{ matrix.name }}
+          path: |
+            eonproof-${{ matrix.name }}.tar.gz
+            eonproof-${{ matrix.name }}.zip
           if-no-files-found: error
 
   publish:
@@ -66,12 +102,12 @@ jobs:
       - name: Checksums
         working-directory: builds
         run: |
-          sha256sum -- *.tar.gz > SHA256SUMS
+          sha256sum -- *.tar.gz *.zip > SHA256SUMS
           cat SHA256SUMS
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" builds/* --repo "$GITHUB_REPOSITORY" --draft --title "Eonproof node ${TAG#v}" \
+          gh release create "$TAG" builds/* --repo "$GITHUB_REPOSITORY" --draft --title "Eonproof node and miner ${TAG#v}" \
             --notes "Experimental software. Not independently audited. Use at your own risk. Check your download against SHA256SUMS."
