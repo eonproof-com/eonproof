@@ -90,9 +90,8 @@ eonproof address --wallet miner.wallet.json --network testnet
 
 The testnet's definition is built in. It follows the mainnet rules, its coins
 have no value, and its addresses start with `tep` so that they cannot be
-mistaken for mainnet (`ep`) addresses. See [`deploy/testnet`](deploy/testnet/)
-for how the public servers are run, and <https://explorer.testnet.eonproof.com>
-to watch it.
+mistaken for mainnet (`ep`) addresses. Watch it at
+<https://explorer.testnet.eonproof.com>.
 
 ## Mining on a GPU
 
