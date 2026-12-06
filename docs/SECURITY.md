@@ -268,17 +268,23 @@ What broke, and was fixed:
 3. **The faucet counted every IPv6 address as a different visitor.** One
    connection has billions of them. A /64 now counts as one visitor.
 
-What it showed and is not fixed:
+What it showed, and what was done afterwards:
 
-- **Filling every block is cheap.** At the minimum fee of one base unit per
-  byte, a full block costs its sender about 0.02 EPROOF while the block pays
-  10. Sustained, that grows the chain by about 1.4 GB a day. Whether the
-  minimum fee should be higher is an economic decision, not made here.
-- One address can download about 2 MB/s from a node by asking for the same
-  data repeatedly. This costs the node's operator bandwidth, not stability.
-  There is no bandwidth budget per peer.
-- Pending transactions are held in memory only: a node that restarts forgets
-  them. Other nodes that still hold them now pass them back.
+- **Filling every block was cheap.** At a minimum fee of one base unit per
+  byte, a full block cost its sender 0.021 EPROOF while the block pays 10: a
+  smaller share than on Bitcoin. The standard minimum for new networks is now
+  2, which makes it a larger share (the comparison is in DESIGN.md). The
+  testnet keeps the rules it was created with. Sustained, full blocks grow the
+  chain by about 1.4 GB a day at most; old signatures cannot yet be discarded.
+- **One address could download the same data without limit** (about 2 MB/s
+  in the test), at the operator's expense. Each source now has an allowance
+  for blocks and headers it asks for: 64 MB at once, then 1 MB a second, and
+  eight times that for the node as a whole. Beyond it answers come late, not
+  never, so a node catching up is slowed and not refused. Test:
+  `regression_downloads_beyond_the_allowance_are_slowed_not_refused`.
+- **Pending transactions were held in memory only**, so a node that restarted
+  forgot them. They are now written to disk and checked again at start. Test:
+  `regression_pending_transactions_survive_a_restart`.
 - Deep reorganisations were not attempted on the live network; they are
   covered by the tests above, on private networks.
 

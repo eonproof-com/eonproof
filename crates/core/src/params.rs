@@ -95,7 +95,10 @@ impl ChainParams {
             halving_interval: 1_050_000,
             max_block_bytes: 2 * 1024 * 1024,
             max_tx_bytes: 100 * 1024,
-            min_fee_per_byte: 1,
+            // Filling a whole block must cost at least as large a share of
+            // the block's reward as it does on Bitcoin (0.01 BTC against
+            // 3.125 BTC, 0.32%): here 0.042 against 10, 0.42%. See DESIGN.md.
+            min_fee_per_byte: 2,
             max_future_drift: 120,
             max_reorg_depth: 1000,
             // 500 blocks is about 16 hours 40 minutes, the same waiting time as Bitcoin's 100 blocks.

@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "eonproof-wallet"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "eonproof",
  "eonproof-core",

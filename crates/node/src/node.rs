@@ -66,6 +66,56 @@ const RELAY_QUEUE_ROOM: usize = PEER_SEND_QUEUE / 2;
 /// this, a peer that asks many times and never reads makes the node hold a
 /// full answer (megabytes) for each request.
 const SERVE_BACKLOG_BYTES: usize = MAX_BLOCKS_BYTES;
+/// An allowance of bytes that refills at a steady rate up to a ceiling.
+struct Budget {
+    bytes: f64,
+    at: Instant,
+}
+
+impl Budget {
+    fn full(burst: u64) -> Budget {
+        Budget { bytes: burst as f64, at: Instant::now() }
+    }
+
+    fn refill(&mut self, rate: u64, burst: u64) {
+        let now = Instant::now();
+        self.bytes = (self.bytes + now.duration_since(self.at).as_secs_f64() * rate as f64).min(burst as f64);
+        self.at = now;
+    }
+
+    /// True while something is left. One answer may overdraw it; the debt is repaid before the next.
+    fn has_some(&mut self, rate: u64, burst: u64) -> bool {
+        self.refill(rate, burst);
+        self.bytes > 0.0
+    }
+
+    fn spend(&mut self, bytes: usize) {
+        self.bytes -= bytes as f64;
+    }
+}
+
+/// How often pending transactions are written to disk, and how soon after one is handed to this node directly.
+const PENDING_SAVE_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const PENDING_SAVE_SOON: Duration = Duration::from_secs(10);
+const PENDING_FILE: &str = "pending.dat";
+
+/// Reads transactions saved by `Node::save_pending`. A damaged file yields what could be read.
+fn read_pending(path: &std::path::Path, max_tx_bytes: usize) -> Vec<Tx> {
+    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
+    let mut txs = Vec::new();
+    let mut rest = &bytes[..];
+    while rest.len() >= 4 {
+        let len = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+        if len > max_tx_bytes || rest.len() < 4 + len {
+            break;
+        }
+        let Ok(tx) = Tx::decode(&rest[4..4 + len]) else { break };
+        txs.push(tx);
+        rest = &rest[4 + len..];
+    }
+    txs
+}
+
 /// What is waiting to be written to one peer.
 #[derive(Default)]
 struct SendLoad {
@@ -144,6 +194,13 @@ pub struct NodeConfig {
     /// New inbound connections accepted from one source per 10 seconds.
     pub max_connects_per_window: u32,
     pub mempool_bytes: usize,
+    /// How fast one source (an IP address, or a /64 for IPv6) may download
+    /// blocks and headers it asks for, in bytes a second, once it has used
+    /// up `serve_burst` bytes. The whole node serves at most eight times
+    /// each. A request beyond the allowance is answered late, not refused.
+    /// Newly found blocks are announced regardless.
+    pub serve_rate: u64,
+    pub serve_burst: u64,
     /// Find other nodes by asking peers for addresses, and keep
     /// `target_outbound` connections to nodes found that way.
     pub discover: bool,
@@ -174,6 +231,11 @@ impl NodeConfig {
             max_pending_per_ip: 8,
             max_connects_per_window: 20,
             mempool_bytes: 64 * 1024 * 1024,
+            // A node catching up gets 64 MB at once, then 1 MB a second: about
+            // sixty times faster than the chain can grow. Asking for the same
+            // data over and over gets no more than that either.
+            serve_rate: 1024 * 1024,
+            serve_burst: 64 * 1024 * 1024,
             discover: false,
             seeds: Vec::new(),
             target_outbound: 8,
@@ -534,7 +596,16 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
         miner.started.store(config.mining_threads.max(1), Ordering::SeqCst);
     }
 
-    let mempool = Mempool::new(params.clone(), config.mempool_bytes);
+    let mut mempool = Mempool::new(params.clone(), config.mempool_bytes);
+    // Transactions that were pending when the node last stopped. Each is
+    // checked again as if new; those mined or invalidated meanwhile drop out.
+    if let Some(dir) = &config.data_dir {
+        let saved = read_pending(&dir.join(PENDING_FILE), params.max_tx_bytes as usize);
+        let kept = saved.into_iter().filter(|tx| mempool.add(tx.clone(), chain.tip_state()).is_ok()).count();
+        if config.log && kept > 0 {
+            eprintln!("loaded {kept} pending transactions from disk");
+        }
+    }
     let mut book = AddrBook::new(config.allow_private_peers);
     if config.discover {
         if let Some(dir) = &config.data_dir {
@@ -560,6 +631,11 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
         last_discovery_dial: Instant::now(),
         last_peer_request: Instant::now(),
         last_book_save: Instant::now(),
+        last_pending_save: Instant::now(),
+        pending_saved: None,
+        pending_save_soon: false,
+        serve_total: Budget::full(config.serve_burst.saturating_mul(8)),
+        serve_by_source: HashMap::new(),
         last_seed_lookup: Instant::now(),
         conn,
         miner,
@@ -901,6 +977,9 @@ struct Peer {
     queued: Arc<SendLoad>,
     /// Transactions still to be passed on to this peer, oldest first.
     relay: VecDeque<Hash32>,
+    /// The peer's latest request for blocks or headers, if it has to wait
+    /// for its allowance or for the peer to read what it was already sent.
+    waiting_request: Option<Message>,
     stream: TcpStream,
     /// Total work the peer last claimed.
     claimed_work: u128,
@@ -1030,6 +1109,14 @@ struct Node {
     last_discovery_dial: Instant,
     last_peer_request: Instant,
     last_book_save: Instant,
+    last_pending_save: Instant,
+    /// What the pending-transactions file holds: how many, and a fingerprint of which.
+    pending_saved: Option<(usize, u64)>,
+    /// A transaction was handed to this node directly and is not on disk yet.
+    pending_save_soon: bool,
+    /// What is left of the allowance for answering requests for blocks and headers.
+    serve_total: Budget,
+    serve_by_source: HashMap<IpGroup, Budget>,
     last_seed_lookup: Instant,
     conn: Arc<ConnContext>,
     miner: Arc<MinerShared>,
@@ -1084,6 +1171,7 @@ impl Node {
             }
         }
         self.save_book();
+        self.save_pending();
         for peer in self.peers.values() {
             let _ = peer.stream.shutdown(Shutdown::Both);
         }
@@ -1235,6 +1323,7 @@ impl Node {
                 // A new peer is told about everything pending here, so a transaction
                 // that was made while this node had no peers still gets out.
                 relay: self.mempool.ids_by_sender().into(),
+                waiting_request: None,
                 stream,
                 claimed_work: 0,
                 sync_tip: None,
@@ -1274,6 +1363,79 @@ impl Node {
                 self.log(|| format!("cannot save the peer list: {e}"));
             }
         }
+    }
+
+    /// Writes the pending transactions to disk, so that a restart does not
+    /// forget them. Skipped when the file already holds exactly these.
+    fn save_pending(&mut self) {
+        self.last_pending_save = Instant::now();
+        self.pending_save_soon = false;
+        let Some(dir) = self.config.data_dir.clone() else { return };
+        let ids = self.mempool.ids_by_sender();
+        let mark = ids.iter().fold(0u64, |acc, id| acc ^ u64::from_le_bytes(id.0[..8].try_into().expect("8 bytes")));
+        if self.pending_saved == Some((ids.len(), mark)) || (self.pending_saved.is_none() && ids.is_empty() && !dir.join(PENDING_FILE).exists()) {
+            return;
+        }
+        let mut out = Vec::with_capacity(self.mempool.bytes() + 4 * ids.len());
+        for tx in ids.iter().filter_map(|id| self.mempool.get(id)) {
+            let bytes = tx.encode();
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&bytes);
+        }
+        let (tmp, path) = (dir.join("pending.tmp"), dir.join(PENDING_FILE));
+        match std::fs::write(&tmp, &out).and_then(|()| std::fs::rename(&tmp, &path)) {
+            Ok(()) => self.pending_saved = Some((ids.len(), mark)),
+            Err(e) => self.log(|| format!("cannot save pending transactions: {e}")),
+        }
+    }
+
+    /// True if this peer's source, and the node as a whole, still have an
+    /// allowance for downloading blocks and headers.
+    fn may_download(&mut self, id: u64) -> bool {
+        let Some(group) = self.peers.get(&id).map(|p| ip_group(p.addr.ip())) else { return false };
+        let (rate, burst) = (self.config.serve_rate, self.config.serve_burst);
+        // Sources that have their whole allowance back need not be remembered.
+        if self.serve_by_source.len() > 4096 {
+            self.serve_by_source.retain(|_, b| {
+                b.refill(rate, burst);
+                b.bytes < burst as f64
+            });
+        }
+        self.serve_total.has_some(rate.saturating_mul(8), burst.saturating_mul(8))
+            && self.serve_by_source.entry(group).or_insert_with(|| Budget::full(burst)).has_some(rate, burst)
+    }
+
+    /// Keeps a request to be answered once the peer may download again. Only
+    /// the latest is kept: an honest peer has one outstanding at a time.
+    fn answer_later(&mut self, id: u64, request: Message) {
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.waiting_request = Some(request);
+        }
+    }
+
+    /// Answers the waiting requests of peers that may download again.
+    fn answer_waiting(&mut self) {
+        let waiting: Vec<u64> = self.peers.iter().filter(|(_, p)| p.waiting_request.is_some()).map(|(id, _)| *id).collect();
+        for id in waiting {
+            if self.has_unread_answers(id) || !self.may_download(id) {
+                continue;
+            }
+            if let Some(request) = self.peers.get_mut(&id).and_then(|p| p.waiting_request.take()) {
+                self.on_message(id, request);
+            }
+        }
+    }
+
+    /// Sends an answer to a request for blocks or headers and counts it against the allowances.
+    fn send_download(&mut self, id: u64, message: &Message) {
+        let bytes = Arc::new(message.encode());
+        if let Some(group) = self.peers.get(&id).map(|p| ip_group(p.addr.ip())) {
+            self.serve_total.spend(bytes.len());
+            if let Some(budget) = self.serve_by_source.get_mut(&group) {
+                budget.spend(bytes.len());
+            }
+        }
+        self.send_bytes(id, bytes);
     }
 
     /// True if we are connected to the node at this address, or already trying to be.
@@ -1353,6 +1515,11 @@ impl Node {
 
     fn on_tick(&mut self) {
         self.relay_pending();
+        self.answer_waiting();
+        let since = self.last_pending_save.elapsed();
+        if since >= PENDING_SAVE_INTERVAL || (self.pending_save_soon && since >= PENDING_SAVE_SOON) {
+            self.save_pending();
+        }
         // Keep configured peers connected. This is not limited by how many inbound peers there are.
         let addrs: Vec<SocketAddr> = self.config.peers.iter().map(|p| p.addr).collect();
         for addr in addrs {
@@ -1541,12 +1708,12 @@ impl Node {
                 }
             }
             Message::GetBlocks { locator } => {
-                if self.has_unread_answers(id) {
-                    return;
+                if self.has_unread_answers(id) || !self.may_download(id) {
+                    return self.answer_later(id, Message::GetBlocks { locator });
                 }
                 let fork = self.chain.find_fork_point(&locator);
                 let blocks = self.main_blocks_after(fork);
-                self.send(id, &Message::Blocks { blocks });
+                self.send_download(id, &Message::Blocks { blocks });
             }
             Message::Blocks { blocks } => {
                 if self.is_candidate_in_block_stage(id) {
@@ -1564,8 +1731,8 @@ impl Node {
             }
             Message::NewTx { tx } => self.on_peer_tx(id, tx),
             Message::GetHeaders { from_height } => {
-                if self.has_unread_answers(id) {
-                    return;
+                if self.has_unread_answers(id) || !self.may_download(id) {
+                    return self.answer_later(id, Message::GetHeaders { from_height });
                 }
                 let mut headers: Vec<BlockHeader> = Vec::new();
                 let mut height = from_height;
@@ -1575,7 +1742,7 @@ impl Node {
                     headers.push(header.clone());
                     height += 1;
                 }
-                self.send(id, &Message::Headers { headers });
+                self.send_download(id, &Message::Headers { headers });
             }
             Message::Headers { headers } => self.on_candidate_headers(id, headers),
             Message::Listening { port } => {
@@ -2020,6 +2187,7 @@ impl Node {
                     Ok(id) => {
                         self.job_dirty = true;
                         self.relay_tx(id, None);
+                        self.pending_save_soon = true;
                         Ok(id)
                     }
                     Err(MempoolError::AlreadyKnown) => Ok(tx.id()),

@@ -342,10 +342,37 @@ overwritten.
 | `halving_interval` | 1,050,000 blocks (about 4 years) | 2,100,000 blocks |
 | Most that mining can ever issue | 20,999,989.8635 EPROOF | about 210 million |
 | `max_block_bytes` / `max_tx_bytes` | 2 MiB / 100 KiB | same |
-| `min_fee_per_byte` | 1 base unit | same |
+| `min_fee_per_byte` | 2 base units | 1 base unit |
 | `max_future_drift` | 120 s | same |
 | `max_reorg_depth` | 1,000 blocks | same |
 | `reward_maturity` | 500 blocks (about 16 h 40 min) | 0 (paid at once) |
+
+**Why the minimum fee is 2 base units a byte.** The minimum fee is what stops
+someone filling every block with junk, which costs every node disk space for
+ever. The measure used is what a full block costs its sender as a share of
+what the block pays its miner, compared with Bitcoin at its long-standing
+minimum of 1 satoshi per virtual byte:
+
+| | Bitcoin | Eonproof at 1 | Eonproof at 2 |
+|---|---|---|---|
+| Cost to fill one block | 0.01 BTC | 0.021 EPROOF | 0.042 EPROOF |
+| As a share of the block reward | 0.32% | 0.21% | 0.42% |
+| Cost to add 1 GB to the chain, in block rewards | 0.8 | 1 | 2 |
+| Cost to fill every block for a day, as a share of that day's rewards | 0.32% | 0.21% | 0.42% |
+
+At 1 a full block was cheaper here than there; at 2 it is dearer on every
+line. The price of that is paid by ordinary payments: a payment is about
+3,400 bytes because its post-quantum signature is, so its minimum fee is
+about 0.00007 EPROOF, where a Bitcoin payment of about 140 virtual bytes pays
+0.0000014 BTC. Coin for coin an Eonproof payment therefore costs more than a
+Bitcoin one, at any fee that keeps junk out; that is the cost of signatures
+twenty-five times the size, and no setting removes it. The minimum is a floor,
+not the price: when blocks are full, miners take the best-paying transactions
+first, as on Bitcoin. The reward halves and the fee does not, so the share
+rises with time.
+
+The public testnet was created at 1 and stays there: a network's rules are
+part of its identity.
 | Genesis allocation | none, and `init` refuses one | allowed, for test balances |
 
 **Supply.** The standard schedule is Bitcoin's shape at a different block

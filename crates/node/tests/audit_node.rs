@@ -1152,6 +1152,104 @@ fn regression_a_peer_that_never_reads_cannot_make_the_node_hold_many_answers() {
     node.stop();
 }
 
+/// A chain of `count` blocks of about 1.45 MB each, in a data directory a node can start from.
+fn heavy_chain_dir(name: &str, count: usize) -> (ChainParams, PathBuf) {
+    let sender = SecretKey::generate(Scheme::MlDsa65).unwrap();
+    let sender_addr = sender.public_key().unwrap().address();
+    let mut params = fast_params();
+    params.alloc = vec![(sender_addr, 1_000_000 * COIN)];
+    let ts = unix_now() - 600;
+    let mut chain = Chain::new(params.clone()).unwrap();
+    let mut nonce = 0u64;
+    let mut heavy = Vec::new();
+    for _ in 0..count {
+        let mut txs = Vec::new();
+        let mut bytes = 0usize;
+        while bytes < 1_450_000 {
+            let tx = Tx::transfer(params.chain_id, &sender, sender_addr, nonce, 10_000, Address([0x22; 32]), 1, nonce == 0).unwrap();
+            bytes += tx.encoded_len();
+            nonce += 1;
+            txs.push(tx);
+        }
+        heavy.push(mine_with_txs(&mut chain, txs, Address([0xaa; 32]), ts));
+    }
+    let dir = temp_dir(name);
+    write_log(&dir, &params, &heavy);
+    (params, dir)
+}
+
+/// REGRESSION, found on the testnet: one address could download the same
+/// blocks over and over at 2 MB/s for as long as it liked, at the operator's
+/// expense. Each source now has an allowance; past it, answers come at a
+/// set rate. They still come: a node catching up is slowed, never refused.
+#[test]
+fn regression_downloads_beyond_the_allowance_are_slowed_not_refused() {
+    let (params, dir) = heavy_chain_dir("download-allowance", 4);
+    let node = start(&params, |c| {
+        c.data_dir = Some(dir.clone());
+        c.serve_burst = 3 * 1024 * 1024; // two answers' worth
+        c.serve_rate = 1024 * 1024;
+    });
+    let mut peer = Peer::connect(node.p2p_addr.unwrap(), &params);
+    let ask = Message::GetBlocks { locator: vec![genesis_hash(&params)] };
+    let mut answer = |peer: &mut Peer| {
+        let began = Instant::now();
+        assert!(peer.send(&ask));
+        let bytes = peer.expect("blocks", |m| match m {
+            Message::Blocks { blocks } => Some(blocks.iter().map(|b| b.encode().len()).sum::<usize>()),
+            _ => None,
+        });
+        (began.elapsed(), bytes)
+    };
+    // Within the allowance: at once.
+    let (first, size) = answer(&mut peer);
+    assert!(size > 2_800_000, "an answer is two heavy blocks, got {size} bytes");
+    assert!(first < Duration::from_millis(900), "the first answer took {first:?}");
+    let (second, _) = answer(&mut peer);
+    assert!(second < Duration::from_millis(900), "the second answer took {second:?}");
+    // The allowance is now overdrawn by about 2.8 MB, repaid at 1 MB a second.
+    let (third, size) = answer(&mut peer);
+    assert!(size > 2_800_000);
+    assert!(third > Duration::from_millis(1500) && third < Duration::from_secs(8), "the third answer took {third:?}");
+    // A second connection from the same address shares the allowance.
+    let mut other = Peer::connect(node.p2p_addr.unwrap(), &params);
+    let (shared, _) = answer(&mut other);
+    assert!(shared > Duration::from_millis(1500), "a second connection got a fresh allowance: {shared:?}");
+    node.stop();
+}
+
+/// Pending transactions used to live in memory only: a node that restarted
+/// forgot every payment it had been handed and not yet seen mined.
+#[test]
+fn regression_pending_transactions_survive_a_restart() {
+    let key = SecretKey::generate(Scheme::MlDsa65).unwrap();
+    let from = key.public_key().unwrap().address();
+    let mut params = fast_params();
+    params.alloc = vec![(from, 100 * COIN)];
+    let dir = temp_dir("pending-restart");
+    let node = start(&params, |c| c.data_dir = Some(dir.clone()));
+    let txs: Vec<Tx> =
+        (0..5).map(|n| Tx::transfer(params.chain_id, &key, from, n, 10_000, Address([0x22; 32]), COIN, n == 0).unwrap()).collect();
+    for tx in &txs {
+        node.submit_tx(tx.clone()).unwrap();
+    }
+    node.stop();
+
+    let again = start(&params, |c| c.data_dir = Some(dir.clone()));
+    assert_eq!(again.status().unwrap().mempool_txs, 5, "the payments are pending again after the restart");
+    assert_eq!(again.account(from).unwrap().next_nonce, 5);
+    again.stop();
+
+    // A file cut short (a crash while writing is prevented by writing beside
+    // it and renaming, but disks fail) yields what could be read, and the node starts.
+    let path = dir.join("pending.dat");
+    let whole = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &whole[..whole.len() - 100]).unwrap();
+    let damaged = start(&params, |c| c.data_dir = Some(dir.clone()));
+    assert_eq!(damaged.status().unwrap().mempool_txs, 4);
+    damaged.stop();
+}
+
 /// H5, REGRESSION (count dimension: 32 blocks per batch). A branch that
 /// stays a side branch for MORE than three full batches: the victim's chain
 /// is 6 high-difficulty blocks, the peer's branch is low-difficulty blocks
