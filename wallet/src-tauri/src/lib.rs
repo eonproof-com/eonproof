@@ -529,6 +529,13 @@ struct Overview {
     balance: String,
     /// Payments sent that are not yet in a block.
     pending: u64,
+    /// Mining rewards earned but not yet spendable; not part of `balance`.
+    maturing: String,
+    maturing_rewards: u64,
+    /// Blocks until the earliest of them can be spent.
+    unlock_in_blocks: u64,
+    /// Seconds the network aims to leave between blocks.
+    block_time_secs: u64,
     height: u64,
     peers: u64,
     chain_id: u32,
@@ -553,6 +560,10 @@ impl Overview {
             problem: Some(problem),
             balance: String::new(),
             pending: 0,
+            maturing: String::new(),
+            maturing_rewards: 0,
+            unlock_in_blocks: 0,
+            block_time_secs: 0,
             height: 0,
             peers: 0,
             chain_id: 0,
@@ -631,6 +642,12 @@ fn overview_impl(app: &App) -> Reply<Overview> {
         problem: None,
         balance: account["balance_coins"].as_str().unwrap_or("0").to_string(),
         pending: next_nonce.saturating_sub(nonce),
+        maturing: account["maturing_coins"].as_str().unwrap_or("0").to_string(),
+        maturing_rewards: account["maturing_rewards"].as_u64().unwrap_or(0),
+        unlock_in_blocks: account["next_unlock_height"]
+            .as_u64()
+            .map_or(0, |at| at.saturating_sub(status["height"].as_u64().unwrap_or(at))),
+        block_time_secs: status["block_time_secs"].as_u64().unwrap_or(0),
         height: status["height"].as_u64().unwrap_or(0),
         peers: status["peers"].as_u64().unwrap_or(0),
         chain_id,

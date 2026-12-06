@@ -25,6 +25,10 @@ export type Overview = {
   problem: string | null;
   balance: string;
   pending: number;
+  maturing: string;
+  maturing_rewards: number;
+  unlock_in_blocks: number;
+  block_time_secs: number;
   height: number;
   peers: number;
   chain_id: number;

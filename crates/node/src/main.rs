@@ -355,6 +355,14 @@ fn cmd_balance(args: &Args) -> Result<(), String> {
     Address::parse(address).map_err(|e| e.to_string())?;
     let a = call(rpc_addr(args)?, "GET", &format!("/account/{address}"), "")?;
     println!("{} EPROOF", a["balance_coins"].as_str().unwrap_or("?"));
+    if a["maturing_rewards"].as_u64().unwrap_or(0) > 0 {
+        println!(
+            "plus {} EPROOF in {} mining reward(s) not yet spendable; the first unlocks at block {}",
+            a["maturing_coins"].as_str().unwrap_or("?"),
+            a["maturing_rewards"],
+            a["next_unlock_height"]
+        );
+    }
     Ok(())
 }
 

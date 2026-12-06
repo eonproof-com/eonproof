@@ -46,7 +46,7 @@ mockIPC((command, args) => {
       return /^ep[0-9a-f]{72}$/.test(a.address.trim());
     case "overview":
       return {
-        connected: true, problem: null, balance: "1284.49994543", pending: 1, height: 48211, peers: 6, chain_id: 2005440426,
+        connected: true, problem: null, balance: "1284.49994543", pending: 1, maturing: "3120", maturing_rewards: 312, unlock_in_blocks: 188, block_time_secs: 120, height: 48211, peers: 6, chain_id: 2005440426,
         genesis: "5e97806f55486abe", chain_scheme: session.scheme, key_missing: false, key_change: "none", new_scheme: null,
         history: [
           { id: "a1".repeat(32), type: "transfer", from: friend, to: address, amount_coins: "250", new_scheme: null, fee_coins: "0.00003541", block_height: 48190, timestamp: now - 2400 },

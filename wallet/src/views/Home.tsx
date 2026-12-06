@@ -43,6 +43,13 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
             balance updates when {overview.pending === 1 ? "it is" : "they are"} confirmed.
           </p>
         )}
+        {overview?.connected && overview.maturing_rewards > 0 && (
+          <p className="mt-2 text-sm text-slate">
+            Plus <span className="selectable font-semibold tabular-nums text-ink">{coins(overview.maturing)} {TICKER}</span>{" "}
+            from {overview.maturing_rewards === 1 ? "1 mined block" : `${overview.maturing_rewards} mined blocks`}, not yet
+            spendable. {unlockNote(overview.unlock_in_blocks, overview.block_time_secs, overview.maturing_rewards)}
+          </p>
+        )}
         <div className="mt-6 flex flex-wrap gap-3">
           <Button onClick={() => go("send")} disabled={!overview?.connected}>
             Send
@@ -77,6 +84,16 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
       </section>
     </div>
   );
+}
+
+/** When the earliest mining reward becomes spendable, in blocks and rough time. */
+function unlockNote(blocks: number, blockTimeSecs: number, rewards: number): string {
+  const which = rewards === 1 ? "It unlocks" : "The first unlocks";
+  if (blocks <= 1) return `${which} with the next block.`;
+  const minutes = (blocks * blockTimeSecs) / 60;
+  const about =
+    blockTimeSecs === 0 ? "" : minutes < 90 ? `, about ${Math.round(minutes)} minutes` : `, about ${Math.round(minutes / 60)} hours`;
+  return `${which} in ${blocks} blocks${about}.`;
 }
 
 /** The balance with two decimals at full size and any further digits smaller:

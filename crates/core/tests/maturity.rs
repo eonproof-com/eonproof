@@ -256,3 +256,35 @@ fn maturity_works_when_it_is_longer_than_the_reorganisation_depth() {
         assert_eq!(balance(&chain, &addr(h)), if h <= 14 { REWARD } else { 0 }, "miner of block {h}");
     }
 }
+
+#[test]
+fn a_miner_can_see_what_is_still_waiting_and_when_it_unlocks() {
+    let (alice, bob) = (addr(1), addr(2));
+    let mut chain = Chain::new(params(vec![])).unwrap();
+    assert_eq!(chain.maturing_rewards(&alice), (0, 0, None));
+
+    mine_empty(&mut chain, alice); // height 1
+    assert_eq!(chain.maturing_rewards(&alice), (REWARD, 1, Some(1 + MATURITY)));
+    mine_empty(&mut chain, bob); // 2
+    mine_empty(&mut chain, alice); // 3
+    assert_eq!(chain.maturing_rewards(&alice), (2 * REWARD, 2, Some(1 + MATURITY)));
+    assert_eq!(chain.maturing_rewards(&bob), (REWARD, 1, Some(2 + MATURITY)));
+    assert_eq!(balance(&chain, &alice), 0);
+
+    // Block 4 pays out block 1: what waits and what can be spent always add up.
+    mine_empty(&mut chain, bob); // 4
+    assert_eq!(balance(&chain, &alice), REWARD);
+    assert_eq!(chain.maturing_rewards(&alice), (REWARD, 1, Some(3 + MATURITY)));
+    assert_eq!(chain.maturing_rewards(&bob), (2 * REWARD, 2, Some(2 + MATURITY)));
+    for who in [alice, bob] {
+        let mined = (1..=chain.height()).filter(|h| chain.header(&chain.main_hash_at(*h).unwrap()).unwrap().miner == who).count() as u64;
+        assert_eq!(balance(&chain, &who) + chain.maturing_rewards(&who).0, mined * REWARD);
+    }
+
+    // Without a maturity period nothing ever waits.
+    let mut instant = params(vec![]);
+    instant.reward_maturity = 0;
+    let mut chain = Chain::new(instant).unwrap();
+    mine_empty(&mut chain, alice);
+    assert_eq!(chain.maturing_rewards(&alice), (0, 0, None));
+}

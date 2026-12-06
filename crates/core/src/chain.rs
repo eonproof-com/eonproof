@@ -299,6 +299,31 @@ impl Chain {
         self.entries.contains_key(hash)
     }
 
+    /// Mining rewards of `miner` that are still waiting to mature at the tip:
+    /// the amount held for it, how many rewards that is, and the height of
+    /// the block that will pay out the earliest of them.
+    ///
+    /// Read from the slots themselves, so it is exactly what will be paid.
+    pub fn maturing_rewards(&self, miner: &Address) -> (u64, u64, Option<u64>) {
+        let maturity = self.params.reward_maturity;
+        let tip = self.height();
+        if maturity == 0 {
+            return (0, 0, None);
+        }
+        let state = self.tip_state();
+        let (mut amount, mut count, mut next) = (0u64, 0u64, None);
+        // The rewards still held are those of the last `maturity` blocks.
+        for height in tip.saturating_sub(maturity - 1).max(1)..=tip {
+            let mined_it = self.main_hash_at(height).and_then(|hash| self.header(&hash)).is_some_and(|h| h.miner == *miner);
+            if mined_it {
+                amount = amount.saturating_add(state.account(&reward_slot(height % maturity)).balance);
+                count += 1;
+                next.get_or_insert(height + maturity);
+            }
+        }
+        (amount, count, next)
+    }
+
     pub fn main_hash_at(&self, height: u64) -> Option<Hash32> {
         usize::try_from(height).ok().and_then(|h| self.main.get(h)).copied()
     }

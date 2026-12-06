@@ -193,6 +193,12 @@ pub struct AccountInfo {
     pub key_digest: Option<Hash32>,
     /// True once a key is registered on chain or a pending transaction will register one.
     pub key_known: bool,
+    /// Mining rewards earned but not yet spendable: not part of `balance`.
+    pub maturing: u64,
+    /// How many rewards `maturing` is made of.
+    pub maturing_rewards: u64,
+    /// Height of the block that pays out the earliest of them.
+    pub next_unlock_height: Option<u64>,
 }
 
 pub enum BlockRef {
@@ -1817,7 +1823,11 @@ impl Node {
             Request::Account(addr, reply) => {
                 let state = self.chain.tip_state();
                 let account = state.account(&addr);
+                let (maturing, maturing_rewards, next_unlock_height) = self.chain.maturing_rewards(&addr);
                 let _ = reply.send(AccountInfo {
+                    maturing,
+                    maturing_rewards,
+                    next_unlock_height,
                     balance: account.balance,
                     nonce: account.nonce,
                     next_nonce: self.mempool.next_nonce(&addr, state),

@@ -135,6 +135,10 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                         "key_scheme": a.key_scheme.map(|s| s.name()),
                         "key_digest": a.key_digest.map(|d| d.to_string()),
                         "key_known": a.key_known,
+                        "maturing": a.maturing,
+                        "maturing_coins": format_coins(a.maturing),
+                        "maturing_rewards": a.maturing_rewards,
+                        "next_unlock_height": a.next_unlock_height,
                     }),
                 ),
             }
