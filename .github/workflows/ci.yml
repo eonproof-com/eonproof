@@ -54,6 +54,30 @@ jobs:
       - run: npm run lint
       - run: npm run build
 
+  miner:
+    name: gpu miner (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: miner
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      # The hosted machines have no GPU: this builds the miner, parses its
+      # shader, and checks the CPU half of the hash against the consensus code.
+      - run: cargo test --locked --release
+      - name: The shader is what the generator writes
+        if: runner.os == 'Linux'
+        run: python3 gen_shader.py && git diff --exit-code src/keccak.wgsl
+      - run: cargo build --locked --release
+
   wallet:
     name: desktop wallet (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

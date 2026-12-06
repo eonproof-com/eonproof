@@ -15,7 +15,7 @@ use crate::tx::Tx;
 
 pub const BLOCK_VERSION: u32 = 1;
 pub const HEADER_LEN: usize = 168;
-const NONCE_OFFSET: usize = HEADER_LEN - 8;
+pub const NONCE_OFFSET: usize = HEADER_LEN - 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockHeader {

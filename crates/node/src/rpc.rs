@@ -14,7 +14,7 @@
 //! ```
 
 use crate::node::{BlockRef, NodeClient, SubmitError};
-use eonproof_core::block::Block;
+use eonproof_core::block::{Block, BlockHeader};
 use eonproof_core::codec::{from_hex, to_hex};
 use eonproof_core::hash::Hash32;
 use eonproof_core::params::COIN;
@@ -176,6 +176,36 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                 Err(SubmitError::Rejected(e)) => error(422, e),
                 // No answer is not a refusal: the caller must treat the outcome as unknown.
                 Err(SubmitError::NoAnswer(e)) => unavailable(e),
+            }
+        }
+        // For a miner outside this process (the GPU miner). The reply is a
+        // block header with a zero nonce; the miner searches for a nonce and
+        // posts the same header back with it filled in.
+        ("GET", ["mining", "work", address]) => {
+            let Ok(addr) = Address::parse(address) else {
+                return error(400, "invalid address".into());
+            };
+            match client.work(addr) {
+                Err(e) => unavailable(e),
+                Ok(header) => (
+                    200,
+                    json!({
+                        "header": to_hex(&header.encode()),
+                        "height": header.height,
+                        "difficulty": header.difficulty,
+                        "prev_hash": header.prev_hash.to_hex(),
+                    }),
+                ),
+            }
+        }
+        ("POST", ["mining", "solution"]) => {
+            let header = std::str::from_utf8(body).ok().and_then(|text| from_hex(text.trim()).ok()).and_then(|bytes| BlockHeader::decode(&bytes).ok());
+            let Some(header) = header else {
+                return error(400, "body must be a hex-encoded block header".into());
+            };
+            match client.solution(header) {
+                Ok(hash) => (200, json!({ "block": hash.to_hex() })),
+                Err(e) => error(422, e),
             }
         }
         _ => error(404, "unknown endpoint".into()),

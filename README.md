@@ -94,6 +94,12 @@ mistaken for mainnet (`ep`) addresses. See [`deploy/testnet`](deploy/testnet/)
 for how the public servers are run, and <https://explorer.testnet.eonproof.com>
 to watch it.
 
+## Mining on a GPU
+
+`eonproof node --mine ADDRESS` mines on the processor. [`miner/`](miner/) is a
+separate program that mines on a graphics card through a running node, many
+times faster. See [`miner/README.md`](miner/README.md).
+
 ## Block explorer
 
 The explorer is a separate web application in [`explorer/`](explorer/)
@@ -160,6 +166,7 @@ docs/         RESEARCH.md   why these algorithms; state of the field
               SECURITY.md   threat model, review findings, known limits,
                             and what remains before real use
 wallet/       The desktop wallet (Tauri). Its own Cargo workspace.
+miner/        The GPU miner. Its own Cargo workspace; works through a node.
 explorer/     The block explorer web application (Next.js, TypeScript,
               Tailwind). Talks to a node's read-only explorer API.
 tools/vectors Scripts that regenerate the signature test vectors from

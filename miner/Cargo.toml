@@ -1,0 +1,34 @@
+# The GPU miner. Its own workspace: it pulls in a graphics stack that the
+# node and consensus crates should not share a lock file with.
+[package]
+name = "eonproof-miner"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+description = "GPU miner for Eonproof"
+
+[[bin]]
+name = "eonproof-miner"
+path = "src/main.rs"
+
+[dependencies]
+eonproof = { path = "../crates/node" }
+eonproof-core = { path = "../crates/core" }
+wgpu = "31"
+pollster = "1"
+bytemuck = "1"
+
+[dev-dependencies]
+# Parses the shader in a test, so a syntax error is reported with its line.
+naga = { version = "31", features = ["wgsl-in"] }
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+overflow-checks = true
+panic = "abort"
+lto = "thin"

@@ -228,6 +228,10 @@ enum Request {
     Account(Address, Sender<AccountInfo>),
     Block(BlockRef, Sender<Option<Block>>),
     SubmitTx(Box<Tx>, Sender<Result<Hash32, String>>),
+    /// An unmined block paying the address, for a miner outside this process.
+    Work(Address, Sender<BlockHeader>),
+    /// A header handed out by `Work`, now with a nonce that satisfies it.
+    Solution(Box<BlockHeader>, Sender<Result<Hash32, String>>),
 }
 
 enum Event {
@@ -241,6 +245,9 @@ enum Event {
     Tick,
     Stop,
 }
+
+/// Unsolved blocks kept for outside miners. A miner asks every few seconds, so this is minutes of work.
+const MAX_WORK_KEPT: usize = 64;
 
 /// How long a local caller waits for the node to answer.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -318,6 +325,17 @@ impl NodeClient {
             Ok(Err(refused)) => Err(SubmitError::Rejected(refused)),
             Ok(Ok(id)) => Ok(id),
         }
+    }
+
+    /// The header of a block for an outside miner to find a nonce for. The
+    /// node keeps the block's transactions until the header comes back.
+    pub fn work(&self, miner: Address) -> Result<BlockHeader, String> {
+        ask(&self.events, |reply| Request::Work(miner, reply))
+    }
+
+    /// Takes back a header from `work` with its nonce found, and adds the block.
+    pub fn solution(&self, header: BlockHeader) -> Result<Hash32, String> {
+        ask(&self.events, |reply| Request::Solution(Box::new(header), reply))?
     }
 
     /// Like `submit`, with the error flattened to its message.
@@ -504,6 +522,7 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
         signature_failures: SignatureFailures::default(),
         job_dirty: true,
         last_job: Instant::now(),
+        work: Vec::new(),
         last_status: Instant::now(),
     };
     threads.push(spawn("node", Box::new(move || node.run(events_rx)))?);
@@ -951,6 +970,8 @@ struct Node {
     signature_failures: SignatureFailures,
     job_dirty: bool,
     last_job: Instant,
+    /// Blocks handed to outside miners, by the hash of their header with a zero nonce.
+    work: Vec<(Hash32, Block)>,
     last_status: Instant,
 }
 
@@ -1858,6 +1879,43 @@ impl Node {
                     }
                     Err(MempoolError::AlreadyKnown) => Ok(tx.id()),
                     Err(e) => Err(e.to_string()),
+                };
+                let _ = reply.send(result);
+            }
+            Request::Work(miner, reply) => {
+                let mut block = build_template(&self.chain, &self.mempool, miner, unix_now());
+                block.header.nonce = 0;
+                let header = block.header.clone();
+                // Work for an older tip can no longer win; forget it, and cap what is kept.
+                let tip = self.chain.tip_hash();
+                self.work.retain(|(_, kept)| kept.header.prev_hash == tip);
+                if self.work.len() >= MAX_WORK_KEPT {
+                    self.work.remove(0);
+                }
+                self.work.push((header.hash(), block));
+                let _ = reply.send(header);
+            }
+            Request::Solution(header, reply) => {
+                let mut unsolved = (*header).clone();
+                unsolved.nonce = 0;
+                let key = unsolved.hash();
+                let result = match self.work.iter().position(|(k, _)| *k == key) {
+                    None => Err("this work is not known here, or the chain has moved on; fetch new work".to_string()),
+                    Some(at) => {
+                        let mut block = self.work[at].1.clone();
+                        block.header.nonce = header.nonce;
+                        if block.header.prev_hash != self.chain.tip_hash() {
+                            Err("the chain has moved on; fetch new work".to_string())
+                        } else {
+                            match self.accept_block(&block, None, true) {
+                                Ok(_) => {
+                                    self.work.clear();
+                                    Ok(block.hash())
+                                }
+                                Err(e) => Err(format!("block refused: {e}")),
+                            }
+                        }
+                    }
                 };
                 let _ = reply.send(result);
             }

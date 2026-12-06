@@ -241,3 +241,46 @@ fn reward_maturity_survives_sync_and_restart() {
     assert_eq!(a.account(miner_addr()).unwrap().balance, (status.height - 4) * 50 * COIN);
     a.stop();
 }
+
+/// The interface the GPU miner uses: take a block to solve, hand back the answer.
+#[test]
+fn an_outside_miner_can_take_work_and_hand_back_a_block() {
+    let params = fast_params();
+    let a = start(&params, |_| {});
+    let b = start(&params, |c| c.peers = vec![a.p2p_addr.unwrap().into()]);
+    wait_for("the nodes to connect", Duration::from_secs(20), || a.status().unwrap().peers == 1);
+    let client = a.client();
+
+    let mut header = client.work(miner_addr()).unwrap();
+    assert_eq!((header.height, header.nonce, header.miner), (1, 0, miner_addr()));
+
+    // A nonce that does not satisfy the difficulty is refused, and nothing is added.
+    let mut wrong = header.clone();
+    wrong.nonce = (0..).find(|n| {
+        let mut h = header.clone();
+        h.nonce = *n;
+        !eonproof_core::block::pow_ok(&h.hash(), h.difficulty)
+    }).unwrap();
+    assert!(client.solution(wrong).unwrap_err().contains("refused"));
+    // So is a header the node never handed out.
+    let mut invented = header.clone();
+    invented.timestamp += 1;
+    assert!(invented.grind(10_000_000));
+    assert!(client.solution(invented).unwrap_err().contains("not known"));
+    assert_eq!(a.status().unwrap().height, 0);
+
+    // The real answer becomes the next block, and reaches the other node.
+    assert!(header.grind(10_000_000));
+    let hash = client.solution(header.clone()).unwrap();
+    assert_eq!(hash, header.hash());
+    assert_eq!(a.status().unwrap().height, 1);
+    assert_eq!(a.account(miner_addr()).unwrap().balance, params.subsidy(1));
+    wait_for("the block to reach the other node", Duration::from_secs(20), || b.status().unwrap().height == 1);
+
+    // The same answer again, or work for the old tip, is no longer wanted.
+    assert!(client.solution(header).is_err());
+    let next = client.work(miner_addr()).unwrap();
+    assert_eq!(next.height, 2);
+    a.stop();
+    b.stop();
+}
