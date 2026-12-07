@@ -1,0 +1,194 @@
+# Integrating Eonproof: exchanges, custodians, merchants
+
+How to accept deposits, send withdrawals and keep keys safe, using a node you
+run yourself. Everything here works on the testnet today; memos and
+multi-signature accounts become valid there at block 5,000.
+
+Eonproof is experimental software that has not had an external audit. Test
+on the testnet first.
+
+## The model in one paragraph
+
+Eonproof keeps **accounts**, like Ethereum, not coins-in-outputs like
+Bitcoin. An address has a balance and a counter (the *nonce*) of how many
+transactions it has sent. Each transaction carries the sender's next nonce,
+so an account's transactions are applied in order and none can be replayed.
+There are no smart contracts. Amounts are whole numbers of base units:
+1 EPROOF = 100,000,000 units. Blocks come every two minutes on average.
+
+## Run a node
+
+```
+eonproof node --network testnet --data /var/lib/eonproof --rpc 127.0.0.1:8645 --explorer 127.0.0.1:8646
+```
+
+Do **not** use `--prune` on a node you read history from if you need
+signatures; balances and payments are kept either way. The interface on
+`--rpc` can submit transactions and has no password: keep it on
+`127.0.0.1` or a private network, never on the internet. All replies are
+JSON. A reply with an `error` field and a 4xx status means the request was
+refused; 503 means the node could not answer just now, try again.
+
+| Request | Gives |
+| --- | --- |
+| `GET /status` | `height`, `tip`, `peers`, `chain_id`, `genesis`, `min_fee_per_byte`, `final_after_blocks`, `upgrade_height` |
+| `GET /account/ADDRESS` | `balance` (units), `balance_coins`, `nonce`, `next_nonce`, `key_kind`, `multisig`, rewards still maturing |
+| `GET /block/HEIGHT` or `/block/HASH` | header fields and `transactions` |
+| `POST /tx` (body: the signed transaction in hex) | `id` |
+
+A transaction in a block looks like this:
+
+```json
+{ "id": "eba1…de40", "from": "ep0694…e582", "nonce": 0, "fee": 12593, "size_bytes": 12593,
+  "action": { "type": "transfer", "to": "epe088…f548", "amount": 1250000000,
+              "amount_coins": "12.5", "memo": "order 1042", "memo_hex": "6f726465722031303432" } }
+```
+
+`action.type` is `transfer` or `rotate_key` (the account changed its key;
+no coins moved). Use `amount`, the integer, for accounting.
+
+The explorer interface on `--explorer` is read-only and safe to expose. It
+adds lookups the other one lacks: `GET /api/tx/ID` (with `confirmations`)
+and `GET /api/address/ADDRESS` (its confirmed transactions).
+
+## Deposits
+
+**One address and a memo per customer** is the simplest arrangement: publish
+one deposit address, give each customer a short tag, and have them put it in
+the payment's memo. A memo is up to 80 bytes; `memo` is its text, or `null`
+if it is not plain text, and `memo_hex` is always the exact bytes. Compare
+tags exactly. A deposit with a missing or unknown tag needs a manual
+process, as on any chain with memos. The alternative, an address per
+customer, needs no memo but one key each.
+
+To find deposits, follow the chain block by block:
+
+1. Remember the height and hash of the last block you processed.
+2. Ask for the next height. If its `prev_hash` is not the hash you
+   remembered, the chain was reorganised: step back until the hashes agree,
+   undo what you had recorded from the blocks that are gone, and go on.
+3. For every transaction with `action.type == "transfer"` and `action.to`
+   equal to your address, record a pending deposit of `action.amount`.
+4. Credit it when it is deep enough.
+
+**Confirmations.** A payment in the newest block has 1. With two-minute
+blocks, 30 confirmations is about an hour. For a young network with little
+mining power, be conservative: we suggest at least 60 for ordinary amounts
+and more for large ones, until the network's hash rate is established. A
+block `final_after_blocks` (1,000) below the tip can never be replaced:
+nodes refuse any chain that forks below it.
+
+Mining rewards are not transactions and do not appear in `transactions`.
+They are paid to the miner's balance 500 blocks after the block is mined.
+If you only credit transfers, you never need to handle them.
+
+## Withdrawals
+
+Build, sign and submit; then watch for the transaction in a block as you do
+for deposits.
+
+- **Nonce.** Take `next_nonce` from `/account`. It already counts your
+  transactions waiting to be mined, so several withdrawals can be sent one
+  after another. A transaction whose nonce is not the next one is refused.
+- **Fee.** At least `min_fee_per_byte` × the transaction's size in bytes.
+  Signatures are large: an ordinary payment is about 3,400 bytes, so about
+  0.00007 EPROOF at the standard minimum of 2. The tools compute it.
+- **Never resend blindly.** If submitting fails with no clear answer, the
+  transaction may still have been accepted. Its id is known before it is
+  sent (it depends only on the transaction's content, not its signature);
+  look for it, or check `nonce` on the account, before building another.
+  A second transaction with the *same nonce* is safe to send: at most one
+  of the two can ever be mined.
+- **An account's first transaction** also carries its public key (about
+  2,000 bytes more). After that the key is on the chain.
+
+From the command line, with the key on the same machine:
+
+```
+eonproof send --wallet hot.json --to ADDRESS --amount 12.5 --memo "withdrawal 881"
+```
+
+## Keeping keys offline
+
+A machine that sees the network prepares the transaction; a machine that
+holds the key and is never connected signs it; the first machine sends it.
+
+```
+online$   eonproof prepare --from ADDRESS --to ADDRESS --amount 500 --out pay.json
+offline$  eonproof sign --wallet cold.json --file pay.json --network testnet
+online$   eonproof submit --file pay.json
+```
+
+`sign` shows the network, sender, recipient, amount, memo and fee, read out
+of the very bytes it is about to sign, and asks for the wallet password.
+The file is small JSON; carry it on removable media or as a QR code. For an
+account that has never sent anything, `prepare` also needs
+`--signer cold.pub`, the public key written by
+`eonproof pubkey --wallet cold.json --out cold.pub`.
+
+A prepared transaction is valid only while its nonce is the account's next
+one, so sign and send it before preparing another from the same account.
+
+## Accounts with several keys
+
+"Any 2 of these 3 keys" (up to 8 keys; any threshold; the keys may use
+different signature schemes). Each holder makes a wallet and shares its
+public key:
+
+```
+eonproof keygen --out alice.json
+eonproof pubkey --wallet alice.json --out alice.pub
+```
+
+Anyone with the public keys can compute the account's address. Every holder
+should do so themselves and compare:
+
+```
+eonproof multisig --threshold 2 --signer alice.pub --signer bob.pub --signer carol.pub
+```
+
+Nothing has to be registered: coins can be sent to that address at once.
+Keep all the public keys with the account's records; the first spend needs
+every one of them, not only the signers'. To spend:
+
+```
+online$  eonproof prepare --from MULTISIG_ADDRESS --to ADDRESS --amount 500 --out pay.json \
+             --threshold 2 --signer alice.pub --signer bob.pub --signer carol.pub
+alice$   eonproof sign --wallet alice.json --file pay.json
+carol$   eonproof sign --wallet carol.json --file pay.json
+online$  eonproof submit --file pay.json
+```
+
+After the first spend the keys are on the chain and `--signer` and
+`--threshold` can be left out. Holders may sign in any order.
+
+An existing account can be moved to a set of keys, or a set of keys changed
+(a holder leaves, a key is lost while enough remain), without changing its
+address:
+
+```
+eonproof prepare --from ADDRESS --new-threshold 2 --new-signer a.pub --new-signer b.pub --new-signer d.pub --out change.json
+```
+
+The present holders sign it, and enough of the new holders sign it too,
+which proves the new keys are really held before the account depends on
+them.
+
+What a multi-signature payment costs: each signature is about 3,300 bytes,
+so a 2-of-3 payment is about 6,700 bytes (0.00013 EPROOF), and the first one
+about 12,600 because it carries the three public keys.
+
+## Addresses
+
+`ep` followed by 72 hexadecimal characters on the main network, `tep` on
+the testnet. The last 8 characters are a checksum, so a mistyped address is
+rejected instead of paid. An address is the hash of a key (or of a set of
+keys and a threshold) and does not change when the account's key does.
+`eonproof address --wallet FILE --verify` prints a wallet's address.
+
+## What does not exist yet
+
+- Libraries for other languages. Until then, call the `eonproof` program,
+  or use the Rust crates in this repository directly.
+- A wallet for phones, and hardware-wallet support.
+- Payment channels.

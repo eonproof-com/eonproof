@@ -118,6 +118,71 @@ Applying it: the sender pays `fee + amount`, its nonce increases by one, its
 key becomes the authorising key (or the new key for a rotation), and the
 recipient is credited. All checks precede all changes.
 
+### Memos
+
+```
+action   2 | to (32) | amount (u64) | length (1..80) | memo
+```
+
+A transfer may carry up to 80 bytes that the chain attaches no meaning to:
+an order number, or the tag by which an exchange tells its customers'
+deposits apart. It is part of the body, so it is signed, it is part of the
+transaction id, and it pays the fee like every other byte. A transfer
+without a memo is encoded with action `0`, exactly as before memos existed;
+action `2` with length zero is invalid, so each transfer has one encoding.
+Anyone can read a memo. It is kept when old signatures are discarded.
+
+Eighty bytes is enough for an identifier and too little to make the chain a
+place to store data; and since signatures dominate a transaction's size
+(about 3,300 bytes), a memo adds at most a few percent.
+
+### Accounts with several keys
+
+Wherever a transaction or an account holds a key, it may hold a
+multi-signature key instead:
+
+```
+key        16 | threshold (1) | count (1) | count x (scheme id | public key)
+signature  threshold (1) | threshold x (position (1) | signature)
+```
+
+- 2 to 8 keys, `1 <= threshold <= count`. Schemes may be mixed.
+- The keys are in ascending order of `(scheme id, key bytes)` and none
+  repeats; any other order is invalid. So a given set of keys and threshold
+  has one encoding, and one address: `H("eonproof/address", 16 || threshold
+  || count || keys)`. A single key's address is unchanged.
+- The signature field holds exactly `threshold` signatures, each by the key
+  at the stated position, positions strictly rising, nothing after them.
+  Each is an ordinary signature by that key over the same message as for a
+  single key (the body, which names the sending account, under domain 1).
+  Fewer, more, a repeated signer, or any invalid one makes the whole invalid.
+- Rule 7 above applies unchanged: the first transaction from the address
+  carries the whole key, which must hash to `from`; later ones do not.
+- An account moves to, from, or between multi-signature keys with the
+  ordinary key rotation. The rotation proof for a multi-signature key is
+  `threshold` signatures by its holders under domain 2: enough of them to
+  spend must show they hold their keys before the account depends on them.
+
+Requiring exactly `threshold` signatures, in order, means the same approval
+cannot be written two ways and a transaction cannot be padded with
+signatures it does not need. Which holders signed is visible on the chain.
+
+There is no script language. A threshold of keys covers shared custody,
+cold storage with a spare key, and recovery from a lost key, and is small
+enough to be checked exhaustively.
+
+### The upgrade height
+
+A network that began before memos and multi-signature keys existed cannot
+accept them at once: nodes not yet updated would reject the block and the
+network would split. Such a network's software names a height
+(`upgrade_height`, block 5,000 on the first testnet) from which they are
+valid. Before it, a transaction using either is invalid in a block and is
+not admitted to, or relayed from, the pending pool. A network created
+afterwards has them from its first block. The height is not part of the
+genesis hash, which was fixed before it was chosen; it is fixed in every
+node's software, as activation heights are in Bitcoin.
+
 **Replay protection.** The nonce prevents replay within a chain. `chain_id`
 prevents replay across networks, provided networks use distinct ids;
 `eonproof init` picks one at random.

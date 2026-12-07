@@ -460,6 +460,19 @@ impl AccountKey {
         }
     }
 
+    /// The most bytes a transaction's signature field can take for this key:
+    /// for a multi-signature key, when the members with the largest signatures sign.
+    pub fn max_signature_len(&self) -> usize {
+        match self {
+            AccountKey::Single(key) => key.scheme.signature_len(),
+            AccountKey::Multi(multi) => {
+                let mut sizes: Vec<usize> = multi.keys.iter().map(|k| k.scheme.signature_len()).collect();
+                sizes.sort_unstable_by(|a, b| b.cmp(a));
+                1 + sizes.iter().take(multi.threshold()).map(|size| 1 + size).sum::<usize>()
+            }
+        }
+    }
+
     /// The scheme of a single key; `None` for a multi-signature key.
     pub fn scheme(&self) -> Option<Scheme> {
         match self {

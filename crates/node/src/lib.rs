@@ -7,6 +7,7 @@ pub mod explorer;
 pub mod faucet;
 pub mod networks;
 pub mod node;
+pub mod offline;
 pub mod protocol;
 pub mod rpc;
 pub mod seed;

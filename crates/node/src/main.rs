@@ -4,13 +4,15 @@ use eonproof::client::{self, CallError, Context, call, submit};
 use eonproof::explorer;
 use eonproof::networks;
 use eonproof::node::{self, NodeConfig, PeerAddr, unix_now};
+use eonproof::offline::{self, Request};
 use eonproof::rpc::{self, format_coins, parse_coins};
 use eonproof::spec::ChainSpec;
 use eonproof::wallet::{DEFAULT_KDF_ITERATIONS, Wallet, read_password};
 use eonproof_core::hash::Hash32;
 use eonproof_core::params::{COIN, ChainParams};
-use eonproof_core::sig::{Address, Scheme};
-use eonproof_core::tx::Tx;
+use eonproof_core::codec::{Reader, from_hex};
+use eonproof_core::sig::{AccountKey, Address, MultiKey, PublicKey, Scheme};
+use eonproof_core::tx::{MAX_MEMO_BYTES, Tx, TxAction, TxBody};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -70,13 +72,36 @@ USING THE CHAIN  (these talk to a running node; --rpc ADDR to choose which)
   status                              Chain height, peers, network parameters.
   balance ADDRESS                     Balance of an address.
   block HEIGHT|HASH                   Show a block.
-  send --wallet FILE --to ADDRESS --amount COINS [--fee COINS]
-      Send coins. The fee defaults to the network minimum.
+  send --wallet FILE --to ADDRESS --amount COINS [--memo TEXT] [--fee COINS]
+      Send coins. The fee defaults to the network minimum. A memo is up to
+      80 bytes of text the receiver sees, such as an order number or the
+      tag an exchange asks for; anyone can read it.
   rotate --wallet FILE --out NEWFILE [--scheme NAME] [--fee COINS]
       Move the account to a new key (optionally a different signature
       scheme) without changing its address. Writes the new wallet file first.
   Both accept --chain FILE to check the node is on the network you expect,
   and --max-fee COINS (default 1) as a ceiling on the fee they will sign.
+
+SIGNING AWAY FROM THE NETWORK, AND ACCOUNTS WITH SEVERAL KEYS
+  prepare --from ADDRESS --to ADDRESS --amount COINS [--memo TEXT] --out FILE
+          [--signer KEY]... [--threshold N] [--fee COINS] [--max-fee COINS]
+      Write a payment to FILE for signing elsewhere. Needs a node, and no
+      wallet. --signer is only needed for an account's first transaction.
+  sign --wallet FILE --file FILE [--network NAME]
+      Show what FILE would do and add this wallet's signature to it. Needs no
+      node and no connection: run it on the machine where the key is kept.
+  submit --file FILE
+      Send a prepared transaction once it has the signatures it needs.
+  pubkey --wallet FILE [--out FILE]
+      Show a wallet's public key, to give to the others in a shared account.
+  multisig --threshold N --signer KEY --signer KEY [--signer KEY]...
+      Show the address of the account that any N of the given keys control
+      (2 to 8 keys). Nothing is created: coins sent to the address can be
+      spent with `prepare`, `sign` (by N holders, in any order) and `submit`.
+  prepare --from ADDRESS --new-signer KEY... [--new-threshold N] --out FILE
+      Move an account to a new key or set of keys; its address stays. Both
+      the present holders and enough of the new ones must `sign`.
+  A KEY is a file written by `pubkey --out`, a wallet file, or scheme:hex.
 
 RUNNING A TEST NETWORK
   faucet --wallet FILE [--listen ADDR] [--amount COINS] [--wait-hours N] [--per-hour N]
@@ -438,8 +463,9 @@ fn cmd_block(args: &Args) -> Result<(), String> {
 
 /// Asks the node what the wallet needs before signing. With --chain the
 /// node's network is checked against a chain file the user trusts.
-fn fetch_context(args: &Args, rpc: SocketAddr, wallet: &Wallet) -> Result<Context, String> {
-    let expected = match (args.get("chain"), args.get("network")) {
+/// The network the user said they mean, as genesis hash and chain id.
+fn expected_network(args: &Args) -> Result<Option<(String, u32)>, String> {
+    Ok(match (args.get("chain"), args.get("network")) {
         (None, None) => None,
         (Some(path), _) => {
             let params = ChainSpec::load(&PathBuf::from(path))?.to_params()?;
@@ -449,7 +475,11 @@ fn fetch_context(args: &Args, rpc: SocketAddr, wallet: &Wallet) -> Result<Contex
             let known = networks::by_name(name)?;
             Some((known.genesis(), known.spec().chain_id))
         }
-    };
+    })
+}
+
+fn fetch_context(args: &Args, rpc: SocketAddr, wallet: &Wallet) -> Result<Context, String> {
+    let expected = expected_network(args)?;
     client::fetch_context(rpc, wallet, expected.as_ref().map(|(genesis, id)| (genesis.as_str(), *id)))
 }
 
@@ -468,8 +498,9 @@ fn with_fee(args: &Args, ctx: &Context, build: impl Fn(u64) -> Result<Tx, String
 }
 
 fn cmd_send(args: &Args) -> Result<(), String> {
-    args.allow(&["wallet", "to", "amount", "fee", "max-fee", "chain", "network", "rpc"])?;
+    args.allow(&["wallet", "to", "amount", "memo", "fee", "max-fee", "chain", "network", "rpc"])?;
     let rpc = online_network(args)?;
+    let memo = memo_arg(args)?;
     let path = PathBuf::from(args.require("wallet")?);
     let to = Address::parse(args.require("to")?).map_err(|e| format!("--to: {e}"))?;
     let amount = parse_coins(args.require("amount")?)?;
@@ -480,7 +511,7 @@ fn cmd_send(args: &Args) -> Result<(), String> {
     let wallet = Wallet::load(&path, &read_password("Wallet password: ")?)?;
     let ctx = fetch_context(args, rpc, &wallet)?;
     let tx = with_fee(args, &ctx, |fee| {
-        Tx::transfer(ctx.chain_id, &wallet.key, wallet.address, ctx.next_nonce, fee, to, amount, ctx.reveal_key)
+        Tx::transfer_with_memo(ctx.chain_id, &wallet.key, wallet.address, ctx.next_nonce, fee, to, amount, memo.clone(), ctx.reveal_key)
             .map_err(|e| e.to_string())
     })?;
     let total = u128::from(amount) + u128::from(tx.body.fee);
@@ -502,6 +533,205 @@ fn cmd_send(args: &Args) -> Result<(), String> {
     })?;
     println!("sent {} EPROOF to {to}", format_coins(amount));
     println!("fee  {} EPROOF ({} bytes)", format_coins(tx.body.fee), tx.encoded_len());
+    println!("transaction {id}");
+    Ok(())
+}
+
+fn memo_arg(args: &Args) -> Result<Vec<u8>, String> {
+    let memo = args.get("memo").unwrap_or("").as_bytes().to_vec();
+    if memo.len() > MAX_MEMO_BYTES {
+        return Err(format!("--memo is {} bytes; the most a payment can carry is {MAX_MEMO_BYTES}", memo.len()));
+    }
+    Ok(memo)
+}
+
+/// A public key given on the command line: `scheme:hex`, or a file holding
+/// that (from `eonproof pubkey --out`), or a wallet file.
+fn signer_arg(text: &str) -> Result<PublicKey, String> {
+    let path = PathBuf::from(text);
+    if !path.is_file() {
+        return offline::parse_public_key(text).map_err(|e| format!("'{}': {e}", &text[..text.len().min(40)]));
+    }
+    let content = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {text}: {e}"))?;
+    match offline::parse_public_key(&content) {
+        Ok(key) => Ok(key),
+        Err(_) => Ok(Wallet::info(&path).map_err(|_| format!("{text} is neither a public key file nor a wallet file"))?.public_key),
+    }
+}
+
+/// The key made of the given signers: one alone, or several with a threshold.
+fn key_arg(signers: &[String], threshold: Option<&str>, option: &str) -> Result<Option<AccountKey>, String> {
+    let mut keys = signers.iter().map(|text| signer_arg(text)).collect::<Result<Vec<_>, _>>()?;
+    Ok(match (keys.len(), threshold) {
+        (0, None) => None,
+        (0, Some(_)) => return Err(format!("--{option}threshold needs the keys too: give --{option}signer for each")),
+        (1, None) => Some(keys.remove(0).into()),
+        (_, None) => return Err(format!("with several keys, say how many must sign: --{option}threshold N")),
+        (_, Some(n)) => {
+            let n: usize = n.parse().map_err(|_| format!("--{option}threshold must be a number"))?;
+            Some(MultiKey::new(n, keys).map_err(|e| e.to_string())?.into())
+        }
+    })
+}
+
+fn cmd_pubkey(args: &Args) -> Result<(), String> {
+    args.allow(&["wallet", "out"])?;
+    let info = Wallet::info(&PathBuf::from(args.require("wallet")?))?;
+    let text = offline::public_key_text(&info.public_key);
+    match args.get("out") {
+        Some(out) => {
+            std::fs::write(out, &text).map_err(|e| format!("cannot write {out}: {e}"))?;
+            println!("wrote the public key ({}) to {out}", info.scheme.name());
+            println!("It is safe to share: it lets others make a multi-signature account with you, and nothing else.");
+        }
+        None => println!("{text}"),
+    }
+    Ok(())
+}
+
+fn cmd_multisig(args: &Args) -> Result<(), String> {
+    args.allow(&["signer", "threshold", "network"])?;
+    offline_network(args)?;
+    let key = key_arg(args.all("signer"), Some(args.require("threshold")?), "")?.ok_or("give --signer for each key")?;
+    let multi = key.as_multi().ok_or("a multi-signature account needs at least two keys")?;
+    println!("{}", key.address());
+    eprintln!("{}: any {} of these {} keys can spend from it", key.describe(), multi.threshold(), multi.keys().len());
+    for (i, holder) in multi.keys().iter().enumerate() {
+        eprintln!("  key {}: {} {}", i + 1, holder.scheme().name(), holder.digest());
+    }
+    eprintln!("Every holder should run this command themselves and compare the address before any coins are sent to it.");
+    eprintln!("Keep the public keys: all of them are needed to spend, not only those of the holders who sign.");
+    Ok(())
+}
+
+/// Prepares a transaction for signing elsewhere. Needs a node, holds no keys.
+fn cmd_prepare(args: &Args) -> Result<(), String> {
+    args.allow(&[
+        "from", "to", "amount", "memo", "signer", "threshold", "new-signer", "new-threshold", "fee", "max-fee", "out", "chain", "network", "rpc",
+    ])?;
+    let rpc = online_network(args)?;
+    let out = PathBuf::from(args.require("out")?);
+    let from = Address::parse(args.require("from")?).map_err(|e| format!("--from: {e}"))?;
+    let status = call(rpc, "GET", "/status", "")?;
+    let genesis = status["genesis"].as_str().ok_or("node response is missing 'genesis'")?.to_string();
+    let chain_id = u32::try_from(client::field_u64(&status, "chain_id")?).map_err(|_| "bad chain id from node")?;
+    if expected_network(args)?.is_some_and(|(g, id)| g != genesis || id != chain_id) {
+        return Err(format!("the node at {rpc} is not on the expected network; nothing was prepared"));
+    }
+    let prefix = status["address_prefix"].as_str().unwrap_or("ep").to_string();
+    let min_fee_per_byte = client::field_u64(&status, "min_fee_per_byte")?;
+    let account = call(rpc, "GET", &format!("/account/{from}"), "")?;
+
+    // Who signs: the key the chain has for the account, or for a new account the key given here.
+    let given = key_arg(args.all("signer"), args.get("threshold"), "")?;
+    let registered = match account["key_hex"].as_str() {
+        None => None,
+        Some(hex) => {
+            let bytes = from_hex(hex).map_err(|_| "the node sent a key that cannot be read")?;
+            Some(AccountKey::decode(&mut Reader::new(&bytes)).map_err(|_| "the node sent a key that cannot be read")?)
+        }
+    };
+    let key = match (registered, given) {
+        (Some(registered), Some(given)) if registered != given => {
+            return Err(format!("this account answers to a different key ({}) from the one given with --signer", registered.describe()));
+        }
+        (Some(registered), _) => registered,
+        (None, Some(given)) if given.address() == from => given,
+        (None, Some(_)) => return Err("the keys given with --signer are not the keys of the --from address".into()),
+        (None, None) => return Err("this account has not sent a transaction yet, so the node does not know its key: give --signer (and --threshold for several)".into()),
+    };
+    let reveal = !account["key_known"].as_bool().unwrap_or(false);
+
+    let action = match (args.get("to"), key_arg(args.all("new-signer"), args.get("new-threshold"), "new-")?) {
+        (Some(to), None) => {
+            let amount = parse_coins(args.require("amount")?)?;
+            if amount == 0 {
+                return Err("--amount must be greater than zero".into());
+            }
+            TxAction::Transfer { to: Address::parse(to).map_err(|e| format!("--to: {e}"))?, amount, memo: memo_arg(args)? }
+        }
+        (None, Some(new_key)) if new_key == key => return Err("the new key is the key the account already has".into()),
+        (None, Some(new_key)) => TxAction::RotateKey { new_key },
+        _ => return Err("give either --to and --amount for a payment, or --new-signer for a change of key".into()),
+    };
+    let mut body = TxBody { chain_id, from, nonce: client::field_u64(&account, "next_nonce")?, fee: 0, action };
+    let minimum = min_fee_per_byte.saturating_mul(offline::signed_len(&body, &key, reveal) as u64);
+    let ceiling = args.get("max-fee").map_or(Ok(COIN), parse_coins)?;
+    if minimum > ceiling {
+        return Err(format!("the minimum fee is {} EPROOF, above the limit of {} EPROOF; pass --max-fee to allow it", format_coins(minimum), format_coins(ceiling)));
+    }
+    body.fee = match args.get("fee").map(parse_coins).transpose()? {
+        None => minimum,
+        Some(fee) if fee < minimum => return Err(format!("--fee is below the network minimum of {} EPROOF for this transaction", format_coins(minimum))),
+        Some(fee) => fee,
+    };
+    let spends = match &body.action {
+        TxAction::Transfer { amount, .. } => u128::from(*amount),
+        TxAction::RotateKey { .. } => 0,
+    } + u128::from(body.fee);
+    let balance = client::field_u64(&account, "balance")?;
+    if spends > u128::from(balance) {
+        return Err(format!("insufficient funds: balance is {} EPROOF, this needs {} EPROOF with the fee", format_coins(balance), format_coins(spends as u64)));
+    }
+    let request = Request::new(&genesis, &prefix, &body, &key, reveal);
+    request.save(&out)?;
+    println!("{}", request.describe()?);
+    println!("\nwrote {}", out.display());
+    println!("Take it to where each key is kept and run:  eonproof sign --wallet WALLET --file {}", out.display());
+    println!("When it has the signatures it needs, send it with:  eonproof submit --file {}", out.display());
+    println!("It must be sent before the account sends anything else, or it will no longer be valid.");
+    Ok(())
+}
+
+/// Adds a wallet's signature to a prepared transaction. Needs no node and no network connection.
+fn cmd_sign(args: &Args) -> Result<(), String> {
+    args.allow(&["wallet", "file", "chain", "network"])?;
+    let file = PathBuf::from(args.require("file")?);
+    let wallet_path = PathBuf::from(args.require("wallet")?);
+    let mut request = Request::load(&file)?;
+    if !eonproof_core::sig::valid_address_prefix(&request.address_prefix) {
+        return Err("this file names an address prefix that cannot be used".into());
+    }
+    eonproof_core::sig::set_address_prefix(&request.address_prefix).map_err(|e| e.to_string())?;
+    match expected_network(args)? {
+        Some((genesis, chain_id)) if genesis != request.genesis || chain_id != request.chain_id => {
+            return Err("this transaction is for a different network from the one named; nothing was signed".into());
+        }
+        Some(_) => {}
+        None => eprintln!("note: pass --network NAME (or --chain FILE) to have the network checked for you."),
+    }
+    println!("{}\n", request.describe()?);
+    println!("Check every line above. Signing approves exactly this and cannot be taken back once it is sent.");
+    Wallet::info(&wallet_path)?;
+    let wallet = Wallet::load(&wallet_path, &read_password("Wallet password (leave empty to cancel): ")?)?;
+    let roles = request.sign(&wallet.key)?;
+    request.save(&file)?;
+    println!("signed as {}", roles.join(" and "));
+    match request.finish() {
+        Ok(_) => println!("It has every signature it needs. Send it from a machine with a node:  eonproof submit --file {}", file.display()),
+        Err(progress) => println!("{progress}. Pass {} to the next holder.", file.display()),
+    }
+    Ok(())
+}
+
+fn cmd_submit(args: &Args) -> Result<(), String> {
+    args.allow(&["file", "rpc"])?;
+    let rpc = online_network(args)?;
+    let request = Request::load(&PathBuf::from(args.require("file")?))?;
+    let status = call(rpc, "GET", "/status", "")?;
+    if status["genesis"].as_str() != Some(request.genesis.as_str()) || status["chain_id"].as_u64() != Some(u64::from(request.chain_id)) {
+        return Err(format!("the node at {rpc} is on a different network from this transaction; nothing was sent"));
+    }
+    let tx = request.finish()?;
+    let id = submit(rpc, &tx).map_err(|e| match e {
+        CallError::Unknown(m) => format!(
+            "{m}\nIt is not known whether the transaction was accepted. Check before preparing another:\n`eonproof balance {}`. Transaction id: {}",
+            tx.body.from,
+            tx.id()
+        ),
+        other => other.message(),
+    })?;
+    println!("sent: fee {} EPROOF ({} bytes)", format_coins(tx.body.fee), tx.encoded_len());
     println!("transaction {id}");
     Ok(())
 }
@@ -616,6 +846,11 @@ fn run() -> Result<(), String> {
         Some("send") => cmd_send(&args),
         Some("faucet") => cmd_faucet(&args),
         Some("rotate") => cmd_rotate(&args),
+        Some("pubkey") => cmd_pubkey(&args),
+        Some("multisig") => cmd_multisig(&args),
+        Some("prepare") => cmd_prepare(&args),
+        Some("sign") => cmd_sign(&args),
+        Some("submit") => cmd_submit(&args),
         Some(other) => Err(format!("unknown command '{other}'; run `eonproof help`")),
     }
 }

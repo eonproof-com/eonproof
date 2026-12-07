@@ -122,6 +122,11 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                     "address_prefix": eonproof_core::sig::address_prefix(),
                     "min_fee_per_byte": client.params.min_fee_per_byte,
                     "block_time_secs": client.params.block_time,
+                    // A block this many blocks below the tip can no longer be replaced.
+                    "final_after_blocks": client.params.max_reorg_depth,
+                    "reward_maturity_blocks": client.params.reward_maturity,
+                    // First block that may carry memos and multi-signature keys; 0 if always.
+                    "upgrade_height": client.params.upgrade_height,
                 }),
             ),
         },
@@ -142,6 +147,8 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                         "key_scheme": a.key_scheme.map(|s| s.name()),
                         // "ml-dsa-65", "2-of-3 multi-signature", ...; null until a key is registered.
                         "key_kind": a.key.as_ref().map(|k| k.describe()),
+                        // The registered key in its chain encoding, for preparing a transaction to sign elsewhere.
+                        "key_hex": a.key.as_ref().map(|k| { let mut w = eonproof_core::codec::Writer::new(); k.encode(&mut w); to_hex(&w.finish()) }),
                         // For a multi-signature account: how many must sign, and the keys in their order.
                         "multisig": a.key.as_ref().and_then(|k| k.as_multi()).map(|m| json!({
                             "threshold": m.threshold(),
