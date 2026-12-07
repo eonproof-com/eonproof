@@ -4,14 +4,20 @@ A desktop wallet for Eonproof: create a wallet, see its balance, send and
 receive EPROOF.
 
 It is a Tauri application. The interface (React, TypeScript, Tailwind) runs in
-a web view; everything that touches a key runs in the Rust side,
-`src-tauri/src/lib.rs`, which reuses the node's own wallet-file and
-transaction code.
+a web view; everything that touches a key runs in the Rust side, which
+reuses the node's own wallet-file and transaction code.
+
+The Rust side is two crates. `src-tauri/core` (`eonproof-wallet-core`) is
+the wallet without a window: keys, payments, light mode, mining. It depends
+on nothing of the desktop shell, builds for iOS and Android with
+`--no-default-features` (which leaves mining out), and is what another
+wallet would be built on. `src-tauri/src/lib.rs` is the desktop window: the
+list of commands the interface may call, each a call into the core.
 
 ## What the design protects against
 
-- **The interface never holds a key.** It can only call the commands at the
-  bottom of `lib.rs`. It has no file, shell or network access (see
+- **The interface never holds a key.** It can only call the commands in
+  `src-tauri/src/lib.rs`. It has no file, shell or network access (see
   `src-tauri/capabilities/default.json`), and a content security policy that
   allows no remote content.
 - **Keys are encrypted at rest** in the same password-protected format the
@@ -106,7 +112,7 @@ npm run dev                # interface only, in a browser, with made-up data
 
 ## The built-in node
 
-By default the wallet runs a node inside itself (`src-tauri/src/mining.rs`):
+By default the wallet runs a node inside itself (`src-tauri/core/src/mining.rs`):
 it joins the network, keeps its own copy of the chain under the app's data
 folder and checks every block, so nothing else has to be installed. It makes
 outbound connections only and opens no port to the network; its wallet and
@@ -120,7 +126,7 @@ payments.
 ## Light mode
 
 With light mode on (Settings, under Connection) the wallet keeps only block
-headers instead of the chain (`src-tauri/src/light.rs`, and
+headers instead of the chain (`src-tauri/core/src/light.rs`, and
 `crates/node/src/lightnode.rs` for the work). It checks each header's proof
 of work itself and asks the network's public explorer, over HTTPS, for a
 proof of its balance and of each past payment against those headers; an

@@ -1,0 +1,20 @@
+[package]
+name = "eonproof-wallet-core"
+version = "0.4.1"
+description = "What an Eonproof wallet does, without a window: keys, payments, light mode. For building wallets on."
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["mining"]
+# Mining on the processor and graphics card. A phone wallet leaves this out.
+mining = ["dep:eonproof-miner"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1.9"
+eonproof = { path = "../../../crates/node" }
+eonproof-core = { path = "../../../crates/core" }
+eonproof-miner = { path = "../../../miner", optional = true }
+ureq = "3"

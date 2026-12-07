@@ -108,6 +108,9 @@ jobs:
       # Type-checks and builds the interface; the Rust side embeds the result.
       - run: npm run build
       # The trusted side, tested against real in-process nodes, then the whole application compiled.
-      - run: cargo test --locked
+      - run: cargo test --locked --workspace
+        working-directory: wallet/src-tauri
+      # The wallet library must also build without mining, as a phone wallet uses it.
+      - run: cargo check --locked -p eonproof-wallet-core --no-default-features
         working-directory: wallet/src-tauri
       - run: npx tauri build --no-bundle

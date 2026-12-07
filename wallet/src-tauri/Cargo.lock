@@ -878,13 +878,22 @@ dependencies = [
 name = "eonproof-wallet"
 version = "0.4.1"
 dependencies = [
+ "eonproof-wallet-core",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+]
+
+[[package]]
+name = "eonproof-wallet-core"
+version = "0.4.1"
+dependencies = [
  "eonproof",
  "eonproof-core",
  "eonproof-miner",
  "serde",
  "serde_json",
- "tauri",
- "tauri-build",
  "ureq",
  "zeroize",
 ]
