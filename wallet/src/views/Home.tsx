@@ -15,6 +15,13 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
             : "The balance cannot be shown until a node answers. Check the connection in Settings."}
         </Alert>
       )}
+      {overview?.connected && overview.found_accounts.length > 0 && (
+        <Alert tone="ok">
+          {overview.found_accounts.length === 1 ? "Another account" : `${overview.found_accounts.length} more accounts`} of this recovery phrase{" "}
+          {overview.found_accounts.length === 1 ? "was" : "were"} found on the chain and added: {overview.found_accounts.join(", ")}. Click the wallet&apos;s
+          name at the top to switch.
+        </Alert>
+      )}
       {overview?.key_missing && (
         <Alert>
           This account now signs with a key that is not in this wallet, so payments cannot be sent from here. Its

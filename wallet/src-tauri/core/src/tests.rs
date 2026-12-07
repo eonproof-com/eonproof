@@ -13,8 +13,10 @@ fn temp_app(name: &str) -> App {
     let dir = std::env::temp_dir().join(format!("eonproof-wallet-test-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // Tests bring their own nodes.
-    App { dir, inner: Arc::new(Mutex::new(Inner::new(Settings { builtin_node: false, ..Settings::default() }))) }
+    // Tests bring their own nodes. Until one is set, nothing answers: the default
+    // address may have a real node behind it on the machine running the tests.
+    let settings = Settings { builtin_node: false, node: "127.0.0.1:1".into(), ..Settings::default() };
+    App { dir, inner: Arc::new(Mutex::new(Inner::new(settings))) }
 }
 
 struct TestNode {
@@ -947,5 +949,44 @@ fn restoring_a_phrase_finds_the_accounts_that_were_used() {
     let names: Vec<String> = list_wallets_impl(&again).unwrap().into_iter().map(|w| w.name).collect();
     assert_eq!(names, ["Phone", "Phone 2", "Phone 4"]);
     assert_eq!(session_impl(&again).unwrap().unwrap().name, "Phone");
+    node.handle.stop();
+}
+
+#[test]
+fn a_restored_wallet_keeps_looking_until_its_node_has_caught_up() {
+    let original = temp_app("search-original");
+    create_wallet_impl(&original, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    let phrase = reveal_phrase_impl(&original, PASSWORD.into()).unwrap();
+    let second = add_account_impl(&original, "Second".into(), PASSWORD.into()).unwrap();
+    let node = start_node(909_053, vec![(Address::parse(&second.address).unwrap(), 5 * COIN)]);
+
+    // Restored with no node to ask: only the first account, and the search has nothing to go on yet.
+    let app = temp_app("search-restored");
+    recover_wallet_impl(&app, "Back".into(), phrase.clone(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    let master = eonproof::seed::from_phrase(&phrase).unwrap();
+    let mut last = None;
+    assert!(search_round(&app, PASSWORD, "Back", &master, &mut last), "no node yet: try again later");
+    assert_eq!(list_wallets_impl(&app).unwrap().len(), 1);
+    assert!(overview_impl(&app).unwrap().found_accounts.is_empty());
+
+    // The node appears. The first round finds the account but cannot yet tell whether the node has caught up.
+    set_settings_impl(&app, node.rpc.to_string(), String::new(), false, false).unwrap();
+    assert!(search_round(&app, PASSWORD, "Back", &master, &mut last));
+    assert_eq!(list_wallets_impl(&app).unwrap().len(), 2);
+    assert_eq!(overview_impl(&app).unwrap().found_accounts, ["Back 2"]);
+    // The found account is remembered across a switch to it.
+    switch_account_impl(&app, "Back 2".into()).unwrap();
+    assert_eq!(overview_impl(&app).unwrap().found_accounts, ["Back 2"]);
+
+    // Another phrase's wallet open, or the wallet locked: the search stops and adds nothing.
+    create_wallet_impl(&app, "Other".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    assert!(!search_round(&app, PASSWORD, "Back", &master, &mut last));
+    lock_wallet_impl(&app).unwrap();
+    assert!(!search_round(&app, PASSWORD, "Back", &master, &mut last));
+    // A wrong password never adds anything, however often it is tried.
+    unlock_impl(&app, "Back".into(), PASSWORD.into()).unwrap();
+    assert!(find_beside(&app, "not the password", "Back").unwrap_err().contains("does not open"));
+    assert!(find_beside(&app, PASSWORD, "Other").unwrap_err().contains("different recovery phrase"));
+    assert_eq!(list_wallets_impl(&app).unwrap().len(), 3);
     node.handle.stop();
 }

@@ -131,6 +131,8 @@ pub struct Unlocked {
     /// Other wallets on this device already checked for coming from the same
     /// phrase, by address: deriving a key to compare is not free.
     kin: HashMap<String, bool>,
+    /// Accounts of this phrase found on the chain and added since the wallet was opened, by name.
+    found: Vec<String>,
     /// A registered key already searched for in vain, so the search is not repeated on every refresh.
     searched: Option<String>,
     last_activity: Instant,
@@ -146,7 +148,7 @@ impl Unlocked {
         let digests = keys.iter().map(digest_of).collect::<Reply<Vec<_>>>()?;
         let address = keys.first().ok_or("internal error: wallet without a key")?.address;
         // Offline, assume the newest key: after a completed change it is the right one.
-        Ok(Unlocked { name, address, active: keys.len() - 1, keys, numbers, digests, seed, master, account, kin: HashMap::new(), searched: None, last_activity: Instant::now() })
+        Ok(Unlocked { name, address, active: keys.len() - 1, keys, numbers, digests, seed, master, account, kin: HashMap::new(), found: Vec::new(), searched: None, last_activity: Instant::now() })
     }
 
     /// Which key the account answers to, given what the node reports about
@@ -531,10 +533,13 @@ pub fn recover_wallet_impl(app: &App, name: String, phrase: String, password: St
     let entropy = seed::from_phrase(&phrase)?;
     let scheme = Scheme::from_name(&scheme).ok_or("Unknown signature scheme.")?;
     let path = new_wallet_path(app, &name, &password)?;
-    let session = install_wallet(app, name, &password, entropy, scheme, path)?;
+    let session = install_wallet(app, name.clone(), &password, entropy, scheme, path)?;
     // The phrase may stand behind more accounts than the first. Look for them
-    // now if a node answers; if none does, the wallet can look again later.
-    let _ = find_accounts_impl(app, password.to_string());
+    // now if a node answers, and keep looking while the node catches up.
+    let _ = find_beside(app, &password, &name);
+    if cfg!(not(test)) {
+        search_in_background(app, password, name);
+    }
     Ok(session)
 }
 
@@ -714,21 +719,17 @@ pub fn switch_account_impl(app: &App, name: String) -> Reply<Session> {
     }
     let mut next = Unlocked::open(name, keys, Some((master, entry.account)))?;
     next.kin = std::mem::take(&mut unlocked.kin);
+    next.found = std::mem::take(&mut unlocked.found);
     let session = next.session();
     inner.unlocked = Some(next);
     Ok(session)
 }
 
-/// The scheme the open wallet's address was made with, and the account
-/// numbers of that scheme already on this device under the same phrase.
-fn family(app: &App, unlocked: &Unlocked, master: &Entropy) -> Reply<(Scheme, Vec<u32>)> {
-    let scheme = Wallet::info(&app.wallet_path(&unlocked.name)?)?.scheme;
-    let mut held = vec![unlocked.account];
-    for entry in list_wallets_impl(app)? {
-        if entry.name != unlocked.name && entry.scheme == scheme.name() && is_kin(app, master, &entry) {
-            held.push(entry.account);
-        }
-    }
+/// The scheme wallet `name`'s address was made with, and the account numbers
+/// of that scheme held on this device under phrase `master`.
+fn family(app: &App, name: &str, master: &Entropy) -> Reply<(Scheme, Vec<u32>)> {
+    let scheme = Wallet::info(&app.wallet_path(name)?)?.scheme;
+    let held = list_wallets_impl(app)?.iter().filter(|entry| entry.scheme == scheme.name() && is_kin(app, master, entry)).map(|entry| entry.account).collect();
     Ok((scheme, held))
 }
 
@@ -745,7 +746,7 @@ pub fn add_account_impl(app: &App, name: String, password: String) -> Reply<Sess
         Wallet::load(&app.wallet_path(&unlocked.name)?, &password).map_err(|e| {
             if e.contains("wrong password") { "That password does not open this wallet.".to_string() } else { e }
         })?;
-        let (scheme, held) = family(app, unlocked, &master)?;
+        let (scheme, held) = family(app, &unlocked.name, &master)?;
         let next = held.iter().max().map_or(1, |n| n + 1);
         (master, scheme, next)
     };
@@ -771,17 +772,28 @@ fn account_name(app: &App, base: &str, account: u32) -> Reply<String> {
 /// tried in order and the search ends after `ACCOUNT_GAP` unused ones in a
 /// row. The open wallet stays open. Returns the names added.
 pub fn find_accounts_impl(app: &App, password: String) -> Reply<Vec<String>> {
-    let password = Zeroizing::new(password);
-    let (master, scheme, held, base, node) = {
+    let name = app.lock()?.unlocked()?.name.clone();
+    find_beside(app, &Zeroizing::new(password), &name)
+}
+
+/// The search, for the phrase of wallet `beside`, which must be an account
+/// of the phrase that is open and must open with `password`. New accounts
+/// are named after it.
+fn find_beside(app: &App, password: &str, beside: &str) -> Reply<Vec<String>> {
+    let (master, scheme, held, node) = {
         let mut inner = app.lock()?;
         let node = inner.node()?;
         let unlocked = inner.unlocked()?;
         let master = unlocked.master.clone().ok_or(NO_PHRASE)?;
-        Wallet::load(&app.wallet_path(&unlocked.name)?, &password).map_err(|e| {
+        let entry = list_wallets_impl(app)?.into_iter().find(|w| w.name == beside).ok_or("There is no such wallet on this device.")?;
+        if !is_kin(app, &master, &entry) {
+            return Err("That wallet comes from a different recovery phrase.".into());
+        }
+        Wallet::load(&app.wallet_path(beside)?, password).map_err(|e| {
             if e.contains("wrong password") { "That password does not open this wallet.".to_string() } else { e }
         })?;
-        let (scheme, held) = family(app, unlocked, &master)?;
-        (master, scheme, held, unlocked.name.clone(), node)
+        let (scheme, held) = family(app, beside, &master)?;
+        (master, scheme, held, node)
     };
     let mut added = Vec::new();
     let mut unused = 0;
@@ -801,12 +813,67 @@ pub fn find_accounts_impl(app: &App, password: String) -> Reply<Vec<String>> {
             continue;
         }
         unused = 0;
-        let name = account_name(app, &base, account)?;
-        let path = new_wallet_path(app, &name, &password)?;
-        save_wallet(app, &name, &password, &master, scheme, &path, account)?;
+        let name = account_name(app, beside, account)?;
+        let path = new_wallet_path(app, &name, password)?;
+        save_wallet(app, &name, password, &master, scheme, &path, account)?;
         added.push(name);
     }
+    // Remembered while this phrase stays open, so the interface can say what turned up.
+    if let Some(unlocked) = app.lock()?.unlocked.as_mut().filter(|u| u.master.as_deref() == Some(&*master)) {
+        unlocked.found.extend(added.iter().cloned());
+    }
     Ok(added)
+}
+
+/// How often a restored wallet looks again for its other accounts, and for how long.
+const SEARCH_EVERY: Duration = Duration::from_secs(30);
+const SEARCH_FOR: Duration = Duration::from_secs(6 * 3600);
+
+/// One round of the search that follows a restore. Returns false when there
+/// is no point in another: the phrase is no longer open, or the node has
+/// caught up with the chain and has been asked.
+fn search_round(app: &App, password: &str, beside: &str, master: &Entropy, last_height: &mut Option<u64>) -> bool {
+    let node = {
+        let Ok(mut inner) = app.lock() else { return false };
+        match inner.unlocked() {
+            Ok(unlocked) if unlocked.master.as_deref() == Some(&**master) => {}
+            _ => return false,
+        }
+        inner.node().ok()
+    };
+    // A node that is still starting, or that nothing can be asked of yet, is tried again.
+    let Some(status) = node.and_then(|node| client::call(node, "GET", "/status", "").ok()) else { return true };
+    let height = status["height"].as_u64().unwrap_or(0);
+    let connected = status["peers"].as_u64().unwrap_or(0) > 0;
+    if find_beside(app, password, beside).is_err() {
+        return true;
+    }
+    // A node still downloading the chain gains many blocks between rounds, and
+    // may not know of an account yet. One that has stopped gaining has been asked properly.
+    let settled = connected && last_height.is_some_and(|before| height <= before + 2);
+    *last_height = Some(height);
+    !settled
+}
+
+/// After a restore: keeps looking for the phrase's other accounts until the
+/// node has caught up, because a node that is still starting or still
+/// downloading the chain cannot say which accounts were used. The password
+/// is held for that long, in memory that is wiped, by a process that already
+/// holds the phrase itself; it is dropped as soon as the search ends or the
+/// wallet locks.
+fn search_in_background(app: &App, password: Zeroizing<String>, beside: String) {
+    let Some(master) = app.lock().ok().and_then(|inner| inner.unlocked.as_ref().and_then(|u| u.master.clone())) else { return };
+    let app = App { dir: app.dir.clone(), inner: app.inner.clone() };
+    let _ = std::thread::Builder::new().name("account search".into()).spawn(move || {
+        let started = Instant::now();
+        let mut last_height = None;
+        while started.elapsed() < SEARCH_FOR {
+            std::thread::sleep(SEARCH_EVERY);
+            if !search_round(&app, &password, &beside, &master, &mut last_height) {
+                break;
+            }
+        }
+    });
 }
 
 pub fn lock_wallet_impl(app: &App) -> Reply<()> {
@@ -1176,6 +1243,8 @@ pub struct Overview {
     light: bool,
     /// In light mode, true while the newest header held is old: the wallet is catching up or its server is behind.
     behind: bool,
+    /// Accounts of this recovery phrase found on the chain and added since the wallet was opened.
+    found_accounts: Vec<String>,
 }
 
 impl Overview {
@@ -1204,6 +1273,7 @@ impl Overview {
             history: None,
             light: false,
             behind: false,
+            found_accounts: Vec::new(),
         }
     }
 }
@@ -1285,15 +1355,16 @@ pub fn overview_impl(app: &App) -> Reply<Overview> {
         .filter(Value::is_array);
     let nonce = account["nonce"].as_u64().unwrap_or(0);
     let next_nonce = account["next_nonce"].as_u64().unwrap_or(nonce);
-    let (key_missing, key_change, new_scheme) = {
+    let (key_missing, key_change, new_scheme, found_accounts) = {
         let mut inner = app.lock()?;
         let unlocked = inner.unlocked()?;
+        let found = unlocked.found.clone();
         let key_missing = unlocked.select(&account).is_err();
         if key_missing || !unlocked.change_open() {
-            (key_missing, "none", None)
+            (key_missing, "none", None, found)
         } else {
             let newest = unlocked.keys[unlocked.newest()].key.scheme().name();
-            (false, if next_nonce > nonce { "pending" } else { "unfinished" }, Some(newest))
+            (false, if next_nonce > nonce { "pending" } else { "unfinished" }, Some(newest), found)
         }
     };
     Ok(Overview {
@@ -1322,6 +1393,7 @@ pub fn overview_impl(app: &App) -> Reply<Overview> {
         history,
         light,
         behind,
+        found_accounts,
     })
 }
 

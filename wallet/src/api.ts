@@ -86,6 +86,8 @@ export type Overview = {
   light: boolean;
   /** In light mode, the newest header held is old. */
   behind: boolean;
+  /** Accounts of this recovery phrase found on the chain and added since the wallet was opened. */
+  found_accounts: string[];
 };
 
 export type Quote = {

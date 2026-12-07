@@ -78,7 +78,10 @@ the password: their keys come from the phrase already in memory. A wallet
 from a different phrase is never opened that way.
 
 Restoring a phrase looks for its accounts on the chain: it tries them in
-order and stops after five unused ones in a row. An account past such a gap
+order and stops after five unused ones in a row. A node that is still
+starting or still downloading the chain cannot answer yet, so the wallet
+keeps looking in the background until the node has caught up, and says
+what it found. An account past such a gap
 is not lost; adding accounts until its number is reached brings it back. On
 disk each account is a wallet of its own, and its seed file records which
 account of the phrase it is; that number is bound into the file's encryption.
