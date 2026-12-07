@@ -14,10 +14,12 @@ export type Settings = {
   network: { genesis: string; chain_id: number } | null;
   /** Run a node inside the wallet instead of using the one at `node`. */
   builtin_node: boolean;
+  /** Keep only block headers and ask a public server for proofs. */
+  light: boolean;
 };
 
 export type MiningStatus = {
-  node: "off" | "starting" | "running" | "failed";
+  node: "off" | "starting" | "running" | "light" | "failed";
   node_problem: string | null;
   height: number;
   peers: number;
@@ -75,6 +77,10 @@ export type Overview = {
   key_change: "none" | "pending" | "unfinished";
   new_scheme: string | null;
   history: HistoryTx[] | null;
+  /** Light mode: the wallet holds only block headers. */
+  light: boolean;
+  /** In light mode, the newest header held is old. */
+  behind: boolean;
 };
 
 export type Quote = {
@@ -112,7 +118,8 @@ export const api = {
   session: () => invoke<Session | null>("session"),
   activity: () => invoke<void>("activity"),
   getSettings: () => invoke<Settings>("get_settings"),
-  setSettings: (node: string, explorer: string, builtinNode: boolean) => invoke<Settings>("set_settings", { node, explorer, builtinNode }),
+  setSettings: (node: string, explorer: string, builtinNode: boolean, light: boolean) =>
+    invoke<Settings>("set_settings", { node, explorer, builtinNode, light }),
   openExplorer: (what: "address" | "tx" | "block", id: string) => invoke<void>("open_explorer", { what, id }),
   miningStatus: () => invoke<MiningStatus>("mining_status"),
   startMining: (cpu: boolean, gpu: boolean, threads: number) => invoke<void>("start_mining", { cpu, gpu, threads }),

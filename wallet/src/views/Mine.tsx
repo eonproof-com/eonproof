@@ -81,6 +81,12 @@ export function Mine({ overview }: { overview: Overview | null }) {
       {status.node === "off" && (
         <Alert tone="caution">Mining from the wallet uses the built-in node. Turn it on in Settings, under Connection.</Alert>
       )}
+      {status.node === "light" && (
+        <Alert tone="caution">
+          Mining needs the whole chain, and in light mode the wallet keeps only block headers. Turn light mode off in
+          Settings, under Connection.
+        </Alert>
+      )}
       {status.node === "failed" && <Alert>{status.node_problem}</Alert>}
       {error && <Alert>{error}</Alert>}
 

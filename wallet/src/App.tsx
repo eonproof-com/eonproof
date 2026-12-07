@@ -160,11 +160,16 @@ export default function App() {
           ) : overview.connected ? (
             <>
               <span className="flex items-center gap-1.5">
-                <i className="h-2 w-2 rounded-full bg-verdigris" /> Connected
+                <i className={`h-2 w-2 rounded-full ${overview.behind ? "bg-amber" : "bg-verdigris"}`} />{" "}
+                {overview.behind ? "Catching up" : overview.light ? "Light mode" : "Connected"}
               </span>
               <span>Block {group(overview.height)}</span>
               <span>
-                {overview.peers} {overview.peers === 1 ? "peer" : "peers"}
+                {overview.light
+                  ? overview.peers > 0
+                    ? "Proved against block headers"
+                    : "Server not answering"
+                  : `${overview.peers} ${overview.peers === 1 ? "peer" : "peers"}`}
               </span>
               <span title={`Chain id ${overview.chain_id}`}>
                 {overview.network}

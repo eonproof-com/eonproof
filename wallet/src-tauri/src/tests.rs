@@ -123,13 +123,13 @@ fn a_payment_is_quoted_sent_confirmed_and_listed() {
     let friend = Address([0x42; 32]).to_string();
 
     // Before a node is configured the wallet says so instead of failing.
-    set_settings_impl(&app, "127.0.0.1:1".into(), String::new(), false).unwrap();
+    set_settings_impl(&app, "127.0.0.1:1".into(), String::new(), false, false).unwrap();
     let offline = overview_impl(&app).unwrap();
     assert!(!offline.connected && offline.problem.unwrap().contains("No node is answering"));
 
-    assert!(set_settings_impl(&app, "not an address".into(), String::new(), false).is_err());
-    assert!(set_settings_impl(&app, "example.com:80".into(), String::new(), false).is_err());
-    set_settings_impl(&app, node.rpc.to_string(), node.explorer.to_string(), false).unwrap();
+    assert!(set_settings_impl(&app, "not an address".into(), String::new(), false, false).is_err());
+    assert!(set_settings_impl(&app, "example.com:80".into(), String::new(), false, false).is_err());
+    set_settings_impl(&app, node.rpc.to_string(), node.explorer.to_string(), false, false).unwrap();
 
     let before = overview_impl(&app).unwrap();
     assert!(before.connected);
@@ -197,11 +197,11 @@ fn a_node_on_another_network_cannot_get_anything_signed() {
     let other = start_node(909_003, vec![(my_address, 50 * COIN)]);
     let friend = Address([0x43; 32]).to_string();
 
-    set_settings_impl(&app, home.rpc.to_string(), String::new(), false).unwrap();
+    set_settings_impl(&app, home.rpc.to_string(), String::new(), false, false).unwrap();
     assert!(overview_impl(&app).unwrap().connected);
 
     // Pointed at a node on a different network, the wallet shows no balance and signs nothing.
-    set_settings_impl(&app, other.rpc.to_string(), String::new(), false).unwrap();
+    set_settings_impl(&app, other.rpc.to_string(), String::new(), false, false).unwrap();
     let view = overview_impl(&app).unwrap();
     assert!(!view.connected);
     assert!(view.problem.unwrap().contains("different network"));
@@ -237,7 +237,7 @@ fn the_signature_scheme_can_be_changed_and_the_address_stays() {
     let my_address = Address::parse(&me.address).unwrap();
     let node = start_node(909_004, vec![(my_address, 100 * COIN)]);
     let friend = Address([0x44; 32]);
-    set_settings_impl(&app, node.rpc.to_string(), node.explorer.to_string(), false).unwrap();
+    set_settings_impl(&app, node.rpc.to_string(), node.explorer.to_string(), false, false).unwrap();
     assert_eq!(overview_impl(&app).unwrap().key_change, "none");
 
     let quote = quote_key_change_impl(&app, "hybrid-ed25519-ml-dsa-65".into()).unwrap();
@@ -325,7 +325,7 @@ fn a_key_change_that_never_reached_the_chain_can_be_finished() {
     let my_address = Address::parse(&me.address).unwrap();
     let node = start_node(909_005, vec![(my_address, 100 * COIN)]);
     let friend = Address([0x45; 32]);
-    set_settings_impl(&app, node.rpc.to_string(), String::new(), false).unwrap();
+    set_settings_impl(&app, node.rpc.to_string(), String::new(), false, false).unwrap();
     lock_wallet_impl(&app).unwrap();
 
     // As if the app had saved a new key and then lost the node before the change was sent.
@@ -371,7 +371,7 @@ fn a_wallet_is_restored_from_its_phrase_alone() {
     let my_address = Address::parse(&me.address).unwrap();
     let node = start_node(909_006, vec![(my_address, 100 * COIN)]);
     let friend = Address([0x46; 32]);
-    set_settings_impl(&app, node.rpc.to_string(), String::new(), false).unwrap();
+    set_settings_impl(&app, node.rpc.to_string(), String::new(), false, false).unwrap();
 
     // The phrase is shown only for the right password, and is the same every time.
     assert!(reveal_phrase_impl(&app, "not the password".into()).unwrap_err().contains("does not open"));
@@ -411,7 +411,7 @@ fn a_wallet_is_restored_from_its_phrase_alone() {
 
     // A different computer: nothing but the phrase, a new name and a new password.
     let other = temp_app("phrase-restored");
-    set_settings_impl(&other, node.rpc.to_string(), String::new(), false).unwrap();
+    set_settings_impl(&other, node.rpc.to_string(), String::new(), false, false).unwrap();
     assert!(recovery_candidates_impl(&other, "not a phrase".into()).is_err());
     let candidates = recovery_candidates_impl(&other, phrase.clone()).unwrap();
     assert_eq!(candidates.len(), Scheme::ALL.len());
@@ -645,4 +645,89 @@ fn a_payment_carries_a_memo_and_the_quote_shows_it() {
         .any(|tx| matches!(&tx.body.action, eonproof_core::tx::TxAction::Transfer { memo, .. } if memo == b"order 1042"));
     assert!(found, "the memo is on the chain");
     node.handle.stop();
+}
+
+#[test]
+fn in_light_mode_the_wallet_pays_changes_its_key_and_lists_payments_from_proofs() {
+    use eonproof::lightnode::{self, LightConfig, PlainHttp, Source};
+    let app = temp_app("light");
+    let created = create_wallet_impl(&app, "main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    let me = Address::parse(&created.address).unwrap();
+    let node = start_node(909_031, vec![(me, 100 * COIN)]);
+    let params = node.handle.client().params.clone();
+    let friend = Address([0x46; 32]);
+    // The wallet's only contact is the light service; the service's only contact is the node's public interface.
+    let sources: Vec<Arc<dyn Source>> = vec![Arc::new(PlainHttp(node.explorer))];
+    let light = lightnode::start(LightConfig { params, network: "test".into(), sources, data_dir: None, poll: Duration::from_millis(100) }).unwrap();
+    set_settings_impl(&app, light.local.to_string(), light.local.to_string(), false, false).unwrap();
+
+    wait_for("a proved balance", || overview_impl(&app).is_ok_and(|o| o.connected));
+    let before = overview_impl(&app).unwrap();
+    assert!(before.light && !before.behind);
+    assert_eq!((parse_coins(&before.balance).unwrap(), before.peers, before.chain_id), (100 * COIN, 1, 909_031));
+
+    // Two payments one after the other, the second before the first is in a block.
+    let quote = quote_payment_with(&app, &friend.to_string(), "4", "light one").unwrap();
+    assert!(quote.first_payment);
+    assert_eq!(send_payment_with(&app, &friend.to_string(), "4", "light one", &quote.fee).unwrap().outcome, "sent");
+    let quote = quote_payment_with(&app, &friend.to_string(), "1", "").unwrap();
+    assert!(!quote.first_payment, "the key is on its way with the first payment");
+    assert_eq!(send_payment_with(&app, &friend.to_string(), "1", "", &quote.fee).unwrap().outcome, "sent");
+    wait_for("both payments to confirm", || node.handle.account(friend).unwrap().balance == 5 * COIN);
+    wait_for("the wallet to see them", || overview_impl(&app).is_ok_and(|o| o.pending == 0 && o.history.as_ref().is_some_and(|h| h.as_array().is_some_and(|l| l.len() == 2))));
+    let after = overview_impl(&app).unwrap();
+    assert_eq!(after.chain_scheme.as_deref(), Some("ml-dsa-65"));
+    let history = after.history.unwrap();
+    assert!(history.as_array().unwrap().iter().any(|row| row["memo"] == "light one" && row["amount_coins"] == "4"));
+
+    // A change of signing key, and a payment with the new key.
+    let change = quote_key_change_impl(&app, "hybrid-ed25519-ml-dsa-65".into()).unwrap();
+    change_key_impl(&app, "hybrid-ed25519-ml-dsa-65".into(), PASSWORD.into(), change.fee).unwrap();
+    wait_for("the key change to confirm", || {
+        overview_impl(&app).is_ok_and(|o| o.key_change == "none" && o.chain_scheme.as_deref() == Some("hybrid-ed25519-ml-dsa-65"))
+    });
+    let quote = quote_payment_with(&app, &friend.to_string(), "2", "").unwrap();
+    send_payment_with(&app, &friend.to_string(), "2", "", &quote.fee).unwrap();
+    wait_for("the payment with the new key", || node.handle.account(friend).unwrap().balance == 7 * COIN);
+
+    // More than the account holds is refused before anything is sent.
+    assert!(quote_payment_with(&app, &friend.to_string(), "500", "").is_err());
+    light.stop();
+    node.handle.stop();
+}
+
+#[test]
+fn settings_from_before_light_mode_existed_still_load() {
+    let old = r#"{"node":"127.0.0.1:8645","explorer":"","network":null,"builtin_node":true,"mine_cpu":true,"mine_threads":0,"mine_gpu":false}"#;
+    let settings: Settings = serde_json::from_str(old).unwrap();
+    assert!(settings.builtin_node && !settings.light);
+}
+
+/// Light mode against a real server, over the wallet's own HTTPS code:
+/// `LIGHT_URL=https://... cargo test light_mode_against_a_server -- --ignored --nocapture`.
+/// `LIGHT_ADDRESS` may name an address to look up.
+#[test]
+#[ignore = "needs a server: set LIGHT_URL"]
+fn light_mode_against_a_server() {
+    use eonproof::lightnode::{self, LightConfig, Source};
+    let url = std::env::var("LIGHT_URL").expect("set LIGHT_URL");
+    let known = networks::KNOWN.first().unwrap();
+    let spec = known.spec();
+    spec.announce().unwrap();
+    let sources: Vec<Arc<dyn Source>> = vec![Arc::new(light::Https::new(&url))];
+    let began = Instant::now();
+    let node = lightnode::start(LightConfig { params: spec.to_params().unwrap(), network: spec.name.clone(), sources, data_dir: None, poll: Duration::from_secs(2) }).unwrap();
+    let status = || client::call(node.local, "GET", "/status", "").unwrap();
+    wait_for("the headers", || status()["tip_time"].as_u64().is_some_and(|at| at + 3600 > unix_now()));
+    let now = status();
+    println!("height {} after {:?}; tip {}; servers answering {}", now["height"], began.elapsed(), now["tip"], now["peers"]);
+    assert_eq!(now["genesis"], known.genesis());
+    if let Ok(address) = std::env::var("LIGHT_ADDRESS") {
+        let account = client::call(node.local, "GET", &format!("/account/{address}"), "").unwrap();
+        println!("balance {} (nonce {}, key {}), proved at block {}", account["balance_coins"], account["nonce"], account["key_kind"], account["proved_at_height"]);
+        let history = client::call(node.local, "GET", &format!("/api/address/{address}"), "").unwrap();
+        let rows = history["transactions"].as_array().unwrap();
+        println!("{} past payments proved; newest: {}", rows.len(), rows.first().map_or("none".to_string(), |r| r.to_string()));
+    }
+    node.stop();
 }

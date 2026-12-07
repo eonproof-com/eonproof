@@ -5,6 +5,8 @@ import "server-only";
  * It runs on the server only: browsers talk to this app, never to the node.
  */
 const API = (process.env.EXPLORER_API_URL ?? "http://127.0.0.1:8646").replace(/\/+$/, "");
+/** Where the node's explorer interface is, for the few requests passed straight through to it. */
+export const NODE_API = API;
 
 export type Status = {
   network: string;

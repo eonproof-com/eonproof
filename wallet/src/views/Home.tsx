@@ -10,7 +10,7 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
       {offline && (
         <Alert>
           {overview.problem}{" "}
-          {overview.problem?.includes("starting")
+          {overview.problem?.includes("starting") || overview.problem?.includes("fetching")
             ? "The balance appears in a moment."
             : "The balance cannot be shown until a node answers. Check the connection in Settings."}
         </Alert>

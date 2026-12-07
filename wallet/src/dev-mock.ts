@@ -45,7 +45,7 @@ mockIPC((command, args) => {
     case "get_settings":
     case "set_settings":
     case "forget_network":
-      return { node: "127.0.0.1:8645", explorer: "127.0.0.1:8646", builtin_node: true, network: { genesis: "5e97806f55486abe09a441561d70948b4d818c7d4992ff619cb19057c32fea7e", chain_id: 2005440426 } };
+      return { node: "127.0.0.1:8645", explorer: "127.0.0.1:8646", builtin_node: true, light: false, network: { genesis: "5e97806f55486abe09a441561d70948b4d818c7d4992ff619cb19057c32fea7e", chain_id: 2005440426 } };
     case "start_mining":
       mining = { cpu: Boolean(args && (args as Record<string, unknown>).cpu), gpu: Boolean(args && (args as Record<string, unknown>).gpu), threads: Number((args as Record<string, unknown>).threads), since: Date.now() };
       return null;
@@ -69,7 +69,7 @@ mockIPC((command, args) => {
       return /^t?ep[0-9a-f]{72}$/.test(a.address.trim());
     case "overview":
       return {
-        connected: true, problem: null, balance: "1284.49994543", pending: 1, network: "Testnet", network_test: true, chain_tag: "EPT1", explorer_site: "explorer.testnet.eonproof.com", maturing: "3120", maturing_rewards: 312, unlock_in_blocks: 188, block_time_secs: 120, height: 48211, peers: 6, chain_id: 2005440426,
+        connected: true, problem: null, balance: "1284.49994543", pending: 1, network: "Testnet", network_test: true, chain_tag: "EPT1", explorer_site: "explorer.testnet.eonproof.com", maturing: "3120", maturing_rewards: 312, unlock_in_blocks: 188, block_time_secs: 120, height: 48211, peers: 6, chain_id: 2005440426, light: false, behind: false,
         genesis: "5e97806f55486abe", chain_scheme: session.scheme, key_missing: false, key_change: "none", new_scheme: null,
         history: [
           { id: "a1".repeat(32), type: "transfer", from: friend, to: address, amount_coins: "250", new_scheme: null, fee_coins: "0.00003541", block_height: 48190, timestamp: now - 2400 },

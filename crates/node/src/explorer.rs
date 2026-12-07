@@ -35,7 +35,7 @@
 //! and checks that they still say what the index claimed, so a reorganisation
 //! can make an entry disappear but cannot make a page show stale data.
 
-use crate::node::{BlockRef, NodeClient, unix_now};
+use crate::node::{BlockRef, NodeClient, SubmitError, unix_now};
 use crate::rpc::{Handler, HttpRequest, Reply, format_coins, serve_http};
 use eonproof_core::block::Block;
 use eonproof_core::hash::Hash32;
@@ -50,7 +50,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const BLOCKS_PER_PAGE: u64 = 25;
 /// Most transactions listed on an address page.
@@ -182,17 +182,25 @@ pub fn serve(
             }
         })?;
     }
-    let explorer = Explorer { client, index, network };
+    // The one request with a body is a transaction from a light wallet, in hex.
+    let max_body = 2 * client.params.max_tx_bytes as usize + 64;
+    let explorer = Explorer { client, index, network, submissions: Mutex::new((SUBMIT_BURST, Instant::now())) };
     let handler: Handler = Arc::new(move |request| explorer.reply(request));
-    // Requests carry no body.
-    serve_http(addr, stop, 0, "explorer", handler)
+    serve_http(addr, stop, max_body, "explorer", handler)
 }
 
 struct Explorer {
     client: NodeClient,
     index: Arc<Mutex<Index>>,
     network: String,
+    /// Transactions this interface may still accept, and when that was last
+    /// topped up. Checking a signature costs the node time, so however many
+    /// callers there are, only so many transactions are looked at per second.
+    submissions: Mutex<(f64, Instant)>,
 }
+
+const SUBMIT_BURST: f64 = 40.0;
+const SUBMIT_PER_SECOND: f64 = 4.0;
 
 /// A page, or the reason there is none.
 enum Page {
@@ -208,6 +216,7 @@ impl Explorer {
     fn reply(&self, request: Result<HttpRequest, u16>) -> Reply {
         let page = match request {
             Err(status) => return self.render(status, "Bad request", &notice("The request could not be read.")),
+            Ok(r) if r.method == "POST" && r.path == "/api/light/submit" => return self.light_submit(&r.body),
             Ok(r) if r.method != "GET" => {
                 return self.render(405, "Not allowed", &notice("The explorer is read-only."));
             }
@@ -243,6 +252,7 @@ impl Explorer {
             ["api", "light", "headers"] => self.light_headers(query),
             ["api", "light", "account", addr] => self.light_account(addr, query),
             ["api", "light", "tx", id] => self.light_tx(id),
+            ["api", "light", "history", addr] => self.light_history(addr),
             _ => Page::NotFound("unknown endpoint".into()),
         };
         let (status, value) = match page {
@@ -402,7 +412,15 @@ impl Explorer {
             Ok(Some((header, proof))) => {
                 let mut w = eonproof_core::codec::Writer::new();
                 proof.encode(&mut w);
-                Page::Json(json!({ "height": header.height, "header": to_hex(&header.encode()), "proof": to_hex(&w.finish()) }))
+                // The proof gives only the digest of the account's key. The key itself is sent
+                // along (as it is now, which is nearly always as it was then) for the wallet to
+                // compare with that digest.
+                let key = self.client.account(addr).ok().and_then(|a| a.key).map(|k| {
+                    let mut w = eonproof_core::codec::Writer::new();
+                    k.encode(&mut w);
+                    to_hex(&w.finish())
+                });
+                Page::Json(json!({ "height": header.height, "header": to_hex(&header.encode()), "proof": to_hex(&w.finish()), "key": key }))
             }
         }
     }
@@ -431,6 +449,70 @@ impl Explorer {
             "proof": to_hex(&w.finish()),
             "tx": to_hex(&tx.encode()),
         }))
+    }
+
+    /// The recent transactions of an address, each with the proof that it is in its block.
+    /// Those whose signatures this node has discarded are left out and counted in `unproved`.
+    fn light_history(&self, text: &str) -> Page {
+        let Ok(addr) = Address::parse(text) else {
+            return Page::BadRequest("not a valid address".into());
+        };
+        let positions: Vec<TxPos> = {
+            let Ok(index) = self.index.lock() else { return Page::Unavailable };
+            let list = index.by_address.get(&addr).map(Vec::as_slice).unwrap_or(&[]);
+            let mut recent: Vec<TxPos> = list.iter().rev().take(ADDRESS_TXS_SHOWN).copied().collect();
+            recent.dedup();
+            recent
+        };
+        let mut blocks: HashMap<u64, Option<(Block, Vec<Hash32>)>> = HashMap::new();
+        let (mut found, mut unproved) = (Vec::new(), 0u64);
+        for (height, i) in positions {
+            if !blocks.contains_key(&height) {
+                let Ok(block) = self.client.block(BlockRef::Height(height)) else { return Page::Unavailable };
+                blocks.insert(height, block.map(|b| { let hashes = b.txs.iter().map(Tx::witness_hash).collect(); (b, hashes) }));
+            }
+            let Some(Some((block, hashes))) = blocks.get(&height) else { continue };
+            let Some(tx) = block.txs.get(i as usize) else { continue };
+            if tx.signature.is_empty() {
+                unproved += 1;
+                continue;
+            }
+            let Some(proof) = eonproof_core::hash::merkle_proof(hashes, i as usize) else { continue };
+            let mut w = eonproof_core::codec::Writer::new();
+            proof.encode(&mut w);
+            found.push(json!({ "height": height, "proof": to_hex(&w.finish()), "tx": to_hex(&tx.encode()) }));
+        }
+        Page::Json(json!({ "transactions": found, "unproved": unproved }))
+    }
+
+    /// Takes a transaction from a wallet that runs no node of its own and hands it to this node.
+    fn light_submit(&self, body: &[u8]) -> Reply {
+        let answer = |status: u16, value: Value| {
+            let mut reply = Reply::json(status, &value);
+            reply.extra_headers = "X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n".to_string();
+            reply
+        };
+        let error = |status: u16, message: &str| answer(status, json!({ "error": message }));
+        let allowed = self.submissions.lock().is_ok_and(|mut bucket| {
+            let (tokens, since) = *bucket;
+            let tokens = (tokens + since.elapsed().as_secs_f64() * SUBMIT_PER_SECOND).min(SUBMIT_BURST);
+            *bucket = (if tokens >= 1.0 { tokens - 1.0 } else { tokens }, Instant::now());
+            tokens >= 1.0
+        });
+        if !allowed {
+            return error(429, "too many transactions are being submitted; try again in a moment");
+        }
+        let Some(bytes) = std::str::from_utf8(body).ok().and_then(|text| eonproof_core::codec::from_hex(text.trim()).ok()) else {
+            return error(400, "the body must be a transaction in hex");
+        };
+        let Ok(tx) = Tx::decode(&bytes) else {
+            return error(400, "the transaction cannot be decoded");
+        };
+        match self.client.submit(tx) {
+            Ok(id) => answer(200, json!({ "id": id.to_hex() })),
+            Err(SubmitError::Rejected(e)) => error(422, &e),
+            Err(SubmitError::NoAnswer(_)) => error(503, "the node did not answer"),
+        }
     }
 
     fn api_address(&self, text: &str) -> Page {
@@ -841,7 +923,7 @@ fn tx_table<'a>(out: &mut String, txs: impl Iterator<Item = (Option<u64>, &'a Tx
 }
 
 /// A transaction as JSON, with the block that confirmed it.
-fn tx_summary(tx: &Tx, height: u64, timestamp: u64) -> Value {
+pub(crate) fn tx_summary(tx: &Tx, height: u64, timestamp: u64) -> Value {
     let (kind, to, amount, new_scheme) = match &tx.body.action {
         TxAction::Transfer { to, amount, .. } => ("transfer", Some(to.to_string()), Some(format_coins(*amount)), None),
         TxAction::RotateKey { new_key } => ("rotate_key", None, None, Some(new_key.describe())),

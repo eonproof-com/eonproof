@@ -460,10 +460,35 @@ transactions (`tx_root`), so a full node can prove things to such a wallet:
   transaction's witness hash to `tx_root`. This needs the transaction with
   its signatures, so only a node that has not discarded them can give it.
 
-A node serves these from its explorer interface: `/api/light/headers`,
-`/api/light/account/ADDRESS?height=H` (for heights whose state it still
-holds, the newest `max_reorg_depth`), and `/api/light/tx/ID`. Nothing in the
-block rules changed for this.
+A node serves these from its explorer interface, under `/api/light/`:
+
+| Request | Answer |
+| --- | --- |
+| `GET headers?from=H&limit=N` | Up to 2,000 headers from height `H`, in hex. |
+| `GET account/ADDRESS?height=H` | The proof for the address at that block, for heights whose state the node still holds (the newest `max_reorg_depth`); and the account's registered key, which the wallet compares with the digest the proof gives. |
+| `GET history/ADDRESS` | The address's recent transactions, each in full with its Merkle branch. |
+| `GET tx/ID` | One transaction with its Merkle branch. |
+| `POST submit` | Takes a signed transaction in hex and hands it to the node, as a peer would. The node looks at only so many a second from this interface. |
+
+Nothing in the block rules changed for this.
+
+`lightnode.rs` is the wallet's side. It follows the headers of one or more
+such nodes and answers, on a local port, the questions a wallet puts to a
+full node (`/status`, `/account/ADDRESS`, `POST /tx`, past payments), so the
+same wallet code runs against either. It always asks a node for headers
+starting at its own newest one: an answer that begins with a different
+header means that node is on another branch, which is followed back to
+where the two part and adopted only if it is valid and has more work. A
+balance is given out only with a proof against a header it holds; a past
+payment only with its Merkle branch, and if one entry of a node's answer
+fails, none of that answer is used. Payments it has passed on are offered
+again until they are in a block. Headers are kept on disk and checked again
+at every start. The desktop wallet uses this as its light mode, reaching
+the network's public explorer over HTTPS.
+
+Two things it does not see: mining rewards that are still maturing, which
+are not part of the state the header commits to, and payments that are
+still pending other than its own.
 
 What such a wallet cannot check is that the chain with the most work obeys
 the rules, since it never sees other accounts' transactions. A node cannot

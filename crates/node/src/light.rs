@@ -84,6 +84,11 @@ impl LightChain {
         self.verifier.tip_hash()
     }
 
+    /// Every header held, from height 1.
+    pub fn headers(&self) -> &[BlockHeader] {
+        &self.headers
+    }
+
     pub fn header(&self, height: u64) -> Option<&BlockHeader> {
         self.headers.get(usize::try_from(height.checked_sub(1)?).ok()?)
     }

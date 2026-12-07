@@ -20,6 +20,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
   const [node, setNode] = useState("");
   const [explorer, setExplorer] = useState("");
   const [builtin, setBuiltin] = useState(true);
+  const [light, setLight] = useState(false);
   const [folder, setFolder] = useState("");
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -34,6 +35,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
     setNode(s.node);
     setExplorer(s.explorer);
     setBuiltin(s.builtin_node);
+    setLight(s.light);
   };
 
   useEffect(() => {
@@ -63,7 +65,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
     setError(null);
     setSaved(false);
     try {
-      load(await api.setSettings(node, explorer, builtin));
+      load(await api.setSettings(node, explorer, builtin, light));
       setSaved(true);
       onChanged();
     } catch (e) {
@@ -120,6 +122,18 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
                 separately.
               </p>
             </div>
+            {builtin && (
+              <div className="space-y-2">
+                <Switch label="Light mode" on={light} onChange={setLight} />
+                <p className="text-sm text-slate">
+                  The wallet keeps only the small header of each block, about 44 MB a year, and is ready in moments.
+                  It checks the proof of work itself and asks this network's public server for proof of your balance
+                  and payments, so the server cannot show you coins that are not there. It does not check other
+                  people's payments as a full node does, it cannot mine, and mining rewards still maturing are not
+                  shown.
+                </p>
+              </div>
+            )}
             {!builtin && (
               <>
                 <Field
@@ -173,7 +187,9 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
               <Alert tone="caution">
                 Your addresses and keys stay the same. Balances and history are separate on each network, and mining stops.
                 {settings.builtin_node
-                  ? ` The built-in node will download ${moveTo.title} before balances show.`
+                  ? settings.light
+                    ? ` The wallet will fetch ${moveTo.title}'s block headers before balances show.`
+                    : ` The built-in node will download ${moveTo.title} before balances show.`
                   : ` The node you connect to must be on ${moveTo.title}.`}
               </Alert>
               <div className="flex gap-3">

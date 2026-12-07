@@ -1,6 +1,6 @@
 [package]
 name = "eonproof-wallet"
-version = "0.3.0"
+version = "0.4.0"
 description = "Eonproof desktop wallet"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -22,6 +22,7 @@ zeroize = "1.9"
 eonproof = { path = "../../crates/node" }
 eonproof-core = { path = "../../crates/core" }
 eonproof-miner = { path = "../../miner" }
+ureq = "3"
 
 [profile.release]
 codegen-units = 1

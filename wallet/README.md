@@ -117,6 +117,19 @@ separately: the node address is then that node's `--rpc` address, and the
 optional explorer address its `--explorer` address, used only to list past
 payments.
 
+## Light mode
+
+With light mode on (Settings, under Connection) the wallet keeps only block
+headers instead of the chain (`src-tauri/src/light.rs`, and
+`crates/node/src/lightnode.rs` for the work). It checks each header's proof
+of work itself and asks the network's public explorer, over HTTPS, for a
+proof of its balance and of each past payment against those headers; an
+answer that does not check out is not shown. It is ready in moments and
+takes about 44 MB of disk a year. It does not check other accounts'
+transactions as the built-in node does, it cannot mine, and it does not
+show mining rewards that are still maturing. docs/DESIGN.md, "Wallets that
+keep only headers", says exactly what is and is not verified.
+
 ## Mining
 
 The Mine screen mines to the open wallet through the built-in node, with two

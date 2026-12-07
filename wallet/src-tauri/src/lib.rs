@@ -9,6 +9,7 @@
 //! Wallet files are the same password-encrypted format the command-line tool
 //! uses, so a file made by either opens in the other.
 
+mod light;
 mod mining;
 
 use eonproof::client::{self, CallError};
@@ -63,6 +64,10 @@ struct Settings {
     /// Run a node inside the wallet instead of using the one at `node`.
     #[serde(default = "yes")]
     builtin_node: bool,
+    /// Keep only block headers and ask a public server for proofs, instead of
+    /// keeping the chain. Applies when `builtin_node` is on.
+    #[serde(default)]
+    light: bool,
     /// What the Mine screen last used: the processor, and how many of its
     /// threads (0 means half of them); the graphics card.
     #[serde(default = "yes")]
@@ -79,7 +84,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { node: DEFAULT_NODE.into(), explorer: String::new(), network: None, builtin_node: true, mine_cpu: true, mine_threads: 0, mine_gpu: false }
+        Settings { node: DEFAULT_NODE.into(), explorer: String::new(), network: None, builtin_node: true, light: false, mine_cpu: true, mine_threads: 0, mine_gpu: false }
     }
 }
 
@@ -88,6 +93,8 @@ enum BuiltIn {
     Off,
     Starting,
     Running(mining::Embedded),
+    /// Light mode: headers only (see `light.rs`).
+    Light(eonproof::lightnode::LightHandle),
     Failed(String),
 }
 
@@ -291,6 +298,7 @@ impl Inner {
         }
         match &self.builtin {
             BuiltIn::Running(node) => Ok(node.rpc),
+            BuiltIn::Light(light) => Ok(light.local),
             BuiltIn::Failed(problem) => Err(problem.clone()),
             BuiltIn::Off | BuiltIn::Starting => Err(NODE_STARTING.into()),
         }
@@ -300,6 +308,7 @@ impl Inner {
     fn explorer(&self) -> String {
         match &self.builtin {
             BuiltIn::Running(node) if self.settings.builtin_node => node.explorer.to_string(),
+            BuiltIn::Light(light) if self.settings.builtin_node => light.local.to_string(),
             _ if self.settings.builtin_node => String::new(),
             _ => self.settings.explorer.clone(),
         }
@@ -548,30 +557,37 @@ fn get_settings_impl(app: &App) -> Reply<Settings> {
     Ok(app.lock()?.settings.clone())
 }
 
-fn set_settings_impl(app: &App, node: String, explorer: String, builtin_node: bool) -> Reply<Settings> {
+fn set_settings_impl(app: &App, node: String, explorer: String, builtin_node: bool, light: bool) -> Reply<Settings> {
     let node = parse_socket(&node, "node")?.to_string();
     let explorer = if explorer.trim().is_empty() { String::new() } else { parse_socket(&explorer, "explorer")?.to_string() };
-    let settings = {
+    let (settings, changed) = {
         let mut inner = app.lock()?;
-        let settings = Settings { node, explorer, builtin_node, ..inner.settings.clone() };
+        let changed = inner.settings.light != light;
+        let settings = Settings { node, explorer, builtin_node, light, ..inner.settings.clone() };
         app.save_settings(&settings)?;
         inner.settings = settings.clone();
-        settings
+        (settings, changed)
     };
-    if builtin_node { start_builtin(app) } else { stop_builtin(app) }
+    // Moving between keeping the chain and keeping only headers means stopping one and starting the other.
+    if changed || !builtin_node {
+        stop_builtin(app);
+    }
+    if builtin_node {
+        start_builtin(app);
+    }
     Ok(settings)
 }
 
 /// Starts the node inside the wallet, if it should run and is not running.
 /// Returns at once; the node comes up in the background.
 fn start_builtin(app: &App) {
-    let network = {
+    let (network, light) = {
         let Ok(mut inner) = app.lock() else { return };
-        if !inner.settings.builtin_node || matches!(inner.builtin, BuiltIn::Starting | BuiltIn::Running(_)) {
+        if !inner.settings.builtin_node || matches!(inner.builtin, BuiltIn::Starting | BuiltIn::Running(_) | BuiltIn::Light(_)) {
             return;
         }
         inner.builtin = BuiltIn::Starting;
-        inner.settings.network.clone()
+        (inner.settings.network.clone(), inner.settings.light)
     };
     let (shared, dir) = (app.inner.clone(), app.dir.clone());
     let begin = move || {
@@ -581,19 +597,24 @@ fn start_builtin(app: &App) {
             Some(pinned) => networks::by_identity(&pinned.genesis, pinned.chain_id),
         };
         let outcome = match known {
-            Some(known) => mining::Embedded::start(&dir, known),
+            Some(known) if light => light::start(&dir, known).map(BuiltIn::Light),
+            Some(known) => mining::Embedded::start(&dir, known).map(BuiltIn::Running),
             None => Err("This wallet has been using a private network, which the built-in node cannot join. \
                          Turn the built-in node off in Settings and give the address of your own node."
                 .into()),
         };
         let Ok(mut inner) = shared.lock() else { return };
         match (matches!(inner.builtin, BuiltIn::Starting), outcome) {
-            (true, Ok(node)) => inner.builtin = BuiltIn::Running(node),
+            (true, Ok(node)) => inner.builtin = node,
             (true, Err(problem)) => inner.builtin = BuiltIn::Failed(problem),
             // Turned off while it was starting.
             (false, Ok(node)) => {
                 drop(inner);
-                node.stop();
+                match node {
+                    BuiltIn::Running(node) => node.stop(),
+                    BuiltIn::Light(light) => light.stop(),
+                    _ => {}
+                }
             }
             (false, Err(_)) => {}
         }
@@ -613,14 +634,16 @@ fn stop_builtin(app: &App) {
     if let Some(mining) = mining {
         mining.stop();
     }
-    if let BuiltIn::Running(node) = node {
-        node.stop();
+    match node {
+        BuiltIn::Running(node) => node.stop(),
+        BuiltIn::Light(light) => light.stop(),
+        _ => {}
     }
 }
 
 #[derive(Serialize, Debug)]
 struct MiningView {
-    /// The built-in node: "off", "starting", "running" or "failed".
+    /// The built-in node: "off", "starting", "running", "light" or "failed".
     node: &'static str,
     node_problem: Option<String>,
     height: u64,
@@ -691,6 +714,11 @@ fn mining_status_impl(app: &App) -> Reply<MiningView> {
             (view.node, view.node_problem) = ("failed", Some(problem.clone()));
             return Ok(view);
         }
+        // Mining needs the whole chain.
+        BuiltIn::Light(_) => {
+            view.node = "light";
+            return Ok(view);
+        }
         BuiltIn::Running(node) => node,
     };
     view.node = "running";
@@ -725,6 +753,7 @@ fn start_mining_impl(app: &App, cpu: bool, gpu: bool, threads: usize) -> Reply<(
     }
     let client = match &inner.builtin {
         BuiltIn::Running(node) => node.client(),
+        BuiltIn::Light(_) => return Err("Mining needs the whole chain. Turn light mode off in Settings, under Connection.".into()),
         BuiltIn::Failed(problem) => return Err(problem.clone()),
         BuiltIn::Off | BuiltIn::Starting => return Err(NODE_STARTING.into()),
     };
@@ -865,6 +894,10 @@ struct Overview {
     new_scheme: Option<&'static str>,
     /// Past transactions, newest first; `None` when no explorer is configured or reachable.
     history: Option<Value>,
+    /// True in light mode: the wallet holds only block headers, and what it shows is proved against them.
+    light: bool,
+    /// In light mode, true while the newest header held is old: the wallet is catching up or its server is behind.
+    behind: bool,
 }
 
 impl Overview {
@@ -891,6 +924,8 @@ impl Overview {
             key_change: "none",
             new_scheme: None,
             history: None,
+            light: false,
+            behind: false,
         }
     }
 }
@@ -955,7 +990,15 @@ fn overview_impl(app: &App) -> Reply<Overview> {
         }
     }
     let known = show_addresses_for(&genesis, chain_id, status["address_prefix"].as_str());
-    let account = client::call(node, "GET", &format!("/account/{address}"), "")?;
+    let light = status["light"].as_bool().unwrap_or(false);
+    let account = match client::call(node, "GET", &format!("/account/{address}"), "") {
+        Ok(account) => account,
+        // In light mode there is no balance until the headers are in and a server has proved it.
+        Err(problem) if light => return Ok(Overview::offline(problem)),
+        Err(problem) => return Err(problem),
+    };
+    let block_time = status["block_time_secs"].as_u64().unwrap_or(0);
+    let behind = light && status["tip_time"].as_u64().is_some_and(|at| at + 30 * block_time.max(60) < eonproof::node::unix_now());
     let history = explorer
         .parse::<SocketAddr>()
         .ok()
@@ -999,6 +1042,8 @@ fn overview_impl(app: &App) -> Reply<Overview> {
         key_change,
         new_scheme,
         history,
+        light,
+        behind,
     })
 }
 
@@ -1350,8 +1395,8 @@ fn get_settings(app: State<'_, App>) -> Reply<Settings> {
 }
 
 #[tauri::command]
-fn set_settings(app: State<'_, App>, node: String, explorer: String, builtin_node: bool) -> Reply<Settings> {
-    set_settings_impl(&app, node, explorer, builtin_node)
+fn set_settings(app: State<'_, App>, node: String, explorer: String, builtin_node: bool, light: Option<bool>) -> Reply<Settings> {
+    set_settings_impl(&app, node, explorer, builtin_node, light.unwrap_or(false))
 }
 
 /// The page of this wallet's network's public explorer for an address, a
