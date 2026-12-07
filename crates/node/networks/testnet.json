@@ -15,6 +15,7 @@
   "max_future_drift_secs": 120,
   "max_reorg_depth": 1000,
   "reward_maturity_blocks": 500,
+  "upgrade_height": 5000,
   "alloc": [],
   "checkpoints": [],
   "seeds": [

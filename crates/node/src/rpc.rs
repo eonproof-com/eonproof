@@ -19,7 +19,7 @@ use eonproof_core::codec::{from_hex, to_hex};
 use eonproof_core::hash::Hash32;
 use eonproof_core::params::COIN;
 use eonproof_core::sig::Address;
-use eonproof_core::tx::{Tx, TxAction};
+use eonproof_core::tx::{Tx, TxAction, memo_text};
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -59,10 +59,12 @@ pub fn parse_coins(text: &str) -> Result<u64, String> {
 
 fn tx_json(tx: &Tx) -> Value {
     let action = match &tx.body.action {
-        TxAction::Transfer { to, amount } => json!({
+        TxAction::Transfer { to, amount, memo } => json!({
             "type": "transfer", "to": to.to_string(), "amount": amount, "amount_coins": format_coins(*amount),
+            // `memo` is null unless the memo is plain text; `memo_hex` is always its exact bytes.
+            "memo": memo_text(memo), "memo_hex": eonproof_core::codec::to_hex(memo),
         }),
-        TxAction::RotateKey { new_key } => json!({ "type": "rotate_key", "new_scheme": new_key.scheme().name() }),
+        TxAction::RotateKey { new_key } => json!({ "type": "rotate_key", "new_scheme": new_key.describe() }),
     };
     json!({
         "id": tx.id().to_hex(),
@@ -138,6 +140,13 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                         "nonce": a.nonce,
                         "next_nonce": a.next_nonce,
                         "key_scheme": a.key_scheme.map(|s| s.name()),
+                        // "ml-dsa-65", "2-of-3 multi-signature", ...; null until a key is registered.
+                        "key_kind": a.key.as_ref().map(|k| k.describe()),
+                        // For a multi-signature account: how many must sign, and the keys in their order.
+                        "multisig": a.key.as_ref().and_then(|k| k.as_multi()).map(|m| json!({
+                            "threshold": m.threshold(),
+                            "keys": m.keys().iter().map(|k| json!({ "scheme": k.scheme().name(), "public_key": to_hex(k.as_bytes()) })).collect::<Vec<_>>(),
+                        })),
                         "key_digest": a.key_digest.map(|d| d.to_string()),
                         "key_known": a.key_known,
                         "maturing": a.maturing,

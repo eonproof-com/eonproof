@@ -49,6 +49,10 @@ pub struct ChainSpec {
     /// Blocks before a mining reward can be spent; 0 means at once. Required:
     /// it is a consensus rule, so a file without it is refused, not guessed at.
     pub reward_maturity_blocks: u64,
+    /// First block that may use memos and multi-signature accounts; see
+    /// `ChainParams::upgrade_height`. Left out for a network that has them from the start.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub upgrade_height: u64,
     /// Text fixed into the genesis block; see `ChainParams::genesis_message`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub genesis_message: String,
@@ -86,6 +90,7 @@ impl ChainSpec {
             max_future_drift_secs: p.max_future_drift,
             max_reorg_depth: p.max_reorg_depth,
             reward_maturity_blocks: p.reward_maturity,
+            upgrade_height: p.upgrade_height,
             genesis_message: p.genesis_message.clone(),
             alloc: p.alloc.iter().map(|(a, b)| AllocEntry { address: a.stored(), balance: *b }).collect(),
             checkpoints: p
@@ -127,6 +132,7 @@ impl ChainSpec {
             max_future_drift: self.max_future_drift_secs,
             max_reorg_depth: self.max_reorg_depth,
             reward_maturity: self.reward_maturity_blocks,
+            upgrade_height: self.upgrade_height,
             alloc,
             checkpoints,
             genesis_message: self.genesis_message.clone(),
@@ -199,4 +205,8 @@ mod tests {
 pub fn chain_tag(chain_id: u32) -> Option<String> {
     let bytes = chain_id.to_be_bytes();
     bytes.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()).then(|| bytes.iter().map(|b| *b as char).collect())
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }

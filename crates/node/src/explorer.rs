@@ -40,7 +40,7 @@ use crate::rpc::{Handler, HttpRequest, Reply, format_coins, serve_http};
 use eonproof_core::block::Block;
 use eonproof_core::hash::Hash32;
 use eonproof_core::sig::Address;
-use eonproof_core::tx::{Tx, TxAction};
+use eonproof_core::tx::{Tx, TxAction, memo_text};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -366,7 +366,7 @@ impl Explorer {
             // A node that discards old signatures (--prune) no longer holds this one;
             // the sizes it reports for such a transaction are of what it kept.
             object.insert("signature_discarded".into(), json!(tx.signature.is_empty()));
-            object.insert("registers_key".into(), json!(tx.auth_key.as_ref().map(|key| key.scheme().name())));
+            object.insert("registers_key".into(), json!(tx.auth_key.as_ref().map(|key| key.describe())));
         }
         Page::Json(value)
     }
@@ -382,6 +382,7 @@ impl Explorer {
             "balance_coins": format_coins(info.balance),
             "transactions_sent": info.nonce.to_string(),
             "key_scheme": info.key_scheme.map(|scheme| scheme.name()),
+            "key_kind": info.key.as_ref().map(|key| key.describe()),
             "transaction_count": total,
             "transactions": found.iter().map(|(height, time, tx)| tx_summary(tx, *height, *time)).collect::<Vec<_>>(),
         }))
@@ -620,19 +621,23 @@ impl Explorer {
         fact(&mut body, "Time", &format!("{} ({})", utc(block.header.timestamp), age(unix_now(), block.header.timestamp)));
         fact(&mut body, "From", &address_link(&tx.body.from, false));
         match &tx.body.action {
-            TxAction::Transfer { to, amount } => {
+            TxAction::Transfer { to, amount, memo } => {
                 fact(&mut body, "To", &address_link(to, false));
                 fact(&mut body, "Amount", &format!("{} EPROOF", format_coins(*amount)));
+                if !memo.is_empty() {
+                    let shown = memo_text(memo).map_or_else(|| format!("{} (not text)", eonproof_core::codec::to_hex(memo)), str::to_string);
+                    fact(&mut body, "Memo", &esc(&shown));
+                }
             }
             TxAction::RotateKey { new_key } => {
-                fact(&mut body, "Action", &format!("Key rotation to <strong>{}</strong>", esc(new_key.scheme().name())));
+                fact(&mut body, "Action", &format!("Key rotation to <strong>{}</strong>", esc(&new_key.describe())));
             }
         }
         fact(&mut body, "Fee", &format!("{} EPROOF", format_coins(tx.body.fee)));
         fact(&mut body, "Nonce", &tx.body.nonce.to_string());
         fact(&mut body, "Size", &bytes(tx.encoded_len() as u64));
         if let Some(key) = &tx.auth_key {
-            fact(&mut body, "Registers key", &format!("{} (first transaction from this account)", esc(key.scheme().name())));
+            fact(&mut body, "Registers key", &format!("{} (first transaction from this account)", esc(&key.describe())));
         }
         if tx.signature.is_empty() {
             fact(&mut body, "Signature", "checked when the block arrived; this node has since discarded it");
@@ -653,8 +658,8 @@ impl Explorer {
         fact(&mut body, "Address", &format!("<span class=\"mono\">{addr}</span>"));
         fact(&mut body, "Balance", &format!("<strong>{} EPROOF</strong>", format_coins(info.balance)));
         fact(&mut body, "Transactions sent", &group(info.nonce));
-        let scheme = match info.key_scheme {
-            Some(scheme) => esc(scheme.name()),
+        let scheme = match &info.key {
+            Some(key) => esc(&key.describe()),
             None => "none yet (this account has not sent a transaction)".into(),
         };
         fact(&mut body, "Signature scheme", &scheme);
@@ -761,11 +766,11 @@ fn tx_table<'a>(out: &mut String, txs: impl Iterator<Item = (Option<u64>, &'a Tx
         }
         let _ = write!(out, "<td class=\"mono\">{}</td>", address_link(&tx.body.from, true));
         match &tx.body.action {
-            TxAction::Transfer { to, amount } => {
+            TxAction::Transfer { to, amount, .. } => {
                 let _ = write!(out, "<td class=\"mono\">{}</td><td class=\"num\">{}</td>", address_link(to, true), format_coins(*amount));
             }
             TxAction::RotateKey { new_key } => {
-                let _ = write!(out, "<td>key rotation to {}</td><td class=\"num\">–</td>", esc(new_key.scheme().name()));
+                let _ = write!(out, "<td>key rotation to {}</td><td class=\"num\">–</td>", esc(&new_key.describe()));
             }
         }
         let _ = write!(out, "<td class=\"num\">{}</td></tr>", format_coins(tx.body.fee));
@@ -776,8 +781,12 @@ fn tx_table<'a>(out: &mut String, txs: impl Iterator<Item = (Option<u64>, &'a Tx
 /// A transaction as JSON, with the block that confirmed it.
 fn tx_summary(tx: &Tx, height: u64, timestamp: u64) -> Value {
     let (kind, to, amount, new_scheme) = match &tx.body.action {
-        TxAction::Transfer { to, amount } => ("transfer", Some(to.to_string()), Some(format_coins(*amount)), None),
-        TxAction::RotateKey { new_key } => ("rotate_key", None, None, Some(new_key.scheme().name())),
+        TxAction::Transfer { to, amount, .. } => ("transfer", Some(to.to_string()), Some(format_coins(*amount)), None),
+        TxAction::RotateKey { new_key } => ("rotate_key", None, None, Some(new_key.describe())),
+    };
+    let memo = match &tx.body.action {
+        TxAction::Transfer { memo, .. } => memo.as_slice(),
+        TxAction::RotateKey { .. } => &[],
     };
     json!({
         "id": tx.id().to_hex(),
@@ -786,6 +795,9 @@ fn tx_summary(tx: &Tx, height: u64, timestamp: u64) -> Value {
         "to": to,
         "amount_coins": amount,
         "new_scheme": new_scheme,
+        // `memo` is null unless the memo is plain text; `memo_hex` is its exact bytes, empty for none.
+        "memo": memo_text(memo),
+        "memo_hex": eonproof_core::codec::to_hex(memo),
         "fee_coins": format_coins(tx.body.fee),
         "size_bytes": tx.encoded_len(),
         "block_height": height,

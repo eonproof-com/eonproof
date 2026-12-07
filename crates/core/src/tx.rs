@@ -8,17 +8,20 @@
 
 use crate::codec::{DecodeError, Reader, Writer};
 use crate::hash::{Hash32, tagged};
-use crate::sig::{Address, CryptoError, Domain, MAX_SIGNATURE_LEN, PublicKey, SecretKey};
+use crate::sig::{AccountKey, Address, CryptoError, Domain, MAX_AUTH_LEN, SecretKey};
 
 pub const TX_VERSION: u8 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TxAction {
     /// Move `amount` base units to `to`.
-    Transfer { to: Address, amount: u64 },
+    /// `memo` is up to [`MAX_MEMO_BYTES`] bytes the sender attaches, such
+    /// as an order number or the tag an exchange gives a customer. The chain
+    /// attaches no meaning to it. Usually empty.
+    Transfer { to: Address, amount: u64, memo: Vec<u8> },
     /// Replace the account's signing key. The address does not change. This is
     /// how an account migrates to a different signature scheme.
-    RotateKey { new_key: PublicKey },
+    RotateKey { new_key: AccountKey },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,7 +41,7 @@ pub struct Tx {
     /// The sender's public key. Present only in an account's first
     /// transaction; afterwards the key is in the state and is omitted, saving
     /// about two kilobytes per transaction.
-    pub auth_key: Option<PublicKey>,
+    pub auth_key: Option<AccountKey>,
     /// Signature by the account's current key over the transaction body.
     pub signature: Vec<u8>,
     /// For `RotateKey` only: signature by the *new* key over the transaction
@@ -48,13 +51,27 @@ pub struct Tx {
 
 const ACTION_TRANSFER: u8 = 0;
 const ACTION_ROTATE_KEY: u8 = 1;
+const ACTION_TRANSFER_WITH_MEMO: u8 = 2;
+
+/// A memo as text, if it is text: valid UTF-8 with no control characters.
+/// Anything else is shown as hexadecimal by whoever displays it.
+pub fn memo_text(memo: &[u8]) -> Option<&str> {
+    std::str::from_utf8(memo).ok().filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+}
+
+/// Most bytes a memo may hold.
+pub const MAX_MEMO_BYTES: usize = 80;
 
 impl TxBody {
     pub fn encode(&self, w: &mut Writer) {
         w.u8(TX_VERSION).u32(self.chain_id).fixed(&self.from.0).u64(self.nonce).u64(self.fee);
         match &self.action {
-            TxAction::Transfer { to, amount } => {
+            // A payment without a memo is written exactly as it was before memos existed.
+            TxAction::Transfer { to, amount, memo } if memo.is_empty() => {
                 w.u8(ACTION_TRANSFER).fixed(&to.0).u64(*amount);
+            }
+            TxAction::Transfer { to, amount, memo } => {
+                w.u8(ACTION_TRANSFER_WITH_MEMO).fixed(&to.0).u64(*amount).u8(memo.len() as u8).fixed(memo);
             }
             TxAction::RotateKey { new_key } => {
                 w.u8(ACTION_ROTATE_KEY);
@@ -72,8 +89,17 @@ impl TxBody {
         let nonce = r.u64()?;
         let fee = r.u64()?;
         let action = match r.u8()? {
-            ACTION_TRANSFER => TxAction::Transfer { to: Address(r.fixed()?), amount: r.u64()? },
-            ACTION_ROTATE_KEY => TxAction::RotateKey { new_key: PublicKey::decode(r)? },
+            ACTION_TRANSFER => TxAction::Transfer { to: Address(r.fixed()?), amount: r.u64()?, memo: Vec::new() },
+            ACTION_TRANSFER_WITH_MEMO => {
+                let (to, amount) = (Address(r.fixed()?), r.u64()?);
+                let len = usize::from(r.u8()?);
+                // One way to write each payment: an empty memo is the plain form, never this one.
+                if len == 0 || len > MAX_MEMO_BYTES {
+                    return Err(DecodeError::Invalid("memo length out of range"));
+                }
+                TxAction::Transfer { to, amount, memo: r.take(len)?.to_vec() }
+            }
+            ACTION_ROTATE_KEY => TxAction::RotateKey { new_key: AccountKey::decode(r)? },
             _ => return Err(DecodeError::Invalid("unknown transaction action")),
         };
         Ok(TxBody { chain_id, from, nonce, fee, action })
@@ -108,9 +134,25 @@ impl Tx {
         amount: u64,
         reveal_key: bool,
     ) -> Result<Tx, CryptoError> {
-        let body = TxBody { chain_id, from, nonce, fee, action: TxAction::Transfer { to, amount } };
+        Tx::transfer_with_memo(chain_id, key, from, nonce, fee, to, amount, Vec::new(), reveal_key)
+    }
+
+    /// As [`Tx::transfer`], with a memo of at most [`MAX_MEMO_BYTES`] bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn transfer_with_memo(
+        chain_id: u32,
+        key: &SecretKey,
+        from: Address,
+        nonce: u64,
+        fee: u64,
+        to: Address,
+        amount: u64,
+        memo: Vec<u8>,
+        reveal_key: bool,
+    ) -> Result<Tx, CryptoError> {
+        let body = TxBody { chain_id, from, nonce, fee, action: TxAction::Transfer { to, amount, memo } };
         let signature = key.sign(Domain::Transaction, body.signing_bytes())?;
-        let auth_key = if reveal_key { Some(key.public_key()?) } else { None };
+        let auth_key = if reveal_key { Some(key.public_key()?.into()) } else { None };
         Ok(Tx { body, auth_key, signature, rotation_proof: Vec::new() })
     }
 
@@ -124,11 +166,11 @@ impl Tx {
         new: &SecretKey,
         reveal_key: bool,
     ) -> Result<Tx, CryptoError> {
-        let body = TxBody { chain_id, from, nonce, fee, action: TxAction::RotateKey { new_key: new.public_key()? } };
+        let body = TxBody { chain_id, from, nonce, fee, action: TxAction::RotateKey { new_key: new.public_key()?.into() } };
         let bytes = body.signing_bytes();
         let signature = current.sign(Domain::Transaction, &bytes)?;
         let rotation_proof = new.sign(Domain::RotationProof, &bytes)?;
-        let auth_key = if reveal_key { Some(current.public_key()?) } else { None };
+        let auth_key = if reveal_key { Some(current.public_key()?.into()) } else { None };
         Ok(Tx { body, auth_key, signature, rotation_proof })
     }
 
@@ -163,12 +205,12 @@ impl Tx {
         let body = TxBody::decode(r)?;
         let auth_key = match r.u8()? {
             0 => None,
-            1 => Some(PublicKey::decode(r)?),
+            1 => Some(AccountKey::decode(r)?),
             _ => return Err(DecodeError::Invalid("bad key-present flag")),
         };
-        let signature = r.var_bytes(MAX_SIGNATURE_LEN)?.to_vec();
+        let signature = r.var_bytes(MAX_AUTH_LEN)?.to_vec();
         let rotation_proof = match body.action {
-            TxAction::RotateKey { .. } => r.var_bytes(MAX_SIGNATURE_LEN)?.to_vec(),
+            TxAction::RotateKey { .. } => r.var_bytes(MAX_AUTH_LEN)?.to_vec(),
             TxAction::Transfer { .. } => Vec::new(),
         };
         Ok(Tx { body, auth_key, signature, rotation_proof })
@@ -266,7 +308,7 @@ mod tests {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StrippedTx {
     pub body: TxBody,
-    pub auth_key: Option<PublicKey>,
+    pub auth_key: Option<AccountKey>,
     pub witness_hash: Hash32,
     pub size: u32,
 }
@@ -301,7 +343,7 @@ impl StrippedTx {
         let body = TxBody::decode(r)?;
         let auth_key = match r.u8()? {
             0 => None,
-            1 => Some(PublicKey::decode(r)?),
+            1 => Some(AccountKey::decode(r)?),
             _ => return Err(DecodeError::Invalid("bad key-present flag")),
         };
         Ok(StrippedTx { body, auth_key, witness_hash: Hash32(r.fixed()?), size: r.u32()? })

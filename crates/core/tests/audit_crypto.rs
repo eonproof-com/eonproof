@@ -607,18 +607,18 @@ fn transaction_signatures_do_not_transfer() {
     variants.push(v);
     let mut v = tx.clone();
     v.body.from = b;
-    v.auth_key = Some(other.public_key().unwrap());
+    v.auth_key = Some(other.public_key().unwrap().into());
     variants.push(v);
     let mut v = tx.clone();
-    v.body.action = eonproof_core::tx::TxAction::Transfer { to: a, amount: 5 };
+    v.body.action = eonproof_core::tx::TxAction::Transfer { to: a, amount: 5, memo: Vec::new() };
     variants.push(v);
     let mut v = tx.clone();
-    v.body.action = eonproof_core::tx::TxAction::RotateKey { new_key: other.public_key().unwrap() };
+    v.body.action = eonproof_core::tx::TxAction::RotateKey { new_key: other.public_key().unwrap().into() };
     v.rotation_proof = tx.signature.clone();
     variants.push(v);
     for v in &variants {
         let mut s = state.clone();
-        assert!(apply_tx(&mut s, v, &p).is_err(), "{:?}", v.body);
+        assert!(apply_tx(&mut s, v, &p, 1).is_err(), "{:?}", v.body);
         assert_eq!(s.root_hash(), state.root_hash());
     }
 
@@ -627,19 +627,19 @@ fn transaction_signatures_do_not_transfer() {
     let rot = Tx::rotate_key(p.chain_id, &sk, a, 0, 5_000_000, &new, true).unwrap();
     let mut swapped_domains = rot.clone();
     swapped_domains.signature = sk.sign(Domain::RotationProof, &rot.id()).unwrap();
-    assert!(apply_tx(&mut state.clone(), &swapped_domains, &p).is_err());
+    assert!(apply_tx(&mut state.clone(), &swapped_domains, &p, 1).is_err());
     let mut swapped_domains = rot.clone();
     swapped_domains.rotation_proof = new.sign(Domain::Transaction, &rot.id()).unwrap();
-    assert!(apply_tx(&mut state.clone(), &swapped_domains, &p).is_err());
+    assert!(apply_tx(&mut state.clone(), &swapped_domains, &p, 1).is_err());
     let mut peer = rot.clone();
     peer.signature = sk.sign(Domain::PeerAuth, &rot.id()).unwrap();
-    assert!(apply_tx(&mut state.clone(), &peer, &p).is_err());
+    assert!(apply_tx(&mut state.clone(), &peer, &p, 1).is_err());
 
     // The untouched transactions are fine, and replay fails afterwards.
     let mut s = state.clone();
-    assert_eq!(apply_tx(&mut s, &tx, &p), Ok(fee));
-    assert!(apply_tx(&mut s, &tx, &p).is_err());
-    assert!(apply_tx(&mut state.clone(), &rot, &p).is_ok());
+    assert_eq!(apply_tx(&mut s, &tx, &p, 1), Ok(fee));
+    assert!(apply_tx(&mut s, &tx, &p, 1).is_err());
+    assert!(apply_tx(&mut state.clone(), &rot, &p, 1).is_ok());
 }
 
 /// Re-signing does not change the id, and a block commits to the witness.
@@ -734,7 +734,7 @@ fn finding_transactions_replay_across_networks_that_share_a_chain_id() {
     for p in [&p1, &p2] {
         let mut state = State::new();
         state.set(a, Account { balance: 1_000_000, nonce: 0, key: None });
-        assert!(apply_tx(&mut state, &tx, p).is_ok(), "current behaviour: valid on both networks");
+        assert!(apply_tx(&mut state, &tx, p, 1).is_ok(), "current behaviour: valid on both networks");
     }
 }
 

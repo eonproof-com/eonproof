@@ -16,7 +16,7 @@ use eonproof_core::hash::{Hash32, tagged};
 use eonproof_core::mempool::{Mempool, MempoolError};
 use eonproof_core::miner::build_template;
 use eonproof_core::params::{COIN, ChainParams};
-use eonproof_core::sig::{self, Address, Domain, MAX_SIGNATURE_LEN, PublicKey, Scheme, SecretKey};
+use eonproof_core::sig::{self, AccountKey, Address, Domain, MAX_SIGNATURE_LEN, MultiKey, PublicKey, Scheme, SecretKey};
 use eonproof_core::state::{Account, State, TxError, apply_tx};
 use eonproof_core::tx::{Tx, TxAction, TxBody};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -150,6 +150,34 @@ fn arb_pk(rng: &mut Rng) -> PublicKey {
     PublicKey::new(scheme, rng.bytes(scheme.public_key_len())).unwrap()
 }
 
+/// A single key three times in four, otherwise a multi-signature key.
+fn arb_key(rng: &mut Rng) -> AccountKey {
+    if rng.chance(3, 4) {
+        return arb_pk(rng).into();
+    }
+    let keys: Vec<PublicKey> = (0..2 + rng.below(3)).map(|_| arb_pk(rng)).collect();
+    MultiKey::new(1 + rng.usize(keys.len()), keys).unwrap().into()
+}
+
+/// The key with one bit changed (a multi-signature key is returned as it is).
+fn flipped(rng: &mut Rng, key: &AccountKey) -> AccountKey {
+    match key {
+        AccountKey::Single(key) => {
+            let mut b = key.as_bytes().to_vec();
+            flip_bit(rng, &mut b);
+            PublicKey::new(key.scheme(), b).unwrap().into()
+        }
+        multi => multi.clone(),
+    }
+}
+
+fn single(key: &AccountKey) -> Option<&PublicKey> {
+    match key {
+        AccountKey::Single(key) => Some(key),
+        AccountKey::Multi(_) => None,
+    }
+}
+
 fn arb_sig(rng: &mut Rng) -> Vec<u8> {
     let n = match rng.below(16) {
         0 => 0,
@@ -165,9 +193,14 @@ fn arb_sig(rng: &mut Rng) -> Vec<u8> {
 
 fn arb_tx(rng: &mut Rng) -> Tx {
     let action = if rng.chance(1, 2) {
-        TxAction::Transfer { to: Address(rng.arr32()), amount: rng.next() >> rng.below(64) }
+        TxAction::Transfer {
+            to: Address(rng.arr32()),
+            amount: rng.next() >> rng.below(64),
+            // Half with no memo, the rest with one of every allowed length.
+            memo: (0..rng.below(2) * rng.below(81)).map(|_| rng.next() as u8).collect(),
+        }
     } else {
-        TxAction::RotateKey { new_key: arb_pk(rng) }
+        TxAction::RotateKey { new_key: arb_key(rng) }
     };
     let rotation_proof = if matches!(action, TxAction::RotateKey { .. }) { arb_sig(rng) } else { Vec::new() };
     Tx {
@@ -178,7 +211,7 @@ fn arb_tx(rng: &mut Rng) -> Tx {
             fee: rng.next() >> rng.below(64),
             action,
         },
-        auth_key: if rng.chance(1, 2) { Some(arb_pk(rng)) } else { None },
+        auth_key: if rng.chance(1, 2) { Some(arb_key(rng)) } else { None },
         signature: arb_sig(rng),
         rotation_proof,
     }
@@ -205,7 +238,7 @@ fn tx_hot_offsets(tx: &Tx) -> Vec<usize> {
     let mut w = Writer::new();
     tx.body.encode(&mut w);
     let body = w.finish().len();
-    let key = tx.auth_key.as_ref().map_or(0, PublicKey::encoded_len);
+    let key = tx.auth_key.as_ref().map_or(0, AccountKey::encoded_len);
     let sig_len_at = body + 1 + key;
     let mut hot = vec![0, 53, 54, body, body + 1, sig_len_at];
     if matches!(tx.body.action, TxAction::RotateKey { .. }) {
@@ -669,7 +702,7 @@ fn build_cases(scheme: Scheme, rng: &mut Rng, full: bool) -> Vec<Case> {
     let t1 = Tx::transfer(p.chain_id, &w.sk, w.addr, 0, BIG_FEE, by, 12_345, true).unwrap();
     cases.push(Case { name: format!("{name}/first-transfer"), state: s0.clone(), tx: t1.clone() });
     let mut s1 = s0.clone();
-    apply_tx(&mut s1, &t1, &p).unwrap();
+    apply_tx(&mut s1, &t1, &p, 1).unwrap();
 
     // Rotation away from `scheme` (authorising signature by `scheme`).
     let rot = Tx::rotate_key(p.chain_id, &w.sk, w.addr, 1, BIG_FEE, &p1.sk, false).unwrap();
@@ -684,7 +717,7 @@ fn build_cases(scheme: Scheme, rng: &mut Rng, full: bool) -> Vec<Case> {
         cases.push(Case { name: format!("{name}/self-transfer"), state: s1.clone(), tx: t2 });
         // An account whose registered key no longer hashes to its address.
         let mut s2 = s0.clone();
-        apply_tx(&mut s2, &rot_in, &p).unwrap();
+        apply_tx(&mut s2, &rot_in, &p, 1).unwrap();
         let t3 = Tx::transfer(p.chain_id, &w.sk, p2.addr, 1, BIG_FEE, by, 5, false).unwrap();
         cases.push(Case { name: format!("{name}/after-rotation"), state: s2, tx: t3 });
     }
@@ -693,7 +726,7 @@ fn build_cases(scheme: Scheme, rng: &mut Rng, full: bool) -> Vec<Case> {
     for c in &cases {
         let mut s = c.state.clone();
         let before = s.total_supply();
-        assert_eq!(apply_tx(&mut s, &c.tx, &p), Ok(BIG_FEE), "{}", c.name);
+        assert_eq!(apply_tx(&mut s, &c.tx, &p, 1), Ok(BIG_FEE), "{}", c.name);
         assert_eq!(s.total_supply() + u128::from(BIG_FEE), before, "{}", c.name);
         assert_ne!(s.root_hash(), c.state.root_hash());
     }
@@ -743,31 +776,23 @@ fn mutate_struct(rng: &mut Rng, tx: &Tx, donor_sigs: &[Vec<u8>], donor_keys: &[P
                 m.body.fee = *rng.pick(&[m.body.fee.wrapping_add(1), m.body.fee.wrapping_sub(1), 0, u64::MAX, m.body.fee.wrapping_mul(2), r]);
             }
             4 => match &mut m.body.action {
-                TxAction::Transfer { to, amount } => match rng.below(4) {
+                TxAction::Transfer { to, amount, .. } => match rng.below(4) {
                     0 => flip_bit(rng, &mut to.0),
                     1 => *to = *rng.pick(donor_addrs),
                     2 => *amount = *rng.pick(&[amount.wrapping_add(1), amount.wrapping_sub(1), 0, 1, u64::MAX, 50 * COIN]),
-                    _ => m.body.action = TxAction::RotateKey { new_key: rng.pick(donor_keys).clone() },
+                    _ => m.body.action = TxAction::RotateKey { new_key: rng.pick(donor_keys).clone().into() },
                 },
                 TxAction::RotateKey { new_key } => match rng.below(3) {
-                    0 => {
-                        let mut b = new_key.as_bytes().to_vec();
-                        flip_bit(rng, &mut b);
-                        *new_key = PublicKey::new(new_key.scheme(), b).unwrap();
-                    }
-                    1 => *new_key = rng.pick(donor_keys).clone(),
-                    _ => m.body.action = TxAction::Transfer { to: *rng.pick(donor_addrs), amount: 1 + rng.below(1000) },
+                    0 => *new_key = flipped(rng, new_key),
+                    1 => *new_key = rng.pick(donor_keys).clone().into(),
+                    _ => m.body.action = TxAction::Transfer { to: *rng.pick(donor_addrs), amount: 1 + rng.below(1000), memo: Vec::new() },
                 },
             },
             5 => {
                 m.auth_key = match &m.auth_key {
-                    Some(k) if rng.chance(1, 2) => {
-                        let mut b = k.as_bytes().to_vec();
-                        flip_bit(rng, &mut b);
-                        Some(PublicKey::new(k.scheme(), b).unwrap())
-                    }
+                    Some(k) if rng.chance(1, 2) => Some(flipped(rng, k)),
                     Some(_) if rng.chance(1, 2) => None,
-                    _ => Some(rng.pick(donor_keys).clone()),
+                    _ => Some(rng.pick(donor_keys).clone().into()),
                 }
             }
             6 | 7 | 8 => mutate_blob(rng, &mut m.signature, donor_sigs),
@@ -783,7 +808,7 @@ fn must_reject(state: &State, m: &Tx, p: &ChainParams, what: &str, failures: &mu
     let mut s = state.clone();
     let root = s.root_hash();
     let (len, supply) = (s.len(), s.total_supply());
-    let res = guarded(|| apply_tx(&mut s, m, p));
+    let res = guarded(|| apply_tx(&mut s, m, p, 1));
     let problem = match res {
         Err(panic) => Some(format!("apply_tx panicked: {panic}")),
         Ok(Ok(fee)) => Some(format!("MUTATED TRANSACTION ACCEPTED (fee {fee})")),
@@ -816,9 +841,9 @@ fn fuzz_cases(cases: &[Case], extra_donors: &[Case], seed: u64, n_struct: usize,
         if !c.tx.rotation_proof.is_empty() {
             donor_sigs.push(c.tx.rotation_proof.clone());
         }
-        donor_keys.extend(c.tx.auth_key.clone());
+        donor_keys.extend(c.tx.auth_key.as_ref().and_then(single).cloned());
         if let TxAction::RotateKey { new_key } = &c.tx.body.action {
-            donor_keys.push(new_key.clone());
+            donor_keys.extend(single(new_key).cloned());
         }
         donor_addrs.push(c.tx.body.from);
         if let TxAction::Transfer { to, .. } = &c.tx.body.action {
@@ -959,7 +984,7 @@ fn witness_confusion_attacks_are_rejected() {
 
         // Replay on the same chain and on another chain.
         let mut s1 = s0.clone();
-        apply_tx(&mut s1, &ta0, &p).unwrap();
+        apply_tx(&mut s1, &ta0, &p, 1).unwrap();
         check(&mut failures, &s1, &ta0, "replay");
         let mut m = ta1.clone();
         m.auth_key = ta0.auth_key.clone();
@@ -970,7 +995,7 @@ fn witness_confusion_attacks_are_rejected() {
 
         // Rotations.
         let rot = Tx::rotate_key(p.chain_id, &a.sk, a.addr, 1, BIG_FEE, &n.sk, false).unwrap();
-        assert!(apply_tx(&mut s1.clone(), &rot, &p).is_ok());
+        assert!(apply_tx(&mut s1.clone(), &rot, &p, 1).is_ok());
         let id = rot.body.signing_bytes();
         let mut m = rot.clone();
         m.rotation_proof = n.sk.sign(Domain::Transaction, &id).unwrap();
@@ -1003,16 +1028,16 @@ fn witness_confusion_attacks_are_rejected() {
 
         // After rotation the old key is dead, with or without revealing it again.
         let mut s2 = s1.clone();
-        apply_tx(&mut s2, &rot, &p).unwrap();
+        apply_tx(&mut s2, &rot, &p, 1).unwrap();
         check(&mut failures, &s2, &Tx::transfer(p.chain_id, &a.sk, a.addr, 2, BIG_FEE, dest, 1, false).unwrap(), "old key after rotation");
         check(&mut failures, &s2, &Tx::transfer(p.chain_id, &a.sk, a.addr, 2, BIG_FEE, dest, 1, true).unwrap(), "old key revealed after rotation");
         // The new key controls only the rotated account, not its own address-derived one twice over.
         let ok = Tx::transfer(p.chain_id, &n.sk, a.addr, 2, BIG_FEE, dest, 1, false).unwrap();
-        assert!(apply_tx(&mut s2.clone(), &ok, &p).is_ok());
+        assert!(apply_tx(&mut s2.clone(), &ok, &p, 1).is_ok());
         let mut m = ok.clone();
         m.body.from = n.addr;
         m.body.nonce = 0;
-        m.auth_key = Some(n.pk.clone());
+        m.auth_key = Some(n.pk.clone().into());
         check(&mut failures, &s2, &m, "signature for the rotated account replayed from the key's own address");
     }
 
@@ -1023,11 +1048,11 @@ fn witness_confusion_attacks_are_rejected() {
     let state = funded_state(&[h.addr, ml_addr]);
     let dest = test_addr(2);
     // The hybrid holder signs a body spending from the ML-only address...
-    let body = TxBody { chain_id: p.chain_id, from: ml_addr, nonce: 0, fee: BIG_FEE, action: TxAction::Transfer { to: dest, amount: 1 } };
+    let body = TxBody { chain_id: p.chain_id, from: ml_addr, nonce: 0, fee: BIG_FEE, action: TxAction::Transfer { to: dest, amount: 1, memo: Vec::new() } };
     let hybrid_sig = h.sk.sign(Domain::Transaction, body.signing_bytes()).unwrap();
-    let lifted = Tx { body: body.clone(), auth_key: Some(ml_only.clone()), signature: hybrid_sig[64..].to_vec(), rotation_proof: Vec::new() };
+    let lifted = Tx { body: body.clone(), auth_key: Some(ml_only.clone().into()), signature: hybrid_sig[64..].to_vec(), rotation_proof: Vec::new() };
     must_reject(&state, &lifted, &p, "ML-DSA half of a hybrid signature as a plain ML-DSA-65 signature", &mut failures);
-    let whole = Tx { body, auth_key: Some(h.pk.clone()), signature: hybrid_sig, rotation_proof: Vec::new() };
+    let whole = Tx { body, auth_key: Some(h.pk.clone().into()), signature: hybrid_sig, rotation_proof: Vec::new() };
     must_reject(&state, &whole, &p, "hybrid key spending from the address of its ML-DSA half", &mut failures);
     // ...and a plain ML-DSA-65 signature (same seed) padded into a hybrid one.
     let ml_sk = SecretKey::from_bytes(Scheme::MlDsa65, &h.sk.expose_bytes()[32..]).unwrap();
@@ -1054,7 +1079,7 @@ fn witness_confusion_attacks_are_rejected() {
     }
     assert_eq!(carry, 0, "s + L always fits in 256 bits");
     must_reject(&state, &m, &p, "Ed25519 half with s replaced by s + L", &mut failures);
-    assert!(apply_tx(&mut state.clone(), &good, &p).is_ok());
+    assert!(apply_tx(&mut state.clone(), &good, &p, 1).is_ok());
 
     // sig::verify never panics on junk keys and junk signatures of the right length.
     for scheme in Scheme::ALL {
@@ -1163,10 +1188,10 @@ fn state_tree_matches_a_btreemap_model() {
     for seed in 0..SEEDS {
         let mut rng = Rng::new(0x57A7_E000 + seed);
         let keys = adversarial_keys(&mut rng);
-        let mut pks: Vec<Arc<PublicKey>> = Vec::new();
+        let mut pks: Vec<Arc<AccountKey>> = Vec::new();
         for i in 0..6 {
             let scheme = if i < 4 { Scheme::SlhDsaShake192s } else { Scheme::SlhDsaShake256s };
-            pks.push(Arc::new(PublicKey::new(scheme, rng.bytes(scheme.public_key_len())).unwrap()));
+            pks.push(Arc::new(PublicKey::new(scheme, rng.bytes(scheme.public_key_len())).unwrap().into()));
         }
         let mut state = State::new();
         let mut model: BTreeMap<Address, Account> = BTreeMap::new();
@@ -1357,7 +1382,7 @@ impl Model {
             let to = if rng.chance(1, 2) { rng.pick(wallets).addr } else { test_addr(rng.below(8)) };
             let fee = 100_000 + rng.below(1000);
             let tx = Tx::transfer(self.params.chain_id, &w.sk, w.addr, acct.nonce, fee, to, 1 + rng.below(1000), acct.key.is_none()).unwrap();
-            apply_tx(&mut scratch, &tx, &self.params).expect("generated transaction must be valid");
+            apply_tx(&mut scratch, &tx, &self.params, 1).expect("generated transaction must be valid");
             txs.push(tx);
         }
         txs
@@ -2421,7 +2446,7 @@ fn mempool_handles_pending_key_rotation() {
     assert!(matches!(chain.add_block(&block, NOW), Ok(Added::NewTip { .. })));
     pool.revalidate(chain.tip_state(), Vec::new());
     assert!(pool.is_empty() && pool.bytes() == 0);
-    assert_eq!(chain.tip_state().account(&a.addr).key.as_deref(), Some(&n.pk));
+    assert_eq!(chain.tip_state().account(&a.addr).key.as_deref(), Some(&n.pk.clone().into()));
 }
 
 // Regression test. Against the source as first audited, `Mempool::add` evicted

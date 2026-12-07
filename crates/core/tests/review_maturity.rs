@@ -115,7 +115,7 @@ impl Model {
         let mut fees = 0u64;
         for tx in &txs {
             fees += tx.body.fee;
-            let TxAction::Transfer { to, amount } = &tx.body.action else { panic!("transfers only") };
+            let TxAction::Transfer { to, amount, .. } = &tx.body.action else { panic!("transfers only") };
             *ledger.get_mut(&tx.body.from).unwrap() -= u128::from(tx.body.fee) + u128::from(*amount);
             *ledger.entry(*to).or_default() += u128::from(*amount);
         }

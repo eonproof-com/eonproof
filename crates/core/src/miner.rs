@@ -25,7 +25,7 @@ pub fn build_template(chain: &Chain, mempool: &Mempool, miner: Address, now: u64
         // The pool only holds valid transactions, but a later one from the
         // same sender depends on an earlier one; skipping is always safe.
         let Some(total) = reward.checked_add(tx.body.fee) else { continue };
-        if apply_tx(&mut state, &tx, params).is_ok() {
+        if apply_tx(&mut state, &tx, params, height).is_ok() {
             reward = total;
             txs.push((*tx).clone());
         }

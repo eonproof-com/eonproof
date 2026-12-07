@@ -59,6 +59,8 @@ pub struct Mempool {
     bytes: usize,
     txs: HashMap<Hash32, Pending>,
     senders: HashMap<Address, Sender>,
+    /// Height of the block these transactions would go into.
+    next_height: u64,
 }
 
 /// Compares fee rates `fee_a/size_a` and `fee_b/size_b` exactly, without division.
@@ -68,7 +70,14 @@ fn rate_gt(fee_a: u64, size_a: usize, fee_b: u64, size_b: usize) -> bool {
 
 impl Mempool {
     pub fn new(params: ChainParams, max_bytes: usize) -> Mempool {
-        Mempool { params, max_bytes, bytes: 0, txs: HashMap::new(), senders: HashMap::new() }
+        Mempool { params, max_bytes, bytes: 0, txs: HashMap::new(), senders: HashMap::new(), next_height: 1 }
+    }
+
+    /// Tells the pool the height of the next block, which decides which
+    /// kinds of transaction it may hold (see `ChainParams::upgrade_height`).
+    /// Call it whenever the tip changes, before [`Mempool::revalidate`].
+    pub fn set_next_height(&mut self, height: u64) {
+        self.next_height = height;
     }
 
     pub fn len(&self) -> usize {
@@ -129,7 +138,7 @@ impl Mempool {
         if let Some(account) = self.pending_account(&from) {
             scratch.set(from, account.clone());
         }
-        apply_tx(&mut scratch, &tx, &self.params).map_err(MempoolError::Invalid)?;
+        apply_tx(&mut scratch, &tx, &self.params, self.next_height).map_err(MempoolError::Invalid)?;
 
         let size = tx.encoded_len();
         if self.bytes + size > self.max_bytes {
@@ -260,6 +269,7 @@ impl Mempool {
 
     /// Convenience for callers holding a chain.
     pub fn add_at_tip(&mut self, tx: Tx, chain: &Chain) -> Result<Hash32, MempoolError> {
+        self.next_height = chain.height() + 1;
         self.add(tx, chain.tip_state())
     }
 }

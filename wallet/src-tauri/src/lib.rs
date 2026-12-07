@@ -1097,7 +1097,7 @@ fn build_payment(app: &App, to: &str, amount: &str) -> Reply<(Tx, client::Contex
 
 fn quote_of(tx: &Tx, ctx: &client::Context) -> Quote {
     let (to, amount) = match &tx.body.action {
-        eonproof_core::tx::TxAction::Transfer { to, amount } => (to.to_string(), *amount),
+        eonproof_core::tx::TxAction::Transfer { to, amount, .. } => (to.to_string(), *amount),
         eonproof_core::tx::TxAction::RotateKey { .. } => (String::new(), 0),
     };
     let total = amount.saturating_add(tx.body.fee);

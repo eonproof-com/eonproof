@@ -143,5 +143,5 @@ fn what_is_shown_of_a_stripped_transaction_can_never_pass_as_the_original() {
     let mut chain = Chain::new(p.clone()).unwrap();
     assert!(chain.add_block(&shown, blocks[0].header.timestamp).is_err());
     let mut state = Chain::new(p.clone()).unwrap().tip_state().clone();
-    assert_eq!(apply_tx(&mut state, &shown.txs[0], &p), Err(TxError::BadSignature));
+    assert_eq!(apply_tx(&mut state, &shown.txs[0], &p, 1), Err(TxError::BadSignature));
 }

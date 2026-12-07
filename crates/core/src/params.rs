@@ -50,6 +50,12 @@ pub struct ChainParams {
     /// so that coins from a block that is later reorganised away have not
     /// already been spent. Zero pays the miner at once.
     pub reward_maturity: u64,
+    /// Height of the first block in which payments may carry a memo and
+    /// accounts may be controlled by several keys. Zero for a network that
+    /// has these from its first block. A network that started before they
+    /// existed names a height here, the same in every node's software; it is
+    /// not part of the network's identity, which was fixed at its genesis.
+    pub upgrade_height: u64,
     /// Balances that exist at genesis.
     pub alloc: Vec<(Address, u64)>,
     /// Block hashes that must appear at the given heights.
@@ -103,6 +109,7 @@ impl ChainParams {
             max_reorg_depth: 1000,
             // 500 blocks is about 16 hours 40 minutes, the same waiting time as Bitcoin's 100 blocks.
             reward_maturity: 500,
+            upgrade_height: 0,
             alloc: Vec::new(),
             checkpoints: Vec::new(),
             genesis_message: String::new(),
@@ -128,6 +135,7 @@ impl ChainParams {
             max_future_drift: 120,
             max_reorg_depth: 1000,
             reward_maturity: 0,
+            upgrade_height: 0,
             alloc: Vec::new(),
             checkpoints: Vec::new(),
             genesis_message: String::new(),
@@ -216,6 +224,11 @@ impl ChainParams {
 
     /// The most coins that can ever exist on this network, in base units:
     /// the genesis allocation plus everything mining will issue.
+    /// True if a block at `height` may use what `upgrade_height` introduces.
+    pub fn upgraded(&self, height: u64) -> bool {
+        height >= self.upgrade_height
+    }
+
     pub fn max_supply(&self) -> u128 {
         self.alloc.iter().map(|(_, amount)| u128::from(*amount)).sum::<u128>() + self.max_issuance()
     }

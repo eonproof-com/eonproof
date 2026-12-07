@@ -12,8 +12,8 @@
 use crate::codec::Writer;
 use crate::hash::{Hash32, tagged};
 use crate::params::ChainParams;
-use crate::sig::{self, Address, Domain, PublicKey};
-use crate::tx::{StrippedTx, Tx, TxAction, TxBody};
+use crate::sig::{AccountKey, Address, Domain};
+use crate::tx::{MAX_MEMO_BYTES, StrippedTx, Tx, TxAction, TxBody};
 use std::fmt;
 use std::sync::Arc;
 
@@ -24,7 +24,7 @@ pub struct Account {
     pub nonce: u64,
     /// The key that may sign for this account. `None` until the account sends
     /// its first transaction, which must reveal a key hashing to the address.
-    pub key: Option<Arc<PublicKey>>,
+    pub key: Option<Arc<AccountKey>>,
 }
 
 impl Account {
@@ -206,12 +206,17 @@ pub enum TxError {
     /// Rotating to the key the account already uses.
     RotationToSameKey,
     BalanceOverflow,
+    MemoTooLong,
+    /// Uses something this network allows only from a later block.
+    NotYetAllowed,
 }
 
 impl fmt::Display for TxError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TxError::WrongChain => write!(f, "transaction is for a different chain"),
+            TxError::MemoTooLong => write!(f, "memo is longer than {MAX_MEMO_BYTES} bytes"),
+            TxError::NotYetAllowed => write!(f, "this network does not accept this kind of transaction yet"),
             TxError::TooLarge { size, max } => write!(f, "transaction is {size} bytes, limit is {max}"),
             TxError::FeeTooLow { fee, required } => write!(f, "fee {fee} is below the minimum {required}"),
             TxError::ZeroAmount => write!(f, "transfer amount must be positive"),
@@ -242,16 +247,18 @@ pub fn min_fee(params: &ChainParams, size: usize) -> u64 {
 /// All checks run before any change is made, so on error `state` is untouched.
 /// Cheap checks run before signature verification so that invalid
 /// transactions cost little to reject.
-pub fn apply_tx(state: &mut State, tx: &Tx, params: &ChainParams) -> Result<u64, TxError> {
-    apply(state, &tx.body, tx.auth_key.as_ref(), tx.encoded_len(), Some((&tx.signature, &tx.rotation_proof)), params)
+///
+/// `height` is that of the block the transaction is in, or would be in.
+pub fn apply_tx(state: &mut State, tx: &Tx, params: &ChainParams, height: u64) -> Result<u64, TxError> {
+    apply(state, &tx.body, tx.auth_key.as_ref(), tx.encoded_len(), Some((&tx.signature, &tx.rotation_proof)), params, height)
 }
 
 /// Applies a transaction whose signatures were checked when its block was
 /// accepted and have since been discarded. Every other rule is applied as
 /// for a full transaction; the caller must compare the resulting state with
 /// the one the block's header commits to.
-pub fn apply_stripped_tx(state: &mut State, tx: &StrippedTx, params: &ChainParams) -> Result<u64, TxError> {
-    apply(state, &tx.body, tx.auth_key.as_ref(), tx.size as usize, None, params)
+pub fn apply_stripped_tx(state: &mut State, tx: &StrippedTx, params: &ChainParams, height: u64) -> Result<u64, TxError> {
+    apply(state, &tx.body, tx.auth_key.as_ref(), tx.size as usize, None, params, height)
 }
 
 /// `signatures` is the transaction's signature and rotation proof, or `None`
@@ -259,13 +266,29 @@ pub fn apply_stripped_tx(state: &mut State, tx: &StrippedTx, params: &ChainParam
 fn apply(
     state: &mut State,
     body: &TxBody,
-    revealed_key: Option<&PublicKey>,
+    revealed_key: Option<&AccountKey>,
     size: usize,
     signatures: Option<(&[u8], &[u8])>,
     params: &ChainParams,
+    height: u64,
 ) -> Result<u64, TxError> {
     if body.chain_id != params.chain_id {
         return Err(TxError::WrongChain);
+    }
+    if let TxAction::Transfer { memo, .. } = &body.action {
+        if memo.len() > MAX_MEMO_BYTES {
+            return Err(TxError::MemoTooLong);
+        }
+        if !memo.is_empty() && !params.upgraded(height) {
+            return Err(TxError::NotYetAllowed);
+        }
+    }
+    let new_multi_key = match &body.action {
+        TxAction::RotateKey { new_key } => new_key.as_multi().is_some(),
+        TxAction::Transfer { .. } => false,
+    };
+    if (new_multi_key || revealed_key.is_some_and(|key| key.as_multi().is_some())) && !params.upgraded(height) {
+        return Err(TxError::NotYetAllowed);
     }
     if size > params.max_tx_bytes as usize {
         return Err(TxError::TooLarge { size, max: params.max_tx_bytes as usize });
@@ -300,7 +323,7 @@ fn apply(
 
     // Which key must have signed: the registered one, or, for a first
     // transaction, a revealed key that hashes to the address.
-    let auth_key: Arc<PublicKey> = match (&sender.key, revealed_key) {
+    let auth_key: Arc<AccountKey> = match (&sender.key, revealed_key) {
         (Some(registered), None) => registered.clone(),
         (Some(_), Some(_)) => return Err(TxError::UnexpectedKey),
         (None, None) => return Err(TxError::MissingKey),
@@ -321,7 +344,7 @@ fn apply(
 
     let signed = body.signing_bytes();
     if let Some((signature, _)) = signatures {
-        if !sig::verify(&auth_key, Domain::Transaction, &signed, signature) {
+        if !auth_key.verify(Domain::Transaction, &signed, signature) {
             return Err(TxError::BadSignature);
         }
     }
@@ -329,7 +352,7 @@ fn apply(
     let mut new_key = auth_key.clone();
     if let TxAction::RotateKey { new_key: rotated } = &body.action {
         if let Some((_, proof)) = signatures {
-            if !sig::verify(rotated, Domain::RotationProof, &signed, proof) {
+            if !rotated.verify(Domain::RotationProof, &signed, proof) {
                 return Err(TxError::BadRotationProof);
             }
         }
@@ -338,7 +361,7 @@ fn apply(
 
     // When sending to yourself the credit lands on the debited balance.
     let recipient_credit = match &body.action {
-        TxAction::Transfer { to, amount } => {
+        TxAction::Transfer { to, amount, .. } => {
             let base = if *to == body.from { sender.balance - (needed as u64) } else { state.account(to).balance };
             Some((*to, base.checked_add(*amount).ok_or(TxError::BalanceOverflow)?))
         }
@@ -438,7 +461,7 @@ mod tests {
         let supply = s.total_supply();
 
         let tx = Tx::transfer(p.chain_id, &sk, a, 0, FEE, b, 1_000, true).unwrap();
-        assert_eq!(apply_tx(&mut s, &tx, &p), Ok(FEE));
+        assert_eq!(apply_tx(&mut s, &tx, &p, 1), Ok(FEE));
         assert_eq!(s.account(&a).balance, 10_000_000 - FEE - 1_000);
         assert_eq!(s.account(&a).nonce, 1);
         assert!(s.account(&a).key.is_some());
@@ -446,15 +469,15 @@ mod tests {
         assert_eq!(s.total_supply() + u128::from(FEE), supply, "only the fee leaves the accounts");
 
         // Replaying the same transaction fails on the nonce.
-        assert_eq!(apply_tx(&mut s, &tx, &p), Err(TxError::BadNonce { expected: 1, got: 0 }));
+        assert_eq!(apply_tx(&mut s, &tx, &p, 1), Err(TxError::BadNonce { expected: 1, got: 0 }));
 
         // The second transaction must omit the key...
         let again = Tx::transfer(p.chain_id, &sk, a, 1, FEE, b, 1, true).unwrap();
-        assert_eq!(apply_tx(&mut s, &again, &p), Err(TxError::UnexpectedKey));
+        assert_eq!(apply_tx(&mut s, &again, &p, 1), Err(TxError::UnexpectedKey));
         // ...and is much smaller for it.
         let lean = Tx::transfer(p.chain_id, &sk, a, 1, FEE, b, 1, false).unwrap();
         assert!(lean.encoded_len() + 1900 < again.encoded_len());
-        assert_eq!(apply_tx(&mut s, &lean, &p), Ok(FEE));
+        assert_eq!(apply_tx(&mut s, &lean, &p, 1), Ok(FEE));
     }
 
     #[test]
@@ -472,7 +495,7 @@ mod tests {
         let good = Tx::transfer(p.chain_id, &sk, a, 0, FEE, b, 10, true).unwrap();
         let check = |tx: &Tx, expect: TxError| {
             let mut s = s0.clone();
-            assert_eq!(apply_tx(&mut s, tx, &p), Err(expect));
+            assert_eq!(apply_tx(&mut s, tx, &p, 1), Err(expect));
             assert_eq!(s.root_hash(), root);
         };
 
@@ -496,13 +519,13 @@ mod tests {
 
         // Someone else's key: does not hash to the sender address.
         let mut stolen = good.clone();
-        stolen.auth_key = Some(other_sk.public_key().unwrap());
+        stolen.auth_key = Some(other_sk.public_key().unwrap().into());
         stolen.signature = other_sk.sign(Domain::Transaction, stolen.body.signing_bytes()).unwrap();
         check(&stolen, TxError::KeyAddressMismatch);
 
         // Right key, signature over a different body.
         let mut forged = good.clone();
-        forged.body.action = TxAction::Transfer { to: b, amount: 11 };
+        forged.body.action = TxAction::Transfer { to: b, amount: 11, memo: Vec::new() };
         check(&forged, TxError::BadSignature);
 
         let mut corrupt = good.clone();
@@ -514,7 +537,7 @@ mod tests {
         check(&with_proof, TxError::UnexpectedRotationProof);
 
         let mut s = s0.clone();
-        assert!(apply_tx(&mut s, &good, &p).is_ok());
+        assert!(apply_tx(&mut s, &good, &p, 1).is_ok());
     }
 
     #[test]
@@ -522,7 +545,7 @@ mod tests {
         let p = params();
         let (mut s, sk, a) = funded(Scheme::MlDsa65, 1_000_000);
         let tx = Tx::transfer(p.chain_id, &sk, a, 0, FEE, a, 500_000, true).unwrap();
-        assert_eq!(apply_tx(&mut s, &tx, &p), Ok(FEE));
+        assert_eq!(apply_tx(&mut s, &tx, &p, 1), Ok(FEE));
         assert_eq!(s.account(&a).balance, 1_000_000 - FEE);
         assert_eq!(s.account(&a).nonce, 1);
         assert_eq!(s.len(), 1);
@@ -536,7 +559,7 @@ mod tests {
         s.set(b, Account { balance: u64::MAX - 5, nonce: 0, key: None });
         let root = s.root_hash();
         let tx = Tx::transfer(p.chain_id, &sk, a, 0, FEE, b, 6, true).unwrap();
-        assert_eq!(apply_tx(&mut s, &tx, &p), Err(TxError::BalanceOverflow));
+        assert_eq!(apply_tx(&mut s, &tx, &p, 1), Err(TxError::BalanceOverflow));
         assert_eq!(s.root_hash(), root);
     }
 
@@ -549,30 +572,30 @@ mod tests {
 
         // The first transaction can itself be a rotation.
         let rot = Tx::rotate_key(p.chain_id, &old, a, 0, 5_000_000, &new, true).unwrap();
-        assert_eq!(apply_tx(&mut s, &rot, &p), Ok(5_000_000));
-        assert_eq!(s.account(&a).key.as_ref().unwrap().scheme(), Scheme::SlhDsaShake192s);
+        assert_eq!(apply_tx(&mut s, &rot, &p, 1), Ok(5_000_000));
+        assert_eq!(s.account(&a).key.as_ref().unwrap().scheme(), Some(Scheme::SlhDsaShake192s));
 
         // The old key no longer works, even though the address still derives from it.
         let stale = Tx::transfer(p.chain_id, &old, a, 1, FEE, b, 1, false).unwrap();
-        assert_eq!(apply_tx(&mut s, &stale, &p), Err(TxError::BadSignature));
+        assert_eq!(apply_tx(&mut s, &stale, &p, 1), Err(TxError::BadSignature));
         let stale_reveal = Tx::transfer(p.chain_id, &old, a, 1, FEE, b, 1, true).unwrap();
-        assert_eq!(apply_tx(&mut s, &stale_reveal, &p), Err(TxError::UnexpectedKey));
+        assert_eq!(apply_tx(&mut s, &stale_reveal, &p, 1), Err(TxError::UnexpectedKey));
 
         // The new key does.
         let ok = Tx::transfer(p.chain_id, &new, a, 1, 2_000_000, b, 1, false).unwrap();
-        assert_eq!(apply_tx(&mut s, &ok, &p), Ok(2_000_000));
+        assert_eq!(apply_tx(&mut s, &ok, &p, 1), Ok(2_000_000));
 
         // A rotation whose proof was not made by the new key is rejected.
         let third = SecretKey::generate(Scheme::MlDsa87).unwrap();
         let mut bad = Tx::rotate_key(p.chain_id, &new, a, 2, 5_000_000, &third, false).unwrap();
         bad.rotation_proof = old.sign(Domain::RotationProof, bad.body.signing_bytes()).unwrap();
-        assert_eq!(apply_tx(&mut s, &bad, &p), Err(TxError::BadRotationProof));
+        assert_eq!(apply_tx(&mut s, &bad, &p, 1), Err(TxError::BadRotationProof));
         // The authorising signature cannot double as the proof (different domain).
         let mut reuse = Tx::rotate_key(p.chain_id, &new, a, 2, 5_000_000, &third, false).unwrap();
         reuse.rotation_proof = third.sign(Domain::Transaction, reuse.body.signing_bytes()).unwrap();
-        assert_eq!(apply_tx(&mut s, &reuse, &p), Err(TxError::BadRotationProof));
+        assert_eq!(apply_tx(&mut s, &reuse, &p, 1), Err(TxError::BadRotationProof));
 
         let same = Tx::rotate_key(p.chain_id, &new, a, 2, 5_000_000, &new, false).unwrap();
-        assert_eq!(apply_tx(&mut s, &same, &p), Err(TxError::RotationToSameKey));
+        assert_eq!(apply_tx(&mut s, &same, &p, 1), Err(TxError::RotationToSameKey));
     }
 }

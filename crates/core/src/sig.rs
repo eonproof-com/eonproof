@@ -38,6 +38,7 @@ pub enum CryptoError {
     BadKey,
     Rng,
     SigningFailed,
+    BadMultiKey,
 }
 
 impl fmt::Display for CryptoError {
@@ -48,6 +49,7 @@ impl fmt::Display for CryptoError {
             CryptoError::BadKey => "key was rejected",
             CryptoError::Rng => "system random number generator failed",
             CryptoError::SigningFailed => "signing failed",
+            CryptoError::BadMultiKey => "a multi-signature key needs 2 to 8 different keys and a threshold between 1 and their number",
         };
         f.write_str(s)
     }
@@ -278,6 +280,223 @@ fn slh_verify<P: ParameterSet>(pk: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     let Ok(vk) = slh_dsa::VerifyingKey::<P>::try_from(pk) else { return false };
     let Ok(sig) = slh_dsa::Signature::<P>::try_from(sig) else { return false };
     vk.try_verify_with_context(msg, &[], &sig).is_ok()
+}
+
+// ------------------------------------------------------ multi-signature keys
+
+/// Marks a multi-signature key where a single key has its scheme id.
+pub const MULTI_KEY_ID: u8 = 16;
+/// Most keys a multi-signature key may list.
+pub const MAX_MULTI_KEYS: usize = 8;
+/// Largest signature field of a transaction: `MAX_MULTI_KEYS` signatures of the largest scheme.
+pub const MAX_AUTH_LEN: usize = 1 + MAX_MULTI_KEYS * (1 + MAX_SIGNATURE_LEN);
+
+/// "Any `threshold` of these keys": an account controlled by several keys,
+/// which can be held by different people or kept in different places.
+///
+/// The keys are held in one fixed order (by scheme, then bytes), so the same
+/// set of keys and threshold always gives the same address, whatever order
+/// they were collected in. No key may appear twice.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct MultiKey {
+    threshold: u8,
+    keys: Vec<PublicKey>,
+}
+
+fn key_order(a: &PublicKey, b: &PublicKey) -> std::cmp::Ordering {
+    (a.scheme.id(), &a.bytes).cmp(&(b.scheme.id(), &b.bytes))
+}
+
+impl MultiKey {
+    pub fn new(threshold: usize, mut keys: Vec<PublicKey>) -> Result<MultiKey, CryptoError> {
+        keys.sort_by(key_order);
+        MultiKey::checked(threshold, keys)
+    }
+
+    /// `keys` must already be in order.
+    fn checked(threshold: usize, keys: Vec<PublicKey>) -> Result<MultiKey, CryptoError> {
+        let in_order = keys.windows(2).all(|pair| key_order(&pair[0], &pair[1]).is_lt());
+        if !(2..=MAX_MULTI_KEYS).contains(&keys.len()) || threshold == 0 || threshold > keys.len() || !in_order {
+            return Err(CryptoError::BadMultiKey);
+        }
+        Ok(MultiKey { threshold: threshold as u8, keys })
+    }
+
+    pub fn threshold(&self) -> usize {
+        usize::from(self.threshold)
+    }
+
+    pub fn keys(&self) -> &[PublicKey] {
+        &self.keys
+    }
+
+    /// Where `key` is in the list, which is how its signature is labelled.
+    pub fn position(&self, key: &PublicKey) -> Option<usize> {
+        self.keys.iter().position(|k| k == key)
+    }
+
+    fn body(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.u8(self.threshold).u8(self.keys.len() as u8);
+        for key in &self.keys {
+            key.encode(&mut w);
+        }
+        w.finish()
+    }
+
+    /// Puts signatures by some of the keys into the form a transaction
+    /// carries: how many, then each as its key's position followed by the
+    /// signature, in order of position. Exactly `threshold` are wanted.
+    pub fn join_signatures(&self, mut parts: Vec<(usize, Vec<u8>)>) -> Vec<u8> {
+        parts.sort_by_key(|(position, _)| *position);
+        let mut out = vec![parts.len() as u8];
+        for (position, signature) in parts {
+            out.push(position as u8);
+            out.extend_from_slice(&signature);
+        }
+        out
+    }
+
+    /// True if `sig` holds valid signatures by exactly `threshold` of the
+    /// keys. There is one way to write any given set of signatures: positions
+    /// strictly rising, nothing left over.
+    fn verify(&self, domain: Domain, payload: &[u8], sig: &[u8]) -> bool {
+        let Some((&count, mut rest)) = sig.split_first() else { return false };
+        if count != self.threshold {
+            return false;
+        }
+        // Find every signature's place before checking any: a malformed field costs nothing.
+        let mut parts = Vec::with_capacity(usize::from(count));
+        let mut next_position = 0usize;
+        for _ in 0..count {
+            let Some((&position, after)) = rest.split_first() else { return false };
+            let position = usize::from(position);
+            if position < next_position || position >= self.keys.len() {
+                return false;
+            }
+            let len = self.keys[position].scheme.signature_len();
+            if after.len() < len {
+                return false;
+            }
+            let (signature, after) = after.split_at(len);
+            parts.push((position, signature));
+            (next_position, rest) = (position + 1, after);
+        }
+        rest.is_empty() && parts.into_iter().all(|(position, signature)| verify(&self.keys[position], domain, payload, signature))
+    }
+}
+
+impl fmt::Debug for MultiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "MultiKey({} of {:?})", self.threshold, self.keys)
+    }
+}
+
+/// What controls an account: one key, or several with a threshold.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum AccountKey {
+    Single(PublicKey),
+    Multi(MultiKey),
+}
+
+impl From<PublicKey> for AccountKey {
+    fn from(key: PublicKey) -> AccountKey {
+        AccountKey::Single(key)
+    }
+}
+
+impl From<MultiKey> for AccountKey {
+    fn from(key: MultiKey) -> AccountKey {
+        AccountKey::Multi(key)
+    }
+}
+
+impl AccountKey {
+    /// The address this key controls when it is an account's first key.
+    pub fn address(&self) -> Address {
+        match self {
+            AccountKey::Single(key) => key.address(),
+            AccountKey::Multi(multi) => Address(tagged("eonproof/address", &[&[MULTI_KEY_ID], &multi.body()]).0),
+        }
+    }
+
+    /// Commitment to the key, used in the state tree.
+    pub fn digest(&self) -> Hash32 {
+        match self {
+            AccountKey::Single(key) => key.digest(),
+            AccountKey::Multi(multi) => tagged("eonproof/public-key", &[&[MULTI_KEY_ID], &multi.body()]),
+        }
+    }
+
+    /// A single key is written exactly as it was before multi-signature keys existed.
+    pub fn encode(&self, w: &mut Writer) {
+        match self {
+            AccountKey::Single(key) => key.encode(w),
+            AccountKey::Multi(multi) => {
+                w.u8(MULTI_KEY_ID).fixed(&multi.body());
+            }
+        }
+    }
+
+    pub fn decode(r: &mut Reader<'_>) -> Result<AccountKey, DecodeError> {
+        let id = r.u8()?;
+        if id != MULTI_KEY_ID {
+            let scheme = Scheme::from_id(id).ok_or(DecodeError::Invalid("unknown signature scheme"))?;
+            let bytes = r.take(scheme.public_key_len())?.to_vec();
+            return Ok(AccountKey::Single(PublicKey { scheme, bytes }));
+        }
+        let (threshold, count) = (usize::from(r.u8()?), usize::from(r.u8()?));
+        if count > MAX_MULTI_KEYS {
+            return Err(DecodeError::Invalid("too many keys in a multi-signature key"));
+        }
+        let keys = (0..count).map(|_| PublicKey::decode(r)).collect::<Result<Vec<_>, _>>()?;
+        MultiKey::checked(threshold, keys).map(AccountKey::Multi).map_err(|_| DecodeError::Invalid("malformed multi-signature key"))
+    }
+
+    pub fn encoded_len(&self) -> usize {
+        match self {
+            AccountKey::Single(key) => key.encoded_len(),
+            AccountKey::Multi(multi) => 3 + multi.keys.iter().map(PublicKey::encoded_len).sum::<usize>(),
+        }
+    }
+
+    /// The scheme of a single key; `None` for a multi-signature key.
+    pub fn scheme(&self) -> Option<Scheme> {
+        match self {
+            AccountKey::Single(key) => Some(key.scheme),
+            AccountKey::Multi(_) => None,
+        }
+    }
+
+    pub fn as_multi(&self) -> Option<&MultiKey> {
+        match self {
+            AccountKey::Single(_) => None,
+            AccountKey::Multi(multi) => Some(multi),
+        }
+    }
+
+    /// For showing to a person: the scheme's name, or "2-of-3 multi-signature".
+    pub fn describe(&self) -> String {
+        match self {
+            AccountKey::Single(key) => key.scheme.name().to_string(),
+            AccountKey::Multi(multi) => format!("{}-of-{} multi-signature", multi.threshold, multi.keys.len()),
+        }
+    }
+
+    /// Verifies `sig` over `(domain, payload)`: one signature for a single
+    /// key, `threshold` of them for a multi-signature key. Never panics.
+    pub fn verify(&self, domain: Domain, payload: impl AsRef<[u8]>, sig: &[u8]) -> bool {
+        match self {
+            AccountKey::Single(key) => verify(key, domain, payload, sig),
+            AccountKey::Multi(multi) => multi.verify(domain, payload.as_ref(), sig),
+        }
+    }
+}
+
+impl fmt::Debug for AccountKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AccountKey({}, {})", self.describe(), self.address())
+    }
 }
 
 // ---------------------------------------------------------------- secret keys

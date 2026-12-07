@@ -189,7 +189,7 @@ pub fn execute_block(
     let mut state = parent_state.clone();
     let mut reward = params.subsidy(height);
     for (index, tx) in txs.iter().enumerate() {
-        let fee = apply_tx(&mut state, tx, params).map_err(|error| BlockError::BadTx { index, error })?;
+        let fee = apply_tx(&mut state, tx, params, height).map_err(|error| BlockError::BadTx { index, error })?;
         reward = reward.checked_add(fee).ok_or(BlockError::RewardOverflow)?;
     }
     pay_reward(params, &mut state, height, miner, reward, matured_miner)?;
@@ -208,7 +208,7 @@ pub fn execute_stripped_block(
     let mut state = parent_state.clone();
     let mut reward = params.subsidy(height);
     for (index, tx) in txs.iter().enumerate() {
-        let fee = apply_stripped_tx(&mut state, tx, params).map_err(|error| BlockError::BadTx { index, error })?;
+        let fee = apply_stripped_tx(&mut state, tx, params, height).map_err(|error| BlockError::BadTx { index, error })?;
         reward = reward.checked_add(fee).ok_or(BlockError::RewardOverflow)?;
     }
     pay_reward(params, &mut state, height, miner, reward, matured_miner)?;

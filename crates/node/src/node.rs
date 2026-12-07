@@ -14,7 +14,7 @@ use eonproof_core::hash::Hash32;
 use eonproof_core::mempool::{Mempool, MempoolError};
 use eonproof_core::miner::build_template;
 use eonproof_core::params::ChainParams;
-use eonproof_core::sig::{Address, Scheme, SecretKey};
+use eonproof_core::sig::{AccountKey, Address, Scheme, SecretKey};
 use eonproof_core::state::TxError;
 use eonproof_core::tx::Tx;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -290,8 +290,11 @@ pub struct AccountInfo {
     pub nonce: u64,
     /// Nonce the next transaction should use, counting pending ones.
     pub next_nonce: u64,
-    /// Scheme of the registered key, if the account has sent a transaction.
+    /// Scheme of the registered key, if the account has sent a transaction
+    /// and is controlled by one key.
     pub key_scheme: Option<Scheme>,
+    /// The registered key itself, single or multi-signature.
+    pub key: Option<Arc<AccountKey>>,
     /// Commitment to the registered key (`PublicKey::digest`). Unlike the
     /// scheme, this tells two keys of the same scheme apart, so a wallet can
     /// tell which of its keys the account answers to.
@@ -623,6 +626,7 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
     }
 
     let mut mempool = Mempool::new(params.clone(), config.mempool_bytes);
+    mempool.set_next_height(chain.height() + 1);
     // Transactions that were pending when the node last stopped. Each is
     // checked again as if new; those mined or invalidated meanwhile drop out.
     if let Some(dir) = &config.data_dir {
@@ -1701,6 +1705,7 @@ impl Node {
 
     fn on_new_tip(&mut self, returned: Vec<Tx>) {
         self.rejected_txs.clear();
+        self.mempool.set_next_height(self.chain.height() + 1);
         self.mempool.revalidate(self.chain.tip_state(), returned);
         self.refresh_job();
     }
@@ -2252,7 +2257,8 @@ impl Node {
                     balance: account.balance,
                     nonce: account.nonce,
                     next_nonce: self.mempool.next_nonce(&addr, state),
-                    key_scheme: account.key.as_ref().map(|k| k.scheme()),
+                    key_scheme: account.key.as_ref().and_then(|k| k.scheme()),
+                    key: account.key.clone(),
                     key_digest: account.key.as_ref().map(|k| k.digest()),
                     key_known: account.key.is_some() || self.mempool.has_pending(&addr),
                 });

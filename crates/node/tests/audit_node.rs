@@ -1392,10 +1392,10 @@ fn never_mineable_rotation(params: &ChainParams, key: &SecretKey) -> Tx {
         from: public.address(),
         nonce: 0,
         fee: 10 * COIN,
-        action: TxAction::RotateKey { new_key: public.clone() },
+        action: TxAction::RotateKey { new_key: public.clone().into() },
     };
     let signature = key.sign(Domain::Transaction, body.signing_bytes()).unwrap();
-    Tx { body, auth_key: Some(public), signature, rotation_proof: Vec::new() }
+    Tx { body, auth_key: Some(public.into()), signature, rotation_proof: Vec::new() }
 }
 
 /// Sends `txs` as `NewTx` and returns how long the node's event loop took to work through them.
@@ -1415,7 +1415,7 @@ fn local_verify_cost(tx: &Tx, count: u32) -> Duration {
     let signed = tx.body.signing_bytes();
     let t = Instant::now();
     for _ in 0..count {
-        assert!(sig::verify(key, Domain::Transaction, &signed, &tx.signature));
+        assert!(key.verify(Domain::Transaction, &signed, &tx.signature));
     }
     t.elapsed()
 }
@@ -1455,7 +1455,7 @@ fn forged_transfer(params: &ChainParams, account: Address, n: u32) -> Tx {
         from: account,
         nonce: 1,
         fee: COIN,
-        action: TxAction::Transfer { to: Address([0x33; 32]), amount: 1 },
+        action: TxAction::Transfer { to: Address([0x33; 32]), amount: 1, memo: Vec::new() },
     };
     let mut signature = vec![0x5au8; Scheme::SlhDsaShake256s.signature_len()];
     signature[..4].copy_from_slice(&n.to_be_bytes());
@@ -1534,7 +1534,7 @@ fn regression_pointless_rotation_is_refused_before_any_signature_work() {
     let variants: Vec<Tx> = (0..count)
         .map(|i| {
             let mut v = forged_transfer(&params, account, i);
-            v.body.action = TxAction::RotateKey { new_key: key.public_key().unwrap() };
+            v.body.action = TxAction::RotateKey { new_key: key.public_key().unwrap().into() };
             v.rotation_proof = i.to_be_bytes().to_vec();
             v
         })
