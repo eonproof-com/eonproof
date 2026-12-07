@@ -2180,11 +2180,25 @@ impl Write for Distant {
 }
 
 fn try_distant_handshake(addr: SocketAddr, params: &ChainParams, delay: Duration) -> bool {
-    let Ok(stream) = TcpStream::connect(addr) else { return false };
+    let began = Instant::now();
+    match distant_handshake(addr, params, delay) {
+        Ok(()) => true,
+        Err(why) => {
+            // Shown only if the test fails: where an attempt was lost, and after how long.
+            println!("handshake with {addr} failed after {:?}: {why}", began.elapsed());
+            false
+        }
+    }
+}
+
+fn distant_handshake(addr: SocketAddr, params: &ChainParams, delay: Duration) -> Result<(), String> {
+    let stream = TcpStream::connect(addr).map_err(|e| format!("could not connect: {e}"))?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let id = SecretKey::generate(Scheme::MlDsa65).unwrap();
-    let Ok(read_half) = stream.try_clone() else { return false };
-    transport::handshake(read_half, Distant { inner: stream, delay }, Role::Initiator, &id, &genesis_hash(params)).is_ok()
+    let read_half = stream.try_clone().map_err(|e| format!("could not clone the stream: {e}"))?;
+    transport::handshake(read_half, Distant { inner: stream, delay }, Role::Initiator, &id, &genesis_hash(params))
+        .map(|_| ())
+        .map_err(|e| format!("the handshake did not complete: {e:?}"))
 }
 
 /// A background load generator: opens brief connections to `addr` as fast as
