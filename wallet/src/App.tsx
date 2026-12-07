@@ -168,6 +168,14 @@ export default function App() {
       {accounts && (
         <Accounts
           session={session}
+          balance={overview?.connected ? overview.balance : null}
+          onRemoved={() => {
+            wasOpen.current = false;
+            setAccounts(false);
+            setOverview(null);
+            setTab("home");
+            setSession(null);
+          }}
           onClose={() => setAccounts(false)}
           onSwitch={(next) => {
             // Another account: nothing shown for the last one may linger.

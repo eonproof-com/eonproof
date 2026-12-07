@@ -1,15 +1,28 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, message, shorten, type AccountEntry, type Session } from "../api";
+import { api, coins, message, shorten, TICKER, type AccountEntry, type Session } from "../api";
 import { Alert, Button, Field } from "../ui";
 
-type Doing = "list" | "add" | "find" | "rename";
+type Doing = "list" | "add" | "find" | "rename" | "remove";
 
 /**
  * The accounts of the open wallet's recovery phrase. They share the phrase
  * and the password, so with one open the others open at a click; a wallet
  * from another phrase has its own password and is opened from the lock screen.
  */
-export function Accounts({ session, onSwitch, onClose }: { session: Session; onSwitch: (next: Session) => void; onClose: () => void }) {
+export function Accounts({
+  session,
+  balance,
+  onSwitch,
+  onRemoved,
+  onClose,
+}: {
+  session: Session;
+  /** The open account's balance, if a node has answered. */
+  balance: string | null;
+  onSwitch: (next: Session) => void;
+  onRemoved: () => void;
+  onClose: () => void;
+}) {
   const [entries, setEntries] = useState<AccountEntry[] | null>(null);
   const [doing, setDoing] = useState<Doing>("list");
   const [name, setName] = useState("");
@@ -126,6 +139,15 @@ export function Accounts({ session, onSwitch, onClose }: { session: Session; onS
               >
                 Rename
               </Button>
+              <Button
+                variant="quiet"
+                onClick={() => {
+                  setNote(null);
+                  setDoing("remove");
+                }}
+              >
+                Remove
+              </Button>
               <Button variant="quiet" className="ml-auto" onClick={onClose}>
                 Close
               </Button>
@@ -211,6 +233,47 @@ export function Accounts({ session, onSwitch, onClose }: { session: Session; onS
             <div className="flex gap-2">
               <Button type="submit" disabled={busy || !name.trim() || name.trim() === session.name}>
                 Save name
+              </Button>
+              <Button type="button" variant="quiet" onClick={back} disabled={busy}>
+                Back
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {doing === "remove" && (
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              run(async () => {
+                await api.removeWallet(password);
+                onRemoved();
+              });
+            }}
+          >
+            <h2 className="font-display text-xl font-bold">Remove {session.name} from this computer</h2>
+            <p className="text-sm text-slate">
+              Its files are deleted from this computer. Nothing on the chain changes: the coins stay at the address
+              {balance !== null && Number(balance) > 0 ? (
+                <>
+                  , which holds{" "}
+                  <span className="font-semibold text-ink">
+                    {coins(balance)} {TICKER}
+                  </span>
+                </>
+              ) : null}
+              .
+            </p>
+            <Alert tone={session.has_phrase ? "caution" : "danger"}>
+              {session.has_phrase
+                ? "Afterwards only the 24-word recovery phrase brings this account back. Make sure you have it written down."
+                : "This wallet has no recovery phrase. Unless you have a copy of its files, removing it loses its coins for good."}
+            </Alert>
+            <Field label="This wallet's password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} error={problem} autoFocus />
+            <div className="flex gap-2">
+              <Button type="submit" variant="danger" disabled={busy || !password}>
+                {busy ? "Removing…" : "Remove from this computer"}
               </Button>
               <Button type="button" variant="quiet" onClick={back} disabled={busy}>
                 Back

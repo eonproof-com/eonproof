@@ -66,6 +66,12 @@ fn rename_wallet(app: State<'_, App>, name: String) -> Reply<Session> {
     rename_wallet_impl(&app, name)
 }
 
+/// Removes the open wallet from this computer, for its password.
+#[tauri::command(async)]
+fn remove_wallet(app: State<'_, App>, password: String) -> Reply<()> {
+    remove_wallet_impl(&app, password)
+}
+
 #[tauri::command]
 fn lock_wallet(app: State<'_, App>) -> Reply<()> {
     lock_wallet_impl(&app)
@@ -201,6 +207,7 @@ pub fn run() {
             add_account,
             find_accounts,
             rename_wallet,
+            remove_wallet,
             session,
             activity,
             get_settings,

@@ -1,9 +1,11 @@
 import type { Tab } from "../App";
 import { api, coins, group, shorten, TICKER, when, type HistoryTx, type Overview, type Session } from "../api";
-import { Alert, Button, Card, SchemeBadge } from "../ui";
+import { useEffect, useState } from "react";
+import { AddressBlock, Alert, Button, Card, CopyButton, SchemeBadge } from "../ui";
 
 export function Home({ session, overview, go }: { session: Session; overview: Overview | null; go: (tab: Tab) => void }) {
   const offline = overview !== null && !overview.connected;
+  const [shown, setShown] = useState<HistoryTx | null>(null);
 
   return (
     <div className="space-y-6">
@@ -91,12 +93,13 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
           <Card>
             <ul className="divide-y divide-line">
               {overview.history.map((tx) => (
-                <Row key={tx.id} tx={tx} me={session.address} site={overview.explorer_site} />
+                <Row key={tx.id} tx={tx} me={session.address} onOpen={() => setShown(tx)} />
               ))}
             </ul>
           </Card>
         )}
       </section>
+      {shown && <Payment tx={shown} me={session.address} site={overview?.explorer_site ?? null} tip={overview?.connected ? overview.height : null} onClose={() => setShown(null)} />}
     </div>
   );
 }
@@ -149,7 +152,8 @@ function ExplorerLink({
   );
 }
 
-function Row({ tx, me, site }: { tx: HistoryTx; me: string; site: string | null }) {
+/** What a past transaction was, from this account's side. */
+function describe(tx: HistoryTx, me: string): { title: string; detail: string; amount: string | null; sent: boolean } {
   const sent = tx.from === me;
   const toSelf = sent && tx.to === me;
   let title: string;
@@ -170,29 +174,99 @@ function Row({ tx, me, site }: { tx: HistoryTx; me: string; site: string | null 
     detail = `From ${shorten(tx.from, 12, 8)}`;
     amount = `+${coins(tx.amount_coins ?? "0")}`;
   }
+  return { title, detail, amount, sent };
+}
+
+function Row({ tx, me, onOpen }: { tx: HistoryTx; me: string; onOpen: () => void }) {
+  const { title, detail, amount, sent } = describe(tx, me);
   return (
-    <li className="flex items-center justify-between gap-4 px-4 py-3">
-      <div className="min-w-0">
-        <div className="font-semibold">{title}</div>
-        <div className="truncate font-mono text-xs text-slate">{detail}</div>
-        {tx.type === "transfer" && tx.memo && <div className="truncate text-xs text-slate">Memo: {tx.memo}</div>}
-      </div>
-      <div className="shrink-0 text-right">
-        {amount && (
-          <div className={`font-mono text-sm font-semibold tabular-nums ${sent ? "" : "text-verdigris"}`}>
-            {amount} <span className="font-sans text-xs font-normal text-slate">{TICKER}</span>
-          </div>
-        )}
-        <div className="text-xs text-slate">
-          {when(tx.timestamp)} · block {group(tx.block_height)}
-          {sent && ` · fee ${tx.fee_coins}`}
+    <li>
+      <button type="button" onClick={onOpen} className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left hover:bg-tint/50">
+        <div className="min-w-0">
+          <div className="font-semibold">{title}</div>
+          <div className="truncate font-mono text-xs text-slate">{detail}</div>
+          {tx.type === "transfer" && tx.memo && <div className="truncate text-xs text-slate">Memo: {tx.memo}</div>}
         </div>
-        {site && (
-          <ExplorerLink what="tx" id={tx.id} site={site} className="text-xs">
-            Details
-          </ExplorerLink>
-        )}
-      </div>
+        <div className="shrink-0 text-right">
+          {amount && (
+            <div className={`font-mono text-sm font-semibold tabular-nums ${sent ? "" : "text-verdigris"}`}>
+              {amount} <span className="font-sans text-xs font-normal text-slate">{TICKER}</span>
+            </div>
+          )}
+          <div className="text-xs text-slate">
+            {when(tx.timestamp)} · block {group(tx.block_height)}
+            {sent && ` · fee ${tx.fee_coins}`}
+          </div>
+        </div>
+      </button>
     </li>
+  );
+}
+
+/** Everything the wallet knows about one past transaction. */
+function Payment({ tx, me, site, tip, onClose }: { tx: HistoryTx; me: string; site: string | null; tip: number | null; onClose: () => void }) {
+  const { title, amount, sent } = describe(tx, me);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [onClose]);
+  const confirmations = tip !== null && tip >= tx.block_height ? tip - tx.block_height + 1 : null;
+  const line = (label: string, value: React.ReactNode) => (
+    <div className="grid grid-cols-[7rem_1fr] gap-3 py-2.5">
+      <dt className="text-sm text-slate">{label}</dt>
+      <dd className="min-w-0 text-sm">{value}</dd>
+    </div>
+  );
+  return (
+    <div className="fixed inset-0 z-20 flex items-start justify-center overflow-y-auto bg-ink/40 p-6 pt-16" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div role="dialog" aria-modal="true" aria-label={title} className="w-full max-w-lg rounded-xl border border-line bg-card p-6 shadow-xl">
+        <h2 className="font-display text-xl font-bold">{title}</h2>
+        {amount && (
+          <p className={`selectable mt-1 font-display text-3xl font-extrabold tabular-nums ${sent ? "" : "text-verdigris"}`}>
+            {amount} <span className="text-base font-semibold text-slate">{TICKER}</span>
+          </p>
+        )}
+        <dl className="mt-4 divide-y divide-line border-y border-line">
+          {line("When", new Date(tx.timestamp * 1000).toLocaleString())}
+          {line(
+            "Block",
+            <>
+              {group(tx.block_height)}
+              {confirmations !== null && (
+                <span className="text-slate">
+                  {" "}
+                  · {group(confirmations)} {confirmations === 1 ? "confirmation" : "confirmations"}
+                </span>
+              )}
+            </>,
+          )}
+          {line("From", <AddressBlock address={tx.from} size="text-xs" />)}
+          {tx.to && line("To", <AddressBlock address={tx.to} size="text-xs" />)}
+          {tx.type === "rotate_key" && line("New key", tx.new_scheme ?? "")}
+          {line(
+            "Fee",
+            <span className="selectable tabular-nums">
+              {tx.fee_coins} {TICKER}
+              {!sent && <span className="text-slate"> · paid by the sender</span>}
+            </span>,
+          )}
+          {tx.type === "transfer" && tx.memo && line("Memo", <span className="selectable break-words">{tx.memo}</span>)}
+          {line("Transaction", <span className="selectable break-all font-mono text-xs">{tx.id}</span>)}
+        </dl>
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <CopyButton text={tx.id} label="Copy transaction id" />
+          {tx.type === "transfer" && <CopyButton text={sent ? (tx.to ?? "") : tx.from} label={sent ? "Copy recipient" : "Copy sender"} />}
+          {site && (
+            <ExplorerLink what="tx" id={tx.id} site={site}>
+              View in explorer
+            </ExplorerLink>
+          )}
+          <Button variant="quiet" className="ml-auto" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }

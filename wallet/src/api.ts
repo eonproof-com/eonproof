@@ -130,6 +130,8 @@ export const api = {
   /** Looks on the chain for accounts of the open wallet's phrase not yet on this computer; returns the names added. */
   findAccounts: (password: string) => invoke<string[]>("find_accounts", { password }),
   renameWallet: (name: string) => invoke<Session>("rename_wallet", { name }),
+  /** Removes the open wallet's files from this computer and locks. */
+  removeWallet: (password: string) => invoke<void>("remove_wallet", { password }),
   session: () => invoke<Session | null>("session"),
   activity: () => invoke<void>("activity"),
   getSettings: () => invoke<Settings>("get_settings"),
