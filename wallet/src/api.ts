@@ -6,6 +6,8 @@ export type SchemeInfo = { name: string; note: string; recommended: boolean };
 export type WalletEntry = { name: string; address: string; scheme: string };
 export type Session = { name: string; address: string; scheme: string; has_phrase: boolean; locks_in_secs: number };
 export type Candidate = { scheme: string; address: string; balance: string | null; used: boolean; recommended: boolean };
+/** An official network this version of the wallet knows. */
+export type NetworkChoice = { name: string; title: string; test: boolean; current: boolean };
 export type Settings = {
   node: string;
   explorer: string;
@@ -112,6 +114,8 @@ export const api = {
   startMining: (cpu: boolean, gpu: boolean, threads: number) => invoke<void>("start_mining", { cpu, gpu, threads }),
   stopMining: () => invoke<void>("stop_mining"),
   forgetNetwork: () => invoke<Settings>("forget_network"),
+  listNetworks: () => invoke<NetworkChoice[]>("list_networks"),
+  switchNetwork: (name: string) => invoke<Settings>("switch_network", { name }),
   checkAddress: (address: string) => invoke<boolean>("check_address", { address }),
   overview: () => invoke<Overview>("overview"),
   quotePayment: (to: string, amount: string) => invoke<Quote>("quote_payment", { to, amount }),

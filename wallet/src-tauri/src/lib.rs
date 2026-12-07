@@ -765,6 +765,62 @@ fn forget_network_impl(app: &App) -> Reply<Settings> {
     Ok(settings)
 }
 
+/// A network this build knows, for the chooser in Settings.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct NetworkChoice {
+    /// What `switch_network` takes.
+    name: &'static str,
+    title: &'static str,
+    /// True when this network's coins are worth nothing.
+    test: bool,
+    /// True for the network this wallet is on.
+    current: bool,
+}
+
+fn identity_of(known: &networks::Known) -> Reply<Network> {
+    let chain_id = known.spec().to_params()?.chain_id;
+    Ok(Network { genesis: known.genesis(), chain_id })
+}
+
+/// The official networks, and which one this wallet is on. A wallet that has
+/// not chosen yet is on the first, which is where its built-in node starts.
+fn networks_impl(app: &App) -> Reply<Vec<NetworkChoice>> {
+    let inner = app.lock()?;
+    let pinned = inner.settings.network.clone();
+    let mut choices = Vec::new();
+    for (i, known) in networks::KNOWN.iter().enumerate() {
+        let current = match &pinned {
+            Some(pinned) => *pinned == identity_of(known)?,
+            None => i == 0 && inner.settings.builtin_node,
+        };
+        choices.push(NetworkChoice { name: known.name, title: known.title, test: known.test, current });
+    }
+    Ok(choices)
+}
+
+/// Moves the wallet to another official network. The keys and the wallet file
+/// are the same on every network; balances, history and the copy of the chain
+/// are each network's own. Mining stops, and the built-in node, if it is on,
+/// is started again on the new network.
+fn switch_network_impl(app: &App, name: &str) -> Reply<Settings> {
+    let known = networks::by_name(name)?;
+    let wanted = identity_of(known)?;
+    if app.lock()?.settings.network.as_ref() == Some(&wanted) {
+        return Ok(app.lock()?.settings.clone());
+    }
+    // Nothing of the old network may still be running when the wallet starts signing for the new one.
+    stop_builtin(app);
+    let settings = {
+        let mut inner = app.lock()?;
+        let settings = Settings { network: Some(wanted.clone()), ..inner.settings.clone() };
+        app.save_settings(&settings)?;
+        inner.settings = settings.clone();
+        settings
+    };
+    start_builtin(app);
+    Ok(settings)
+}
+
 /// Says whether text is a well-formed address (prefix, length and checksum).
 #[tauri::command]
 fn check_address(address: String) -> bool {
@@ -1321,6 +1377,21 @@ fn forget_network(app: State<'_, App>) -> Reply<Settings> {
     forget_network_impl(&app)
 }
 
+#[tauri::command]
+fn list_networks(app: State<'_, App>) -> Reply<Vec<NetworkChoice>> {
+    networks_impl(&app)
+}
+
+#[tauri::command(async)]
+fn switch_network(app: State<'_, App>, name: String) -> Reply<Settings> {
+    let settings = switch_network_impl(&app, &name)?;
+    // Addresses are written the new network's way at once, not only when its node answers.
+    if let Some(network) = &settings.network {
+        show_addresses_for(&network.genesis, network.chain_id, None);
+    }
+    Ok(settings)
+}
+
 #[tauri::command(async)]
 fn overview(app: State<'_, App>) -> Reply<Overview> {
     overview_impl(&app)
@@ -1395,6 +1466,8 @@ pub fn run() {
             start_mining,
             stop_mining,
             forget_network,
+            list_networks,
+            switch_network,
             check_address,
             overview,
             quote_payment,

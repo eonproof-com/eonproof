@@ -590,3 +590,29 @@ fn explorer_links_go_only_to_the_networks_own_explorer() {
     app.lock().unwrap().settings.network = Some(Network { genesis: "00".repeat(32), chain_id: 7 });
     assert!(explorer_page(&app, "block", "5").unwrap_err().contains("no public explorer"));
 }
+
+#[test]
+fn the_wallet_lists_the_official_networks_and_moves_between_them() {
+    let app = temp_app("networks");
+    let testnet = networks::by_name("testnet").unwrap();
+    let choices = networks_impl(&app).unwrap();
+    assert_eq!(choices.len(), networks::KNOWN.len());
+    assert!(choices.iter().all(|c| !c.current), "a wallet using its own node has not chosen until it reaches one");
+    assert!(switch_network_impl(&app, "no-such-network").is_err());
+
+    // A wallet that was on some other network is moved, and the choice is saved.
+    app.lock().unwrap().settings.network = Some(Network { genesis: "00".repeat(32), chain_id: 7 });
+    let settings = switch_network_impl(&app, "testnet").unwrap();
+    assert_eq!(settings.network, Some(identity_of(testnet).unwrap()));
+    assert!(networks_impl(&app).unwrap().iter().any(|c| c.name == "testnet" && c.current && c.test));
+    let on_disk: Settings = serde_json::from_str(&std::fs::read_to_string(app.dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(on_disk.network, settings.network);
+    // The built-in node was off and stays off; choosing the same network again changes nothing.
+    assert!(matches!(app.lock().unwrap().builtin, BuiltIn::Off));
+    assert_eq!(switch_network_impl(&app, "testnet").unwrap().network, settings.network);
+
+    // A new wallet with the built-in node is on the first network before anything is remembered.
+    let fresh = temp_app("networks-fresh");
+    fresh.lock().unwrap().settings.builtin_node = true;
+    assert!(networks_impl(&fresh).unwrap()[0].current);
+}

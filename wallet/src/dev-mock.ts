@@ -39,6 +39,9 @@ mockIPC((command, args) => {
       return open ? session : null;
     case "activity":
       return null;
+    case "list_networks":
+      return [{ name: "testnet", title: "Testnet", test: true, current: true }];
+    case "switch_network":
     case "get_settings":
     case "set_settings":
     case "forget_network":

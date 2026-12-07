@@ -5,6 +5,7 @@ import {
   shorten,
   TICKER,
   type KeyChangeQuote,
+  type NetworkChoice,
   type Overview,
   type SchemeInfo,
   type Sent,
@@ -23,6 +24,10 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [networks, setNetworks] = useState<NetworkChoice[]>([]);
+  const [moveTo, setMoveTo] = useState<NetworkChoice | null>(null);
+  const [moving, setMoving] = useState(false);
+  const [networkError, setNetworkError] = useState<string | null>(null);
 
   const load = (s: Settings) => {
     setSettings(s);
@@ -34,7 +39,24 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
   useEffect(() => {
     api.getSettings().then(load);
     api.walletFolder().then(setFolder);
+    api.listNetworks().then(setNetworks);
   }, []);
+
+  const switchNetwork = async () => {
+    if (!moveTo) return;
+    setMoving(true);
+    setNetworkError(null);
+    try {
+      load(await api.switchNetwork(moveTo.name));
+      setNetworks(await api.listNetworks());
+      setMoveTo(null);
+      onChanged();
+    } catch (e) {
+      setNetworkError(message(e));
+    } finally {
+      setMoving(false);
+    }
+  };
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -51,6 +73,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
 
   const reset = async () => {
     load(await api.forgetNetwork());
+    setNetworks(await api.listNetworks());
     setConfirmReset(false);
     onChanged();
   };
@@ -125,6 +148,45 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
       <section className="space-y-3">
         <h2 className="font-display text-lg font-bold">Network</h2>
         <Card className="space-y-4 p-6 text-sm">
+          <div className="space-y-2">
+            {networks.map((n) => (
+              <div key={n.name} className="flex items-center justify-between gap-4 rounded-lg border border-ink/10 px-4 py-3">
+                <div>
+                  <p className="font-semibold">{n.title}</p>
+                  <p className="text-slate">{n.test ? "For trying things out. Its coins have no value." : "The real network."}</p>
+                </div>
+                {n.current ? (
+                  <span className="text-slate">In use</span>
+                ) : (
+                  <Button variant="quiet" onClick={() => setMoveTo(n)}>
+                    Switch to {n.title}
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+          {networks.length === 1 && (
+            <p className="text-slate">Other official networks appear here when a version of the wallet that knows them is installed.</p>
+          )}
+          {moveTo && (
+            <div className="space-y-3">
+              <Alert tone="caution">
+                Your addresses and keys stay the same. Balances and history are separate on each network, and mining stops.
+                {settings.builtin_node
+                  ? ` The built-in node will download ${moveTo.title} before balances show.`
+                  : ` The node you connect to must be on ${moveTo.title}.`}
+              </Alert>
+              <div className="flex gap-3">
+                <Button onClick={switchNetwork} disabled={moving}>
+                  {moving ? "Switching…" : `Switch to ${moveTo.title}`}
+                </Button>
+                <Button variant="quiet" onClick={() => setMoveTo(null)} disabled={moving}>
+                  Stay
+                </Button>
+              </div>
+            </div>
+          )}
+          {networkError && <Alert tone="danger">{networkError}</Alert>}
           {settings.builtin_node ? (
             <>
               <p className="text-base font-semibold">
