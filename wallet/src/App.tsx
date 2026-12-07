@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, group, VERSION, type Overview, type Session } from "./api";
 import { Button, Wordmark } from "./ui";
+import { Accounts } from "./views/Accounts";
 import { Gate } from "./views/Gate";
 import { Home } from "./views/Home";
 import { Receive } from "./views/Receive";
@@ -23,6 +24,7 @@ export default function App() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [tab, setTab] = useState<Tab>("home");
   const [autoLocked, setAutoLocked] = useState(false);
+  const [accounts, setAccounts] = useState(false);
   const wasOpen = useRef(false);
   // True while a new wallet's recovery phrase is being written down: the
   // wallet is already open underneath, but the window must stay on that step.
@@ -43,6 +45,7 @@ export default function App() {
       const current = await api.session().catch(() => null);
       if (!current && wasOpen.current) {
         setAutoLocked(true);
+        setAccounts(false);
         setOverview(null);
         setTab("home");
       }
@@ -106,6 +109,7 @@ export default function App() {
   const lock = async () => {
     await api.lock().catch(() => {});
     wasOpen.current = false;
+    setAccounts(false);
     setOverview(null);
     setTab("home");
     setSession(null);
@@ -135,7 +139,16 @@ export default function App() {
               {overview.network}
             </span>
           )}
-          <span className="text-sm text-slate">{session.name}</span>
+          <button
+            onClick={() => setAccounts(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-sm font-semibold hover:border-slate"
+            title="Accounts"
+          >
+            {session.name}
+            <span aria-hidden className="text-xs text-slate">
+              ▾
+            </span>
+          </button>
           <Button variant="quiet" onClick={lock}>
             Lock
           </Button>
@@ -151,6 +164,22 @@ export default function App() {
           {tab === "settings" && <SettingsView session={session} overview={overview} onChanged={refresh} />}
         </div>
       </main>
+
+      {accounts && (
+        <Accounts
+          session={session}
+          onClose={() => setAccounts(false)}
+          onSwitch={(next) => {
+            // Another account: nothing shown for the last one may linger.
+            if (next.address !== session.address) {
+              setOverview(null);
+              setTab("home");
+              setAccounts(false);
+            }
+            setSession(next);
+          }}
+        />
+      )}
 
       <footer className="border-t border-line bg-card">
         <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-x-4 px-6 py-2 text-xs text-slate">

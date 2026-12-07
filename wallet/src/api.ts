@@ -3,8 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 /** Typed access to the wallet's Rust side. Keys never cross this boundary. */
 
 export type SchemeInfo = { name: string; note: string; recommended: boolean };
-export type WalletEntry = { name: string; address: string; scheme: string };
-export type Session = { name: string; address: string; scheme: string; has_phrase: boolean; locks_in_secs: number };
+export type WalletEntry = { name: string; address: string; scheme: string; account: number };
+/** A wallet on this computer, seen from the open one: `same_phrase` ones open without a password. */
+export type AccountEntry = WalletEntry & { current: boolean; same_phrase: boolean };
+export type Session = { name: string; address: string; scheme: string; has_phrase: boolean; locks_in_secs: number; account: number };
 /** This build's version, as shown to the user. */
 export const VERSION: string = __APP_VERSION__;
 
@@ -118,6 +120,12 @@ export const api = {
     invoke<Session>("create_wallet", { name, password, scheme }),
   unlock: (name: string, password: string) => invoke<Session>("unlock", { name, password }),
   lock: () => invoke<void>("lock_wallet"),
+  accounts: () => invoke<AccountEntry[]>("accounts"),
+  switchAccount: (name: string) => invoke<Session>("switch_account", { name }),
+  addAccount: (name: string, password: string) => invoke<Session>("add_account", { name, password }),
+  /** Looks on the chain for accounts of the open wallet's phrase not yet on this computer; returns the names added. */
+  findAccounts: (password: string) => invoke<string[]>("find_accounts", { password }),
+  renameWallet: (name: string) => invoke<Session>("rename_wallet", { name }),
   session: () => invoke<Session | null>("session"),
   activity: () => invoke<void>("activity"),
   getSettings: () => invoke<Settings>("get_settings"),

@@ -41,6 +41,31 @@ fn unlock(app: State<'_, App>, name: String, password: String) -> Reply<Session>
     unlock_impl(&app, name, password)
 }
 
+#[tauri::command(async)]
+fn accounts(app: State<'_, App>) -> Reply<Vec<AccountEntry>> {
+    accounts_impl(&app)
+}
+
+#[tauri::command(async)]
+fn switch_account(app: State<'_, App>, name: String) -> Reply<Session> {
+    switch_account_impl(&app, name)
+}
+
+#[tauri::command(async)]
+fn add_account(app: State<'_, App>, name: String, password: String) -> Reply<Session> {
+    add_account_impl(&app, name, password)
+}
+
+#[tauri::command(async)]
+fn find_accounts(app: State<'_, App>, password: String) -> Reply<Vec<String>> {
+    find_accounts_impl(&app, password)
+}
+
+#[tauri::command(async)]
+fn rename_wallet(app: State<'_, App>, name: String) -> Reply<Session> {
+    rename_wallet_impl(&app, name)
+}
+
 #[tauri::command]
 fn lock_wallet(app: State<'_, App>) -> Reply<()> {
     lock_wallet_impl(&app)
@@ -165,6 +190,11 @@ pub fn run() {
             create_wallet,
             unlock,
             lock_wallet,
+            accounts,
+            switch_account,
+            add_account,
+            find_accounts,
+            rename_wallet,
             session,
             activity,
             get_settings,

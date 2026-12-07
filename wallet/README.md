@@ -83,9 +83,9 @@ is not lost; adding accounts until its number is reached brings it back. On
 disk each account is a wallet of its own, and its seed file records which
 account of the phrase it is; that number is bound into the file's encryption.
 
-The library has the commands (`accounts`, `add_account`, `switch_account`,
-`find_accounts`); this desktop interface does not show them yet, and lists
-each account as a separate wallet that opens with the password.
+The wallet's name in the top bar opens the list of accounts: switch, add
+one, look for accounts made elsewhere, or rename. On the lock screen each
+account is listed as a wallet and opens with the password.
 
 On disk a wallet is `<name>.wallet.json` (the first key), `<name>.seed.json`
 (the phrase's secret) and one `<name>.keyN.wallet.json` per change of key, all
