@@ -7,6 +7,15 @@ const address = "ep7e247687124bcb5716653ecb3e9ebd309eca146fec7ab7ebab3775946d197
 const friend = "epa6e88fad1968dee8870a8a0d5629b0200c07ecaa5d15584fcde185d30bdfbbc5de7b30b0";
 let open = false;
 let mining: { cpu: boolean; gpu: boolean; threads: number; since: number } | null = null;
+const holder = (i: number, signed: number) => ({ position: i + 1, scheme: "hybrid-ed25519-ml-dsa-65", digest: `${"abcdef"[i] ?? "9"}4`.repeat(32), mine: i === 1, signed: i < signed });
+const sharedAccount = { name: "Treasury", address: "ep" + "5c".repeat(36), threshold: 2, holders: [0, 1, 2].map((i) => holder(i, 0)), keys: ["a", "b", "c"].map((k) => `hybrid-ed25519-ml-dsa-65:${k.repeat(40)}`), mine: true };
+let shared = [sharedAccount];
+const request = (signed: number, to: string, amount: string, memo: string) => ({
+  text: JSON.stringify({ format: "eonproof-transaction-to-sign-1", signed, to, amount, memo }),
+  kind: "payment", from: sharedAccount.address, from_name: "Treasury", to, amount, memo: memo || null, new_key: null,
+  fee: "0.00014102", number: 0, needed: 2, signed, holders: [1, 0, 2].map((i, n) => ({ ...holder(i, 0), position: n + 1, signed: n < signed })),
+  proofs_missing: 0, can_sign: signed < 2 && signed !== 1 ? true : signed === 0, complete: signed >= 2,
+});
 const session = { name: "Main", address, scheme: "hybrid-ed25519-ml-dsa-65", has_phrase: true, locks_in_secs: 600 };
 const phrase =
   "void come effort suffer camp survey warrior heavy shoot primary clutch crush open amazing screen patrol group space point ten exist slush involve unfold";
@@ -41,6 +50,35 @@ mockIPC((command, args) => {
       if (a.password !== "demo") throw "That password does not open this wallet. Nothing was removed.";
       open = false;
       return null;
+    case "my_public_key":
+      return "hybrid-ed25519-ml-dsa-65:" + "3f9a".repeat(990);
+    case "shared_preview":
+    case "shared_add": {
+      const keys = (args as { keys: string[] }).keys;
+      if (keys.length < 2) throw `A shared account has 2 to 8 keys; this has ${keys.length}.`;
+      const made = { ...sharedAccount, name: a.name ?? "", threshold: Number((args as { threshold: number }).threshold), holders: keys.map((_, i) => holder(i, 0)) };
+      if (command === "shared_add") shared = [made];
+      return made;
+    }
+    case "shared_list":
+      return shared;
+    case "shared_remove":
+      shared = [];
+      return null;
+    case "shared_status":
+      return { balance: "420.5", pending: 0, opens_at: 5000, height: 48211 };
+    case "shared_prepare":
+      return request(0, a.to, a.amount, a.memo);
+    case "request_view":
+      if (!a.text.trim().startsWith("{")) throw "This is not a transaction to sign. Paste the whole text, from the first { to the last }.";
+      return request(1, friend, "25", "rent");
+    case "request_sign": {
+      if (a.password !== "demo") throw "That password does not open this wallet. Nothing was signed.";
+      const before = JSON.parse(a.text) as { signed: number; to: string; amount: string; memo: string };
+      return request(before.signed + 1, before.to, before.amount, before.memo);
+    }
+    case "request_send":
+      return { outcome: "sent", id: "c7".repeat(32), message: null };
     case "session":
       return open ? session : null;
     case "activity":

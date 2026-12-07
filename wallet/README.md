@@ -109,6 +109,34 @@ keeps working while the change waits for a block, and a change that never
 reached the network can be finished later with the key already saved. A copy
 of the wallet on another computer follows the change by itself.
 
+## Shared accounts
+
+The Shared screen is for an account that any k of n keys control (2 to 8
+keys): no one holder can move its coins alone, and losing one key does not
+lose the account. Nothing about it is secret and no server is involved.
+
+- Each holder gives the others this wallet's public key, shown on that
+  screen. It can make a shared account and do nothing else.
+- Each enters the same keys and the same number in their own wallet. The
+  keys and the number alone give the address, in whatever order they were
+  entered, so every holder sees the same one and should compare it before
+  any coins are sent there.
+- A payment is prepared by one holder as a block of text and passed to the
+  others by any means. A holder pastes it in, sees what it does (read out of
+  the bytes that will be signed, never from a description beside them), and
+  signs for the wallet's password. Whoever holds it once enough have signed
+  sends it.
+
+The text is the same format the command-line tool reads and writes
+(`eonproof prepare`, `sign`, `submit`), so a holder can use either, or keep
+a key on a machine that is never connected. A prepared transaction carries
+the account's next number: it stops being valid if the account sends
+anything else first. The wallet keeps only the list of shared accounts
+(`shared.json`: names, keys and numbers); a wallet moved to another computer
+sets them up again from the keys. Moving an existing account to shared keys
+is done with the command-line tool for now; this screen will sign such a
+change if a holder is handed one.
+
 ## Platforms
 
 One codebase builds for macOS, Windows and Linux; CI builds and tests all
@@ -118,8 +146,8 @@ Android from the same code; that is not set up yet.
 ## Not built yet
 
 Importing a wallet file through the interface (copy it into the wallet folder
-shown in Settings instead), an address book, hardware-key support, signed
-installers, and a mobile build.
+shown in Settings instead), an address book, hardware-key support, and signed
+installers.
 
 ## Run and build
 

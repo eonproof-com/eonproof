@@ -57,6 +57,16 @@ pub fn call(app: &App, command: &str, args: &Value) -> Reply<Value> {
             let servers = args["servers"].as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
             answer(set_light_servers_impl(app, servers))
         }
+        "my_public_key" => answer(my_public_key_impl(app)),
+        "shared_preview" => answer(shared_preview_impl(app, args["threshold"].as_u64().unwrap_or(0) as usize, strings(args, "keys"))),
+        "shared_add" => answer(shared_add_impl(app, text(args, "name")?, args["threshold"].as_u64().unwrap_or(0) as usize, strings(args, "keys"))),
+        "shared_list" => answer(shared_list_impl(app)),
+        "shared_remove" => answer(shared_remove_impl(app, text(args, "name")?)),
+        "shared_status" => answer(shared_status_impl(app, text(args, "name")?)),
+        "shared_prepare" => answer(shared_prepare_impl(app, text(args, "name")?, text(args, "to")?, text(args, "amount")?, optional(args, "memo"))),
+        "request_view" => answer(request_view_impl(app, text(args, "text")?)),
+        "request_sign" => answer(request_sign_impl(app, text(args, "text")?, text(args, "password")?)),
+        "request_send" => answer(request_send_impl(app, text(args, "text")?)),
         "list_networks" => answer(networks_impl(app)),
         "switch_network" => answer(switch_network(app, &text(args, "name")?)),
         "forget_network" => answer(forget_network_impl(app)),
@@ -91,4 +101,9 @@ pub fn call_text(app: &App, command: &str, args: &str) -> String {
         Err(problem) => json!({ "error": problem }),
     }
     .to_string()
+}
+
+/// A list of text under `name`; anything else in it is left out.
+fn strings(args: &Value, name: &str) -> Vec<String> {
+    args[name].as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }

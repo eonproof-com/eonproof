@@ -1015,3 +1015,90 @@ fn light_servers_are_checked_and_kept() {
     assert!(set_light_servers_impl(&app, Vec::new()).unwrap().light_servers.is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_shared_account_pays_once_enough_of_its_holders_have_signed() {
+    let scheme = "hybrid-ed25519-ml-dsa-65";
+    let apps: Vec<App> = ["shared-a", "shared-b", "shared-c"].iter().map(|name| temp_app(name)).collect();
+    for app in &apps {
+        create_wallet_impl(app, "Main".into(), PASSWORD.into(), scheme.into()).unwrap();
+    }
+    let keys: Vec<String> = apps.iter().map(|app| my_public_key_impl(app).unwrap()).collect();
+    let (a, b, c) = (&apps[0], &apps[1], &apps[2]);
+
+    // Any holder can work out the address, in whatever order the keys were collected.
+    let preview = shared_preview_impl(a, 2, keys.clone()).unwrap();
+    assert_eq!((preview.threshold, preview.holders.len()), (2, 3));
+    assert_eq!(preview.holders.iter().filter(|h| h.mine).count(), 1);
+    let reversed: Vec<String> = keys.iter().rev().cloned().collect();
+    for (app, order) in [(a, keys.clone()), (b, reversed.clone()), (c, keys.clone())] {
+        assert_eq!(shared_add_impl(app, "Treasury".into(), 2, order).unwrap().address, preview.address);
+    }
+    // Bad sets are refused, and so is saving an account this wallet has no key of.
+    assert!(shared_preview_impl(a, 2, vec![keys[0].clone()]).unwrap_err().contains("2 to 8"));
+    assert!(shared_preview_impl(a, 4, keys.clone()).unwrap_err().contains("1 to 3"));
+    assert!(shared_preview_impl(a, 2, vec![keys[0].clone(), keys[0].clone()]).unwrap_err().contains("same as an earlier one"));
+    assert!(shared_preview_impl(a, 2, vec![keys[0].clone(), "nonsense".into()]).unwrap_err().contains("Key 2"));
+    assert!(shared_add_impl(a, "Treasury".into(), 2, keys[..2].to_vec()).unwrap_err().contains("already a shared account"));
+    assert!(shared_add_impl(a, "Again".into(), 2, reversed).unwrap_err().contains("already saved"));
+    assert!(shared_add_impl(a, "Theirs".into(), 2, keys[1..].to_vec()).unwrap_err().contains("None of these keys"));
+    assert_eq!(shared_list_impl(a).unwrap().len(), 1);
+
+    let shared = Address::parse(&preview.address).unwrap();
+    let node = start_node(909_031, vec![(shared, 50 * COIN)]);
+    let friend = Address([0x42; 32]);
+    // Before a wallet has seen its network it cannot tell which one a transaction is for.
+    for app in &apps {
+        set_settings_impl(app, node.rpc.to_string(), String::new(), false, false).unwrap();
+    }
+    assert_eq!(shared_status_impl(a, "Treasury".into()).unwrap().balance, "50");
+    assert!(shared_prepare_impl(a, "Treasury".into(), friend.to_string(), "500".into(), String::new()).unwrap_err().contains("Not enough funds"));
+
+    let prepared = shared_prepare_impl(a, "Treasury".into(), friend.to_string(), "5".into(), "rent".into()).unwrap();
+    assert_eq!((prepared.kind, prepared.needed, prepared.signed, prepared.complete, prepared.can_sign), ("payment", 2, 0, false, true));
+    assert_eq!((prepared.to.as_deref(), prepared.amount.as_deref(), prepared.memo.as_deref()), (Some(friend.to_string().as_str()), Some("5"), Some("rent")));
+    assert_eq!(prepared.from_name.as_deref(), Some("Treasury"));
+    assert!(request_send_impl(a, prepared.text.clone()).unwrap_err().contains("Not ready"));
+
+    // B has not spoken to the node yet, so it knows no network and signs nothing.
+    assert!(request_view_impl(b, prepared.text.clone()).unwrap_err().contains("not connected to a network"));
+    overview_impl(b).unwrap();
+    overview_impl(c).unwrap();
+
+    assert!(request_sign_impl(a, prepared.text.clone(), "not the password".into()).unwrap_err().contains("Nothing was signed"));
+    let once = request_sign_impl(a, prepared.text.clone(), PASSWORD.into()).unwrap();
+    assert_eq!((once.signed, once.complete, once.can_sign), (1, false, false));
+    assert!(request_sign_impl(a, once.text.clone(), PASSWORD.into()).unwrap_err().contains("already signed"));
+
+    // What B is shown comes from the bytes to be signed.
+    let seen = request_view_impl(b, once.text.clone()).unwrap();
+    assert_eq!((seen.to.as_deref(), seen.amount.as_deref(), seen.signed, seen.can_sign), (Some(friend.to_string().as_str()), Some("5"), 1, true));
+    let twice = request_sign_impl(b, once.text.clone(), PASSWORD.into()).unwrap();
+    assert_eq!((twice.signed, twice.complete, twice.can_sign), (2, true, false));
+    assert!(request_view_impl(c, "not a request".into()).unwrap_err().contains("not a transaction to sign"));
+    // A changed amount no longer matches the signatures.
+    let body = eonproof_core::tx::TxBody { fee: 1, ..serde_json::from_str::<eonproof::offline::Request>(&twice.text).unwrap().parts().unwrap().0 };
+    let mut forged: eonproof::offline::Request = serde_json::from_str(&twice.text).unwrap();
+    forged.body = { let mut w = eonproof_core::codec::Writer::new(); body.encode(&mut w); eonproof_core::codec::to_hex(&w.finish()) };
+    assert!(request_send_impl(c, serde_json::to_string(&forged).unwrap()).unwrap_err().contains("Not ready"));
+
+    // Any holder, signer or not, can send it once it is complete.
+    let sent = request_send_impl(c, twice.text.clone()).unwrap();
+    assert_eq!(sent.outcome, "sent");
+    wait_for("the shared payment to confirm", || node.handle.account(friend).unwrap().balance == 5 * COIN);
+    wait_for("the shared account to show it", || shared_status_impl(a, "Treasury".into()).is_ok_and(|s| s.pending == 0 && s.balance != "50"));
+    assert!(request_send_impl(c, twice.text).unwrap_err().contains("can no longer be used"));
+
+    // The account's keys are on the chain now, so the next payment is smaller.
+    let next = shared_prepare_impl(b, "Treasury".into(), friend.to_string(), "1".into(), String::new()).unwrap();
+    assert!(parse_coins(&next.fee).unwrap() < parse_coins(&prepared.fee).unwrap());
+    assert_eq!(next.number, 1);
+
+    shared_remove_impl(a, "Treasury".into()).unwrap();
+    assert!(shared_list_impl(a).unwrap().is_empty());
+    assert!(shared_remove_impl(a, "Treasury".into()).is_err());
+    node.handle.stop();
+    for app in &apps {
+        let _ = std::fs::remove_dir_all(&app.dir);
+    }
+}

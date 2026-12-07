@@ -103,6 +103,58 @@ fn set_light_servers(app: State<'_, App>, servers: Vec<String>) -> Reply<Setting
     set_light_servers_impl(&app, servers)
 }
 
+// Shared accounts: see `eonproof_wallet_core::shared`.
+
+#[tauri::command]
+fn my_public_key(app: State<'_, App>) -> Reply<String> {
+    my_public_key_impl(&app)
+}
+
+#[tauri::command]
+fn shared_preview(app: State<'_, App>, threshold: usize, keys: Vec<String>) -> Reply<SharedAccount> {
+    shared_preview_impl(&app, threshold, keys)
+}
+
+#[tauri::command]
+fn shared_add(app: State<'_, App>, name: String, threshold: usize, keys: Vec<String>) -> Reply<SharedAccount> {
+    shared_add_impl(&app, name, threshold, keys)
+}
+
+#[tauri::command]
+fn shared_list(app: State<'_, App>) -> Reply<Vec<SharedAccount>> {
+    shared_list_impl(&app)
+}
+
+#[tauri::command]
+fn shared_remove(app: State<'_, App>, name: String) -> Reply<()> {
+    shared_remove_impl(&app, name)
+}
+
+#[tauri::command(async)]
+fn shared_status(app: State<'_, App>, name: String) -> Reply<SharedStatus> {
+    shared_status_impl(&app, name)
+}
+
+#[tauri::command(async)]
+fn shared_prepare(app: State<'_, App>, name: String, to: String, amount: String, memo: Option<String>) -> Reply<RequestView> {
+    shared_prepare_impl(&app, name, to, amount, memo.unwrap_or_default())
+}
+
+#[tauri::command]
+fn request_view(app: State<'_, App>, text: String) -> Reply<RequestView> {
+    request_view_impl(&app, text)
+}
+
+#[tauri::command(async)]
+fn request_sign(app: State<'_, App>, text: String, password: String) -> Reply<RequestView> {
+    request_sign_impl(&app, text, password)
+}
+
+#[tauri::command(async)]
+fn request_send(app: State<'_, App>, text: String) -> Reply<Sent> {
+    request_send_impl(&app, text)
+}
+
 /// Opens a page of the public explorer in the computer's web browser.
 #[tauri::command]
 fn open_explorer(app: State<'_, App>, what: String, id: String) -> Reply<()> {
@@ -213,6 +265,16 @@ pub fn run() {
             get_settings,
             set_settings,
             set_light_servers,
+            my_public_key,
+            shared_preview,
+            shared_add,
+            shared_list,
+            shared_remove,
+            shared_status,
+            shared_prepare,
+            request_view,
+            request_sign,
+            request_send,
             open_explorer,
             mining_status,
             start_mining,

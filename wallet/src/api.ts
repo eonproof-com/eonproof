@@ -114,6 +114,35 @@ export type KeyChangeQuote = {
   resumes: boolean;
 };
 
+/** One holder of a shared account. */
+export type Holder = { position: number; scheme: string; digest: string; mine: boolean; signed: boolean };
+
+/** An account that any `threshold` of its holders control. */
+export type SharedAccount = { name: string; address: string; threshold: number; holders: Holder[]; keys: string[]; mine: boolean };
+
+export type SharedStatus = { balance: string; pending: number; opens_at: number; height: number };
+
+/** A transaction waiting for signatures, as read from the bytes to be signed. */
+export type SigningRequest = {
+  /** The request itself: the text to pass on. */
+  text: string;
+  kind: "payment" | "key_change";
+  from: string;
+  from_name: string | null;
+  to: string | null;
+  amount: string | null;
+  memo: string | null;
+  new_key: string | null;
+  fee: string;
+  number: number;
+  needed: number;
+  signed: number;
+  holders: Holder[];
+  proofs_missing: number;
+  can_sign: boolean;
+  complete: boolean;
+};
+
 export type Sent = { outcome: "sent" | "unknown"; id: string; message: string | null };
 
 export const api = {
@@ -138,6 +167,16 @@ export const api = {
   setSettings: (node: string, explorer: string, builtinNode: boolean, light: boolean) =>
     invoke<Settings>("set_settings", { node, explorer, builtinNode, light }),
   setLightServers: (servers: string[]) => invoke<Settings>("set_light_servers", { servers }),
+  myPublicKey: () => invoke<string>("my_public_key"),
+  sharedPreview: (threshold: number, keys: string[]) => invoke<SharedAccount>("shared_preview", { threshold, keys }),
+  sharedAdd: (name: string, threshold: number, keys: string[]) => invoke<SharedAccount>("shared_add", { name, threshold, keys }),
+  sharedList: () => invoke<SharedAccount[]>("shared_list"),
+  sharedRemove: (name: string) => invoke<void>("shared_remove", { name }),
+  sharedStatus: (name: string) => invoke<SharedStatus>("shared_status", { name }),
+  sharedPrepare: (name: string, to: string, amount: string, memo: string) => invoke<SigningRequest>("shared_prepare", { name, to, amount, memo }),
+  requestView: (text: string) => invoke<SigningRequest>("request_view", { text }),
+  requestSign: (text: string, password: string) => invoke<SigningRequest>("request_sign", { text, password }),
+  requestSend: (text: string) => invoke<Sent>("request_send", { text }),
   openExplorer: (what: "address" | "tx" | "block", id: string) => invoke<void>("open_explorer", { what, id }),
   miningStatus: () => invoke<MiningStatus>("mining_status"),
   startMining: (cpu: boolean, gpu: boolean, threads: number) => invoke<void>("start_mining", { cpu, gpu, threads }),

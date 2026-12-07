@@ -8,13 +8,15 @@ import { Receive } from "./views/Receive";
 import { Send } from "./views/Send";
 import { Mine, MiningNote } from "./views/Mine";
 import { SettingsView } from "./views/Settings";
+import { Shared } from "./views/Shared";
 
-type Tab = "home" | "send" | "receive" | "mine" | "settings";
+type Tab = "home" | "send" | "receive" | "shared" | "mine" | "settings";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "home", label: "Balance" },
   { id: "send", label: "Send" },
   { id: "receive", label: "Receive" },
+  { id: "shared", label: "Shared" },
   { id: "mine", label: "Mine" },
   { id: "settings", label: "Settings" },
 ];
@@ -118,15 +120,15 @@ export default function App() {
   return (
     <div className="flex h-full flex-col">
       <header className="border-b border-line bg-card">
-        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-x-6 gap-y-2 px-6 py-3">
+        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-x-3 gap-y-2 px-6 py-3">
           <Wordmark />
-          <nav className="flex flex-1 gap-1" aria-label="Sections">
+          <nav className="flex flex-1 gap-0.5" aria-label="Sections">
             {TABS.map((item) => (
               <button
                 key={item.id}
                 onClick={() => setTab(item.id)}
                 aria-current={tab === item.id ? "page" : undefined}
-                className={`rounded-lg px-3 py-2 text-sm font-semibold ${
+                className={`rounded-lg px-2 py-2 text-sm font-semibold ${
                   tab === item.id ? "bg-tint text-verdigris" : "text-slate hover:text-ink"
                 }`}
               >
@@ -149,7 +151,7 @@ export default function App() {
               ▾
             </span>
           </button>
-          <Button variant="quiet" onClick={lock}>
+          <Button variant="quiet" className="px-3" onClick={lock}>
             Lock
           </Button>
         </div>
@@ -160,6 +162,7 @@ export default function App() {
           {tab === "home" && <Home session={session} overview={overview} go={setTab} />}
           {tab === "send" && <Send overview={overview} onSent={refresh} go={setTab} />}
           {tab === "receive" && <Receive session={session} />}
+          {tab === "shared" && <Shared key={session.address} overview={overview} />}
           {tab === "mine" && <Mine overview={overview} />}
           {tab === "settings" && <SettingsView session={session} overview={overview} onChanged={refresh} />}
         </div>
