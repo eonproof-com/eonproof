@@ -748,3 +748,36 @@ fn a_wallet_opened_for_light_mode_only_cannot_be_talked_out_of_it() {
     assert!(start_mining_impl(&app, true, false, 1).is_err());
     stop_builtin(&app);
 }
+
+#[test]
+fn the_wallet_can_be_driven_by_command_name_and_json() {
+    use crate::dispatch::{call, call_text};
+    use serde_json::json;
+    let app = temp_app("dispatch");
+    let created = call(&app, "create_wallet", &json!({ "name": "phone", "password": PASSWORD, "scheme": "ml-dsa-65" })).unwrap();
+    let address = created["address"].as_str().unwrap().to_string();
+    assert_eq!(call(&app, "check_address", &json!({ "address": address })).unwrap(), true);
+    assert_eq!(call(&app, "list_wallets", &json!({})).unwrap().as_array().unwrap().len(), 1);
+    let me = Address::parse(&address).unwrap();
+    let node = start_node(909_041, vec![(me, 50 * COIN)]);
+    call(&app, "set_settings", &json!({ "node": node.rpc.to_string(), "builtinNode": false })).unwrap();
+    let friend = Address([0x47; 32]).to_string();
+    let quote = call(&app, "quote_payment", &json!({ "to": friend, "amount": "3", "memo": "by name" })).unwrap();
+    let sent = call(&app, "send_payment", &json!({ "to": friend, "amount": "3", "memo": "by name", "fee": quote["fee"] })).unwrap();
+    assert_eq!(sent["outcome"], "sent");
+    wait_for("the payment", || node.handle.account(Address([0x47; 32])).unwrap().balance == 3 * COIN);
+    assert_eq!(call(&app, "overview", &json!({})).unwrap()["connected"], true);
+
+    // Locked, nothing that needs the key works; and nothing unknown or malformed is quietly accepted.
+    call(&app, "lock_wallet", &json!({})).unwrap();
+    assert!(call(&app, "quote_payment", &json!({ "to": friend, "amount": "1" })).is_err());
+    assert!(call(&app, "unlock", &json!({ "name": "phone", "password": "not the password" })).is_err());
+    assert!(call(&app, "unlock", &json!({ "name": "phone" })).unwrap_err().contains("'password' is missing"));
+    assert!(call(&app, "drain_wallet", &json!({})).unwrap_err().contains("no command"));
+    let as_text: serde_json::Value = serde_json::from_str(&call_text(&app, "session", "")).unwrap();
+    assert!(as_text["ok"].is_null() && as_text.get("error").is_none());
+    assert!(call_text(&app, "session", "{not json").contains("not valid JSON"));
+    // The password never comes back in an answer.
+    assert!(!created.to_string().contains(PASSWORD) && !sent.to_string().contains(PASSWORD));
+    node.handle.stop();
+}

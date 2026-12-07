@@ -12,6 +12,7 @@
 //! Wallet files are the same password-encrypted format the command-line tool
 //! uses, so a file made by either opens in the other.
 
+pub mod dispatch;
 pub mod light;
 pub mod mining;
 

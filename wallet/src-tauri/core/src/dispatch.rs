@@ -1,0 +1,84 @@
+//! The wallet by name: one function that takes a command and its arguments
+//! as JSON and answers in JSON.
+//!
+//! A shell that cannot call Rust functions directly (a phone app written in
+//! another language, say) passes text across its boundary and gets text
+//! back. The commands and their arguments are the ones the desktop wallet's
+//! interface uses, so an interface written for one shell works on another.
+
+use crate::*;
+use serde_json::{Value, json};
+
+fn text(args: &Value, name: &str) -> Reply<String> {
+    args[name].as_str().map(str::to_string).ok_or_else(|| format!("'{name}' is missing"))
+}
+
+/// A text argument that may be left out.
+fn optional(args: &Value, name: &str) -> String {
+    args[name].as_str().unwrap_or_default().to_string()
+}
+
+fn answer<T: serde::Serialize>(value: Reply<T>) -> Reply<Value> {
+    serde_json::to_value(value?).map_err(|e| e.to_string())
+}
+
+/// Runs one command. An unknown command is an error, never a no-op.
+pub fn call(app: &App, command: &str, args: &Value) -> Reply<Value> {
+    match command {
+        "schemes" => answer(Ok(schemes())),
+        "list_wallets" => answer(list_wallets_impl(app)),
+        "wallet_folder" => Ok(json!(wallet_folder(app))),
+        "check_address" => Ok(json!(check_address(text(args, "address")?))),
+        "create_wallet" => answer(create_wallet_impl(app, text(args, "name")?, text(args, "password")?, text(args, "scheme")?)),
+        "recovery_candidates" => answer(recovery_candidates_impl(app, text(args, "phrase")?)),
+        "recover_wallet" => {
+            answer(recover_wallet_impl(app, text(args, "name")?, text(args, "phrase")?, text(args, "password")?, text(args, "scheme")?))
+        }
+        "reveal_phrase" => answer(reveal_phrase_impl(app, text(args, "password")?)),
+        "unlock" => answer(unlock_impl(app, text(args, "name")?, text(args, "password")?)),
+        "lock_wallet" => answer(lock_wallet_impl(app)),
+        "session" => answer(session_impl(app)),
+        "activity" => answer(activity_impl(app)),
+        "get_settings" => answer(get_settings_impl(app)),
+        "set_settings" => answer(set_settings_impl(
+            app,
+            text(args, "node")?,
+            optional(args, "explorer"),
+            args["builtinNode"].as_bool().unwrap_or(true),
+            args["light"].as_bool().unwrap_or(false),
+        )),
+        "list_networks" => answer(networks_impl(app)),
+        "switch_network" => answer(switch_network(app, &text(args, "name")?)),
+        "forget_network" => answer(forget_network_impl(app)),
+        "overview" => answer(overview_impl(app)),
+        "quote_payment" => answer(quote_payment_with(app, &text(args, "to")?, &text(args, "amount")?, &optional(args, "memo"))),
+        "send_payment" => {
+            answer(send_payment_with(app, &text(args, "to")?, &text(args, "amount")?, &optional(args, "memo"), &text(args, "fee")?))
+        }
+        "quote_key_change" => answer(quote_key_change_impl(app, text(args, "scheme")?)),
+        "change_key" => answer(change_key_impl(app, text(args, "scheme")?, text(args, "password")?, text(args, "fee")?)),
+        "explorer_page" => answer(explorer_page(app, &text(args, "what")?, &text(args, "id")?)),
+        "mining_status" => answer(mining_status_impl(app)),
+        "start_mining" => answer(start_mining_impl(
+            app,
+            args["cpu"].as_bool().unwrap_or(false),
+            args["gpu"].as_bool().unwrap_or(false),
+            args["threads"].as_u64().unwrap_or(0) as usize,
+        )),
+        "stop_mining" => answer(stop_mining_impl(app)),
+        _ => Err(format!("There is no command '{command}'.")),
+    }
+}
+
+/// The same, text in and text out: `{"ok": ...}` or `{"error": "..."}`.
+/// Arguments that are not JSON are an error like any other.
+pub fn call_text(app: &App, command: &str, args: &str) -> String {
+    let outcome = serde_json::from_str::<Value>(if args.trim().is_empty() { "{}" } else { args })
+        .map_err(|_| "The arguments are not valid JSON.".to_string())
+        .and_then(|args| call(app, command, &args));
+    match outcome {
+        Ok(value) => json!({ "ok": value }),
+        Err(problem) => json!({ "error": problem }),
+    }
+    .to_string()
+}
