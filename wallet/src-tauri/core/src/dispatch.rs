@@ -37,6 +37,8 @@ pub fn call(app: &App, command: &str, args: &Value) -> Reply<Value> {
         "reveal_phrase" => answer(reveal_phrase_impl(app, text(args, "password")?)),
         "unlock" => answer(unlock_impl(app, text(args, "name")?, text(args, "password")?)),
         "lock_wallet" => answer(lock_wallet_impl(app)),
+        "rename_wallet" => answer(rename_wallet_impl(app, text(args, "name")?)),
+        "remove_wallet" => answer(remove_wallet_impl(app, text(args, "password")?)),
         "session" => answer(session_impl(app)),
         "activity" => answer(activity_impl(app)),
         "get_settings" => answer(get_settings_impl(app)),

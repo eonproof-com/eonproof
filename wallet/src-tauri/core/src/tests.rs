@@ -781,3 +781,41 @@ fn the_wallet_can_be_driven_by_command_name_and_json() {
     assert!(!created.to_string().contains(PASSWORD) && !sent.to_string().contains(PASSWORD));
     node.handle.stop();
 }
+
+#[test]
+fn a_wallet_can_be_renamed_and_removed_only_while_open_and_with_its_password() {
+    use crate::dispatch::call;
+    use serde_json::json;
+    let app = temp_app("rename-remove");
+    let created = create_wallet_impl(&app, "first".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    create_wallet_impl(&app, "other".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    unlock_impl(&app, "first".into(), PASSWORD.into()).unwrap();
+    let phrase = reveal_phrase_impl(&app, PASSWORD.into()).unwrap();
+
+    // A taken name, or one that could be a path, is refused and nothing moves.
+    assert!(call(&app, "rename_wallet", &json!({ "name": "other" })).unwrap_err().contains("already exists"));
+    assert!(call(&app, "rename_wallet", &json!({ "name": "../escape" })).is_err());
+    let renamed = call(&app, "rename_wallet", &json!({ "name": "savings" })).unwrap();
+    assert_eq!(renamed["name"], "savings");
+    assert_eq!(renamed["address"], created.address.as_str());
+    let names: Vec<String> = list_wallets_impl(&app).unwrap().into_iter().map(|w| w.name).collect();
+    assert!(names.contains(&"savings".to_string()) && !names.contains(&"first".to_string()), "{names:?}");
+    // The recovery phrase came along, and the new name opens with the same password.
+    assert_eq!(reveal_phrase_impl(&app, PASSWORD.into()).unwrap(), phrase);
+    lock_wallet_impl(&app).unwrap();
+    assert!(unlock_impl(&app, "first".into(), PASSWORD.into()).is_err());
+
+    // Locked, nothing can be renamed or removed.
+    assert!(call(&app, "rename_wallet", &json!({ "name": "x" })).is_err());
+    assert!(call(&app, "remove_wallet", &json!({ "password": PASSWORD })).is_err());
+    unlock_impl(&app, "savings".into(), PASSWORD.into()).unwrap();
+    assert!(call(&app, "remove_wallet", &json!({ "password": "not the password" })).unwrap_err().contains("does not open"));
+    assert!(session_impl(&app).unwrap().is_some(), "a wrong password leaves the wallet open and in place");
+    call(&app, "remove_wallet", &json!({ "password": PASSWORD })).unwrap();
+    assert!(session_impl(&app).unwrap().is_none());
+    let left: Vec<String> = std::fs::read_dir(app.wallets_dir()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(left.iter().all(|f| f.starts_with("other.")), "only the other wallet's files remain: {left:?}");
+    // The phrase still restores it.
+    let back = recover_wallet_impl(&app, "again".into(), phrase, PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    assert_eq!(back.address, created.address);
+}

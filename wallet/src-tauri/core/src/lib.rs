@@ -534,6 +534,67 @@ pub fn unlock_impl(app: &App, name: String, password: String) -> Reply<Session> 
     Ok(session)
 }
 
+/// Every file of wallet `name`: its first key, its recovery phrase if it has one, and any later keys.
+fn files_of(app: &App, name: &str) -> Reply<Vec<PathBuf>> {
+    let mut files = vec![app.wallet_path(name)?];
+    let seed = app.seed_path(name)?;
+    if seed.exists() {
+        files.push(seed);
+    }
+    files.extend(app.later_key_files(name).into_iter().map(|(_, path)| path));
+    Ok(files)
+}
+
+/// Gives the open wallet another name. Only its files' names change; the
+/// address, keys and password stay as they are.
+pub fn rename_wallet_impl(app: &App, new_name: String) -> Reply<Session> {
+    let mut inner = app.lock()?;
+    let old = inner.unlocked()?.name.clone();
+    if new_name == old {
+        return Ok(inner.unlocked()?.session());
+    }
+    if app.wallet_path(&new_name)?.exists() || app.seed_path(&new_name)?.exists() || !app.later_key_files(&new_name).is_empty() {
+        return Err(format!("A wallet named \"{new_name}\" already exists."));
+    }
+    let mut moves = Vec::new();
+    for from in files_of(app, &old)? {
+        let file = from.file_name().and_then(|f| f.to_str()).ok_or("a wallet file has an unreadable name")?;
+        let rest = file.strip_prefix(old.as_str()).ok_or("a wallet file has an unexpected name")?;
+        let to = from.with_file_name(format!("{new_name}{rest}"));
+        moves.push((from, to));
+    }
+    // All of the files or none: a wallet separated from one of its keys could not spend.
+    for (done, (from, to)) in moves.iter().enumerate() {
+        if let Err(e) = std::fs::rename(from, to) {
+            for (from, to) in moves[..done].iter().rev() {
+                let _ = std::fs::rename(to, from);
+            }
+            return Err(format!("The wallet could not be renamed: {e}"));
+        }
+    }
+    let unlocked = inner.unlocked()?;
+    unlocked.name = new_name;
+    unlocked.last_activity = Instant::now();
+    Ok(unlocked.session())
+}
+
+/// Removes the open wallet's files from this device and locks. Asks for the
+/// password again: afterwards only the recovery phrase (or a copy of the
+/// files) can bring the wallet back. Nothing on the chain changes.
+pub fn remove_wallet_impl(app: &App, password: String) -> Reply<()> {
+    let password = Zeroizing::new(password);
+    let mut inner = app.lock()?;
+    let name = inner.unlocked()?.name.clone();
+    app.open_keys(&name, &password)?;
+    let files = files_of(app, &name)?;
+    inner.unlocked = None;
+    // The first key last: while it is there the wallet is still listed, so a failure part-way can be seen and retried.
+    for path in files.iter().rev() {
+        std::fs::remove_file(path).map_err(|e| format!("The wallet could not be removed completely ({}): {e}", path.display()))?;
+    }
+    Ok(())
+}
+
 pub fn lock_wallet_impl(app: &App) -> Reply<()> {
     app.lock()?.unlocked = None;
     Ok(())
