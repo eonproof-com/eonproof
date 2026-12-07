@@ -21,6 +21,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
   const [explorer, setExplorer] = useState("");
   const [builtin, setBuiltin] = useState(true);
   const [light, setLight] = useState(false);
+  const [servers, setServers] = useState("");
   const [folder, setFolder] = useState("");
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,6 +37,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
     setExplorer(s.explorer);
     setBuiltin(s.builtin_node);
     setLight(s.light);
+    setServers(s.light_servers.join(" "));
   };
 
   useEffect(() => {
@@ -65,7 +67,8 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
     setError(null);
     setSaved(false);
     try {
-      load(await api.setSettings(node, explorer, builtin, light));
+      await api.setSettings(node, explorer, builtin, light);
+      load(await api.setLightServers(servers.split(/[\s,]+/).filter(Boolean)));
       setSaved(true);
       onChanged();
     } catch (e) {
@@ -132,6 +135,16 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
                   people's payments as a full node does, it cannot mine, and mining rewards still maturing are not
                   shown. The server sees which addresses you ask about, which the built-in node tells nobody.
                 </p>
+                {light && (
+                  <Field
+                    label="Servers of your choice (optional)"
+                    mono
+                    value={servers}
+                    onChange={(e) => setServers(e.target.value)}
+                    placeholder="https://…"
+                    hint="Leave empty to ask this network's public server. To ask others instead, such as a node you run, give their web addresses separated by spaces. Each is the explorer interface of a full node, reached over HTTPS. With several, the wallet keeps working while any one of them answers."
+                  />
+                )}
               </div>
             )}
             {!builtin && (

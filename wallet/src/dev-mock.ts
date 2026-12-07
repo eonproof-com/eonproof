@@ -45,7 +45,7 @@ mockIPC((command, args) => {
     case "get_settings":
     case "set_settings":
     case "forget_network":
-      return { node: "127.0.0.1:8645", explorer: "127.0.0.1:8646", builtin_node: true, light: false, network: { genesis: "5e97806f55486abe09a441561d70948b4d818c7d4992ff619cb19057c32fea7e", chain_id: 2005440426 } };
+      return { node: "127.0.0.1:8645", explorer: "127.0.0.1:8646", builtin_node: true, light: false, light_servers: [], network: { genesis: "5e97806f55486abe09a441561d70948b4d818c7d4992ff619cb19057c32fea7e", chain_id: 2005440426 } };
     case "start_mining":
       mining = { cpu: Boolean(args && (args as Record<string, unknown>).cpu), gpu: Boolean(args && (args as Record<string, unknown>).gpu), threads: Number((args as Record<string, unknown>).threads), since: Date.now() };
       return null;

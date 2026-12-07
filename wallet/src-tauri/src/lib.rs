@@ -91,6 +91,12 @@ fn set_settings(app: State<'_, App>, node: String, explorer: String, builtin_nod
     set_settings_impl(&app, node, explorer, builtin_node, light.unwrap_or(false))
 }
 
+/// Sets the servers light mode asks; none means the network's public server.
+#[tauri::command]
+fn set_light_servers(app: State<'_, App>, servers: Vec<String>) -> Reply<Settings> {
+    set_light_servers_impl(&app, servers)
+}
+
 /// Opens a page of the public explorer in the computer's web browser.
 #[tauri::command]
 fn open_explorer(app: State<'_, App>, what: String, id: String) -> Reply<()> {
@@ -199,6 +205,7 @@ pub fn run() {
             activity,
             get_settings,
             set_settings,
+            set_light_servers,
             open_explorer,
             mining_status,
             start_mining,

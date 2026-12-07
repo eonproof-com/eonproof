@@ -74,6 +74,10 @@ pub struct Settings {
     /// keeping the chain. Applies when `builtin_node` is on.
     #[serde(default)]
     light: bool,
+    /// In light mode, the servers to ask instead of the network's public one:
+    /// web addresses of full nodes' explorer interfaces. Empty means the network's own.
+    #[serde(default)]
+    light_servers: Vec<String>,
     /// What the Mine screen last used: the processor, and how many of its
     /// threads (0 means half of them); the graphics card.
     #[serde(default = "yes")]
@@ -90,7 +94,7 @@ pub fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { node: DEFAULT_NODE.into(), explorer: String::new(), network: None, builtin_node: true, light: false, mine_cpu: true, mine_threads: 0, mine_gpu: false }
+        Settings { node: DEFAULT_NODE.into(), explorer: String::new(), network: None, builtin_node: true, light: false, light_servers: Vec::new(), mine_cpu: true, mine_threads: 0, mine_gpu: false }
     }
 }
 
@@ -924,16 +928,74 @@ pub fn set_settings_impl(app: &App, node: String, explorer: String, builtin_node
     Ok(settings)
 }
 
+/// The most servers a wallet in light mode asks.
+pub const MAX_LIGHT_SERVERS: usize = 8;
+
+/// One server for light mode, as its owner typed it, in the form it is kept in.
+///
+/// It must be reached over HTTPS, so nobody between the wallet and the server
+/// sees which addresses the wallet asks about; plain HTTP is accepted only
+/// for a node on this same device.
+fn light_server(typed: &str) -> Reply<String> {
+    let typed = typed.trim().trim_end_matches('/');
+    let (secure, rest) = match (typed.strip_prefix("https://"), typed.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (_, Some(rest)) => (false, rest),
+        _ => return Err(format!("\"{typed}\" is not a web address. A server's address begins with https://")),
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.rsplit_once(':').map_or(authority, |(host, _)| host),
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':' | '[' | ']');
+    if host.is_empty() || authority.contains('@') || !rest.chars().all(plain) || typed.len() > 200 {
+        return Err(format!("\"{typed}\" is not a server's address."));
+    }
+    if !secure && !matches!(host, "127.0.0.1" | "localhost" | "::1") {
+        return Err(format!("\"{typed}\" would be asked without encryption. Use an https:// address; http:// is only for a node on this device."));
+    }
+    Ok(typed.to_string())
+}
+
+/// Sets the servers light mode asks; an empty list goes back to the network's
+/// public server. Light mode restarts with them if it is running.
+pub fn set_light_servers_impl(app: &App, servers: Vec<String>) -> Reply<Settings> {
+    let mut kept: Vec<String> = Vec::new();
+    for typed in servers.iter().filter(|s| !s.trim().is_empty()) {
+        let server = light_server(typed)?;
+        if !kept.contains(&server) {
+            kept.push(server);
+        }
+    }
+    if kept.len() > MAX_LIGHT_SERVERS {
+        return Err(format!("At most {MAX_LIGHT_SERVERS} servers."));
+    }
+    let (settings, restart) = {
+        let mut inner = app.lock()?;
+        let changed = inner.settings.light_servers != kept;
+        let settings = Settings { light_servers: kept, ..inner.settings.clone() };
+        app.save_settings(&settings)?;
+        inner.settings = settings.clone();
+        (settings, changed && inner.settings.builtin_node && inner.settings.light)
+    };
+    if restart {
+        stop_builtin(app);
+        start_builtin(app);
+    }
+    Ok(settings)
+}
+
 /// Starts the node inside the wallet, if it should run and is not running.
 /// Returns at once; the node comes up in the background.
 pub fn start_builtin(app: &App) {
-    let (network, light) = {
+    let (network, light, servers) = {
         let Ok(mut inner) = app.lock() else { return };
         if !inner.settings.builtin_node || matches!(inner.builtin, BuiltIn::Starting | BuiltIn::Running(_) | BuiltIn::Light(_)) {
             return;
         }
         inner.builtin = BuiltIn::Starting;
-        (inner.settings.network.clone(), inner.settings.light)
+        (inner.settings.network.clone(), inner.settings.light, inner.settings.light_servers.clone())
     };
     let (shared, dir) = (app.inner.clone(), app.dir.clone());
     let begin = move || {
@@ -943,7 +1005,7 @@ pub fn start_builtin(app: &App) {
             Some(pinned) => networks::by_identity(&pinned.genesis, pinned.chain_id),
         };
         let outcome = match known {
-            Some(known) if light => light::start(&dir, known).map(BuiltIn::Light),
+            Some(known) if light => light::start(&dir, known, &servers).map(BuiltIn::Light),
             Some(known) => mining::Embedded::start(&dir, known).map(BuiltIn::Running),
             None => Err("This wallet has been using a private network, which the built-in node cannot join. \
                          Turn the built-in node off in Settings and give the address of your own node."

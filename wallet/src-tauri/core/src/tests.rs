@@ -990,3 +990,28 @@ fn a_restored_wallet_keeps_looking_until_its_node_has_caught_up() {
     assert_eq!(list_wallets_impl(&app).unwrap().len(), 3);
     node.handle.stop();
 }
+
+#[test]
+fn light_servers_are_checked_and_kept() {
+    let app = temp_app("light-servers");
+    let dir = app.dir.clone();
+    // Nothing set: the network's own server.
+    assert!(get_settings_impl(&app).unwrap().light_servers.is_empty());
+
+    let set = set_light_servers_impl(&app, vec![" https://node.example.org/ ".into(), "https://node.example.org".into(), "".into(), "http://127.0.0.1:8646".into(), "https://[2001:db8::1]:8443/eonproof".into()]).unwrap();
+    assert_eq!(set.light_servers, ["https://node.example.org", "http://127.0.0.1:8646", "https://[2001:db8::1]:8443/eonproof"]);
+    // Kept across a restart of the wallet.
+    assert_eq!(App::open(dir.clone()).unwrap().lock().unwrap().settings.light_servers, set.light_servers);
+
+    for refused in ["node.example.org", "ftp://node.example.org", "http://node.example.org", "http://192.168.1.5:8646", "https://", "https://user@node.example.org", "https://node.example.org/?a=b", "https://node.example.org/a b"] {
+        let problem = set_light_servers_impl(&app, vec![refused.into()]).unwrap_err();
+        assert!(!problem.is_empty(), "{refused} was accepted");
+    }
+    assert!(set_light_servers_impl(&app, (0..9).map(|i| format!("https://n{i}.example.org")).collect()).is_err());
+    // A refusal changes nothing.
+    assert_eq!(get_settings_impl(&app).unwrap().light_servers, set.light_servers);
+
+    // An empty list goes back to the network's own.
+    assert!(set_light_servers_impl(&app, Vec::new()).unwrap().light_servers.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}

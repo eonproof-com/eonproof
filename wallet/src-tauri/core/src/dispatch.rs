@@ -53,6 +53,10 @@ pub fn call(app: &App, command: &str, args: &Value) -> Reply<Value> {
             args["builtinNode"].as_bool().unwrap_or(true),
             args["light"].as_bool().unwrap_or(false),
         )),
+        "set_light_servers" => {
+            let servers = args["servers"].as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            answer(set_light_servers_impl(app, servers))
+        }
         "list_networks" => answer(networks_impl(app)),
         "switch_network" => answer(switch_network(app, &text(args, "name")?)),
         "forget_network" => answer(forget_network_impl(app)),

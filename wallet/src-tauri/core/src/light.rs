@@ -40,15 +40,22 @@ impl Source for Https {
     }
 }
 
-/// Starts following `network` by its headers, asking that network's public server.
-pub fn start(dir: &Path, network: &Known) -> Result<LightHandle, String> {
+/// Starts following `network` by its headers, asking `servers`, or that
+/// network's public server if none are given. Every server is asked for
+/// headers; the others carry on when one is silent or wrong, and no answer
+/// is shown that does not check out against the headers held here.
+pub fn start(dir: &Path, network: &Known, servers: &[String]) -> Result<LightHandle, String> {
     let spec = network.spec();
     let params = spec.to_params()?;
     spec.announce()?;
-    if network.explorer_url.is_empty() {
-        return Err("This network has no public server for a wallet in light mode to ask.".into());
-    }
-    let sources: Vec<Arc<dyn Source>> = vec![Arc::new(Https::new(network.explorer_url))];
+    let sources: Vec<Arc<dyn Source>> = if servers.is_empty() {
+        if network.explorer_url.is_empty() {
+            return Err("This network has no public server for a wallet in light mode to ask.".into());
+        }
+        vec![Arc::new(Https::new(network.explorer_url))]
+    } else {
+        servers.iter().map(|base| Arc::new(Https::new(base)) as Arc<dyn Source>).collect()
+    };
     lightnode::start(LightConfig {
         params,
         network: spec.name.clone(),

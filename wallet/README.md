@@ -156,7 +156,10 @@ answer that does not check out is not shown. It is ready in moments and
 takes about 44 MB of disk a year. It does not check other accounts'
 transactions as the built-in node does, it cannot mine, and it does not
 show mining rewards that are still maturing. The server it asks learns
-which addresses the wallet is interested in, and from where. docs/DESIGN.md, "Wallets that
+which addresses the wallet is interested in, and from where. Settings
+takes servers of your choice to ask instead (up to eight; the explorer
+interface of any full node, over HTTPS): a node of your own tells nobody,
+and with several the wallet keeps working while any one of them answers. docs/DESIGN.md, "Wallets that
 keep only headers", says exactly what is and is not verified.
 
 ## Mining

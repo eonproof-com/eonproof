@@ -21,6 +21,8 @@ export type Settings = {
   builtin_node: boolean;
   /** Keep only block headers and ask a public server for proofs. */
   light: boolean;
+  /** In light mode, the servers asked instead of the network's public one. Empty means that one. */
+  light_servers: string[];
 };
 
 export type MiningStatus = {
@@ -133,6 +135,7 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (node: string, explorer: string, builtinNode: boolean, light: boolean) =>
     invoke<Settings>("set_settings", { node, explorer, builtinNode, light }),
+  setLightServers: (servers: string[]) => invoke<Settings>("set_light_servers", { servers }),
   openExplorer: (what: "address" | "tx" | "block", id: string) => invoke<void>("open_explorer", { what, id }),
   miningStatus: () => invoke<MiningStatus>("mining_status"),
   startMining: (cpu: boolean, gpu: boolean, threads: number) => invoke<void>("start_mining", { cpu, gpu, threads }),
