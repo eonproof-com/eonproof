@@ -5,6 +5,9 @@ import { invoke } from "@tauri-apps/api/core";
 export type SchemeInfo = { name: string; note: string; recommended: boolean };
 export type WalletEntry = { name: string; address: string; scheme: string };
 export type Session = { name: string; address: string; scheme: string; has_phrase: boolean; locks_in_secs: number };
+/** This build's version, as shown to the user. */
+export const VERSION: string = __APP_VERSION__;
+
 export type Candidate = { scheme: string; address: string; balance: string | null; used: boolean; recommended: boolean };
 /** An official network this version of the wallet knows. */
 export type NetworkChoice = { name: string; title: string; test: boolean; current: boolean };

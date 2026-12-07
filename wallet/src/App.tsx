@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, group, type Overview, type Session } from "./api";
+import { api, group, VERSION, type Overview, type Session } from "./api";
 import { Button, Wordmark } from "./ui";
 import { Gate } from "./views/Gate";
 import { Home } from "./views/Home";
@@ -181,6 +181,7 @@ export default function App() {
               <i className="h-2 w-2 rounded-full bg-danger" /> {overview.problem}
             </span>
           )}
+          <span className="ml-auto font-mono">v{VERSION}</span>
         </div>
       </footer>
     </div>

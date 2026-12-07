@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, coins, message, shorten, TICKER, type Candidate, type SchemeInfo, type Session, type WalletEntry } from "../api";
+import { api, coins, message, shorten, TICKER, VERSION, type Candidate, type SchemeInfo, type Session, type WalletEntry } from "../api";
 import { Alert, Button, Card, Field, SchemeBadge, Wordmark } from "../ui";
 import { PhraseBackup } from "./Phrase";
 
@@ -31,6 +31,7 @@ export function Gate({
             <Wordmark />
           </div>
           <p className="mt-2 text-sm text-slate">Your keys stay on this computer, encrypted with your password.</p>
+          <p className="mt-1 font-mono text-xs text-slate">Version {VERSION}</p>
         </div>
         <div className="mb-4">
           <Alert tone="caution">
