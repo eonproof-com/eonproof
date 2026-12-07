@@ -130,7 +130,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
                   It checks the proof of work itself and asks this network's public server for proof of your balance
                   and payments, so the server cannot show you coins that are not there. It does not check other
                   people's payments as a full node does, it cannot mine, and mining rewards still maturing are not
-                  shown.
+                  shown. The server sees which addresses you ask about, which the built-in node tells nobody.
                 </p>
               </div>
             )}

@@ -488,7 +488,9 @@ the network's public explorer over HTTPS.
 
 Two things it does not see: mining rewards that are still maturing, which
 are not part of the state the header commits to, and payments that are
-still pending other than its own.
+still pending other than its own. And one thing it gives away: the node it
+asks learns which addresses it asks about and from what network address,
+which a full node reveals to nobody.
 
 What such a wallet cannot check is that the chain with the most work obeys
 the rules, since it never sees other accounts' transactions. A node cannot
