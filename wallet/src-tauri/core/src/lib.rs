@@ -194,11 +194,13 @@ pub struct Inner {
     builtin: BuiltIn,
     /// Set while mining. Mining goes on when the wallet locks: it needs the address, not the key.
     mining: Option<mining::Mining>,
+    /// A wallet that only ever runs in light mode (a phone): the settings cannot say otherwise.
+    light_only: bool,
 }
 
 impl Inner {
     fn new(settings: Settings) -> Inner {
-        Inner { settings, unlocked: None, builtin: BuiltIn::Off, mining: None }
+        Inner { settings, unlocked: None, builtin: BuiltIn::Off, mining: None, light_only: false }
     }
 }
 
@@ -562,6 +564,7 @@ pub fn set_settings_impl(app: &App, node: String, explorer: String, builtin_node
     let explorer = if explorer.trim().is_empty() { String::new() } else { parse_socket(&explorer, "explorer")?.to_string() };
     let (settings, changed) = {
         let mut inner = app.lock()?;
+        let (builtin_node, light) = if inner.light_only { (true, true) } else { (builtin_node, light) };
         let changed = inner.settings.light != light;
         let settings = Settings { node, explorer, builtin_node, light, ..inner.settings.clone() };
         app.save_settings(&settings)?;
@@ -569,10 +572,10 @@ pub fn set_settings_impl(app: &App, node: String, explorer: String, builtin_node
         (settings, changed)
     };
     // Moving between keeping the chain and keeping only headers means stopping one and starting the other.
-    if changed || !builtin_node {
+    if changed || !settings.builtin_node {
         stop_builtin(app);
     }
-    if builtin_node {
+    if settings.builtin_node {
         start_builtin(app);
     }
     Ok(settings)
@@ -1378,16 +1381,30 @@ impl App {
     /// Opens the wallet's data folder, with the settings saved there, and
     /// starts the built-in node or light mode if the settings say so.
     pub fn open(dir: PathBuf) -> std::io::Result<App> {
+        App::open_as(dir, false)
+    }
+
+    /// The same, for a wallet that only ever keeps block headers, such as
+    /// one on a phone: light mode is on whatever the saved settings say, and
+    /// stays on.
+    pub fn open_light_only(dir: PathBuf) -> std::io::Result<App> {
+        App::open_as(dir, true)
+    }
+
+    fn open_as(dir: PathBuf, light_only: bool) -> std::io::Result<App> {
         std::fs::create_dir_all(&dir)?;
-        let settings = std::fs::read_to_string(dir.join("settings.json"))
+        let mut settings = std::fs::read_to_string(dir.join("settings.json"))
             .ok()
             .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
             .unwrap_or_default();
+        if light_only {
+            (settings.builtin_node, settings.light) = (true, true);
+        }
         // Addresses look right from the first screen, before any node has answered.
         if let Some(network) = &settings.network {
             show_addresses_for(&network.genesis, network.chain_id, None);
         }
-        let app = App { dir, inner: Arc::new(Mutex::new(Inner::new(settings))) };
+        let app = App { dir, inner: Arc::new(Mutex::new(Inner { light_only, ..Inner::new(settings) })) };
         start_builtin(&app);
         Ok(app)
     }

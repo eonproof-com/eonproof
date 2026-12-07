@@ -731,3 +731,20 @@ fn light_mode_against_a_server() {
     }
     node.stop();
 }
+
+#[test]
+fn a_wallet_opened_for_light_mode_only_cannot_be_talked_out_of_it() {
+    let dir = std::env::temp_dir().join(format!("eonproof-wallet-test-{}-lightonly", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Saved settings that ask for a full node, and for a private network so that nothing is contacted.
+    let saved = r#"{"node":"127.0.0.1:8645","explorer":"","network":{"genesis":"00","chain_id":7},"builtin_node":true,"light":false}"#;
+    std::fs::write(dir.join("settings.json"), saved).unwrap();
+    let app = App::open_light_only(dir).unwrap();
+    let now = get_settings_impl(&app).unwrap();
+    assert!(now.builtin_node && now.light);
+    let after = set_settings_impl(&app, "127.0.0.1:8645".into(), String::new(), false, false).unwrap();
+    assert!(after.builtin_node && after.light);
+    assert!(start_mining_impl(&app, true, false, 1).is_err());
+    stop_builtin(&app);
+}
