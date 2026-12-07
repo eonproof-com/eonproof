@@ -68,6 +68,25 @@ construction, which is this chain's own, not BIP-32). That includes the keys
 made by a change of signature scheme, so nothing new needs writing down after
 one. The derivation is pinned by fixed test values.
 
+### Accounts
+
+One phrase stands behind any number of accounts, each with its own address
+and its own keys. The first is account 0; "add an account" takes the next
+number. They share the phrase and the password, so a new account needs
+nothing written down, and with one of them open the others are opened without
+the password: their keys come from the phrase already in memory. A wallet
+from a different phrase is never opened that way.
+
+Restoring a phrase looks for its accounts on the chain: it tries them in
+order and stops after five unused ones in a row. An account past such a gap
+is not lost; adding accounts until its number is reached brings it back. On
+disk each account is a wallet of its own, and its seed file records which
+account of the phrase it is; that number is bound into the file's encryption.
+
+The library has the commands (`accounts`, `add_account`, `switch_account`,
+`find_accounts`); this desktop interface does not show them yet, and lists
+each account as a separate wallet that opens with the password.
+
 On disk a wallet is `<name>.wallet.json` (the first key), `<name>.seed.json`
 (the phrase's secret) and one `<name>.keyN.wallet.json` per change of key, all
 encrypted with the password.

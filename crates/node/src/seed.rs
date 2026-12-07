@@ -18,6 +18,19 @@
 //! takes the next index, so the phrase alone is enough to rebuild every key an
 //! account has ever had. Quantum computers do not threaten this construction:
 //! it rests only on a 256-bit hash.
+//!
+//! One phrase stands behind any number of accounts. Account 0 uses the
+//! master secret itself in the formula above. Account `n` (from 1) uses in
+//! its place
+//!
+//! ```text
+//! secret(n) = SHA3-256-tagged("eonproof/wallet-account-v1", master | n (u32 BE))
+//! ```
+//!
+//! so each account has its own address and its own series of keys, and the
+//! secret of one account reveals neither the master secret nor any other
+//! account. A wallet restored from the phrase finds its accounts by asking
+//! the chain, in order, which of them have been used.
 
 use crate::wallet::{
     CIPHER_NAME, CipherParams, KDF_NAME, KdfParams, MAX_KDF_ITERATIONS, MIN_KDF_ITERATIONS, derive, random,
@@ -114,25 +127,56 @@ pub fn derive_key(entropy: &[u8; ENTROPY_LEN], scheme: Scheme, index: u32) -> Re
     SecretKey::from_seed(scheme, &seed[..scheme.seed_len()]).map_err(|e| e.to_string())
 }
 
+/// The secret that account number `account` of a master secret derives its
+/// keys from; pass it to [`derive_key`]. Account 0 is the master secret
+/// itself, as it was before a phrase could hold more than one account.
+pub fn account_secret(master: &[u8; ENTROPY_LEN], account: u32) -> Entropy {
+    if account == 0 {
+        return Zeroizing::new(*master);
+    }
+    Zeroizing::new(tagged("eonproof/wallet-account-v1", &[master, &account.to_be_bytes()]).0)
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SeedFile {
     version: u32,
     /// The account this phrase belongs to. Bound into the encryption.
     address: String,
+    /// Which account of the phrase that is. Left out for account 0, so such
+    /// a file is exactly what it was before; software from before accounts
+    /// existed refuses a file that has the field rather than derive the
+    /// wrong keys from it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    account: u32,
     kdf: KdfParams,
     cipher: CipherParams,
 }
 
-fn associated_data(address: &Address) -> Vec<u8> {
+fn associated_data(address: &Address, account: u32) -> Vec<u8> {
     let mut aad = b"eonproof-seedfile-v1".to_vec();
     aad.extend_from_slice(&address.0);
+    // The account number is bound in too, so it cannot be edited in the file.
+    if account != 0 {
+        aad.extend_from_slice(b"/account");
+        aad.extend_from_slice(&account.to_be_bytes());
+    }
     aad
 }
 
 /// Encrypts a master secret to a new file under `password`, the same way
 /// wallet key files are encrypted. Refuses to overwrite.
 pub fn save_new(path: &Path, password: &str, iterations: u32, entropy: &[u8; ENTROPY_LEN], address: &Address) -> Result<(), String> {
+    save_account(path, password, iterations, entropy, address, 0)
+}
+
+/// The same for account number `account` of the phrase. What is stored is
+/// always the master secret, so the phrase can be shown from any account.
+pub fn save_account(path: &Path, password: &str, iterations: u32, entropy: &[u8; ENTROPY_LEN], address: &Address, account: u32) -> Result<(), String> {
     if password.is_empty() {
         return Err("password must not be empty".into());
     }
@@ -141,11 +185,12 @@ pub fn save_new(path: &Path, password: &str, iterations: u32, entropy: &[u8; ENT
     let cipher = derive(password, &salt, iterations)?;
     let mut data = Zeroizing::new(entropy.to_vec());
     cipher
-        .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(associated_data(address)), &mut *data)
+        .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(associated_data(address, account)), &mut *data)
         .map_err(|_| "encryption failed".to_string())?;
     let file = SeedFile {
         version: SEED_FILE_VERSION,
         address: address.stored(),
+        account,
         kdf: KdfParams { name: KDF_NAME.into(), iterations, salt: to_hex(&salt) },
         cipher: CipherParams { name: CIPHER_NAME.into(), nonce: to_hex(&nonce), ciphertext: to_hex(&data) },
     };
@@ -166,7 +211,28 @@ pub fn save_new(path: &Path, password: &str, iterations: u32, entropy: &[u8; ENT
 
 /// Decrypts a master secret. `address` must be the account the file was
 /// saved for, so a seed file cannot be swapped under another wallet.
+///
+/// Only for account 0 of a phrase: a file for a later account is refused,
+/// because its keys do not come from the master secret directly. Use
+/// [`load_account`] to open either.
 pub fn load(path: &Path, password: &str, address: &Address) -> Result<Entropy, String> {
+    match load_account(path, password, address)? {
+        (master, 0) => Ok(master),
+        (_, account) => Err(format!("{} belongs to account {account} of its recovery phrase, which this cannot open", path.display())),
+    }
+}
+
+/// Which account of its phrase a seed file says it is for, without the
+/// password. Not yet verified: [`load_account`] checks it.
+pub fn account_of(path: &Path) -> Result<u32, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let file: SeedFile = serde_json::from_str(&text).map_err(|e| format!("{} is not a seed file: {e}", path.display()))?;
+    Ok(file.account)
+}
+
+/// Decrypts a master secret and says which account of it the file is for.
+/// Keys are derived from [`account_secret`] of the two.
+pub fn load_account(path: &Path, password: &str, address: &Address) -> Result<(Entropy, u32), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let file: SeedFile = serde_json::from_str(&text).map_err(|e| format!("{} is not a seed file: {e}", path.display()))?;
     if file.version != SEED_FILE_VERSION {
@@ -183,14 +249,14 @@ pub fn load(path: &Path, password: &str, address: &Address) -> Result<Entropy, S
     let mut data = Zeroizing::new(from_hex(&file.cipher.ciphertext).map_err(|e| e.to_string())?);
     let cipher = derive(password, &salt, file.kdf.iterations)?;
     let plain = cipher
-        .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(associated_data(address)), &mut data[..])
+        .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(associated_data(address, file.account)), &mut data[..])
         .map_err(|_| "wrong password, or the seed file has been altered".to_string())?;
     let mut entropy = Zeroizing::new([0u8; ENTROPY_LEN]);
     if plain.len() != ENTROPY_LEN {
         return Err("seed file holds a secret of the wrong length".into());
     }
     entropy.copy_from_slice(plain);
-    Ok(entropy)
+    Ok((entropy, file.account))
 }
 
 #[cfg(test)]
@@ -322,4 +388,80 @@ mod tests {
         assert!(load(&path, "a long password", &address).unwrap_err().contains("iterations"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The account formula is permanent once anyone holds coins under it.
+    #[test]
+    fn account_derivation_is_frozen() {
+        let master: [u8; 32] = std::array::from_fn(|i| i as u8);
+        assert_eq!(*account_secret(&master, 0), master, "account 0 is the phrase as it always was");
+        let got: Vec<String> = [1u32, 2, u32::MAX]
+            .iter()
+            .flat_map(|account| {
+                let secret = account_secret(&master, *account);
+                [to_hex(&secret[..]), derive_key(&secret, Scheme::DEFAULT, 0).unwrap().public_key().unwrap().address().stored()]
+            })
+            .collect();
+        let expected: [&str; 6] = FROZEN_ACCOUNTS;
+        assert_eq!(got, expected, "\n{got:#?}");
+    }
+
+    #[test]
+    fn accounts_are_separate_from_each_other_and_from_the_master() {
+        let master = new_entropy().unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for account in 0..50u32 {
+            assert!(seen.insert(account_secret(&master, account).to_vec()), "account {account} repeats another");
+        }
+        // Another phrase gives other accounts, and an account's keys differ from every other's.
+        assert_ne!(*account_secret(&master, 1), *account_secret(&new_entropy().unwrap(), 1));
+        let address = |account| derive_key(&account_secret(&master, account), Scheme::MlDsa65, 0).unwrap().public_key().unwrap().address();
+        assert_ne!(address(0), address(1));
+        assert_ne!(address(1), address(2));
+        // An account's later keys are its own too.
+        let later = |account| derive_key(&account_secret(&master, account), Scheme::MlDsa65, 1).unwrap().public_key().unwrap().digest();
+        assert_ne!(later(0), later(1));
+    }
+
+    #[test]
+    fn a_seed_file_says_which_account_it_is_for_and_cannot_be_made_to_lie() {
+        let dir = std::env::temp_dir().join(format!("eonproof-seed-account-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, third) = (dir.join("first.seed.json"), dir.join("third.seed.json"));
+        let master = new_entropy().unwrap();
+        let address = Address([5; 32]);
+        save_new(&first, "a long password", MIN_KDF_ITERATIONS, &master, &address).unwrap();
+        save_account(&third, "a long password", MIN_KDF_ITERATIONS, &master, &address, 2).unwrap();
+
+        // Account 0's file is what it always was: no new field for older software to trip over.
+        assert!(!std::fs::read_to_string(&first).unwrap().contains("account"));
+        assert_eq!(account_of(&first).unwrap(), 0);
+        assert_eq!(account_of(&third).unwrap(), 2);
+        let (opened, account) = load_account(&third, "a long password", &address).unwrap();
+        assert_eq!((*opened, account), (*master, 2), "the master secret is stored, whichever account the file is for");
+        // The plain loader, which derives keys as for account 0, refuses a later account's file.
+        assert!(load(&third, "a long password", &address).unwrap_err().contains("account 2"));
+        assert_eq!(*load(&first, "a long password", &address).unwrap(), *master);
+
+        // Editing the number, removing it, or adding one is caught by the encryption.
+        let text = std::fs::read_to_string(&third).unwrap();
+        std::fs::write(&third, text.replace("\"account\": 2", "\"account\": 1")).unwrap();
+        assert!(load_account(&third, "a long password", &address).unwrap_err().contains("altered"));
+        std::fs::write(&third, text.replace("  \"account\": 2,\n", "")).unwrap();
+        assert!(load_account(&third, "a long password", &address).unwrap_err().contains("altered"));
+        let text = std::fs::read_to_string(&first).unwrap();
+        std::fs::write(&first, text.replace("  \"kdf\"", "  \"account\": 1,\n  \"kdf\"")).unwrap();
+        assert_eq!(account_of(&first).unwrap(), 1, "the edit took");
+        assert!(load_account(&first, "a long password", &address).unwrap_err().contains("altered"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const FROZEN_ACCOUNTS: [&str; 6] = [
+        "09d677195f25c86055fb9f1998dbc39e23896fbb30d51d3b8ee618a201db3407",
+        "ep9881f7faff7433331f08e52602c38157ad806991ce165f97806448b15521103c34db5727",
+        "0101de9f6bb2b5e101230baf965d31b3271b18f083f3f9ea5d98e16fe085a4ed",
+        "ep272789059b4a68bca8339968c8d39e2b121f0c23b92488a65d58d2260f1f0c697ebf0fe2",
+        "68a21073aa6a52a85d2cbc0726b645f997c9e2381aea42b40ef3399135fa01a4",
+        "ep86d117d2cd4e10786b048b62dcf05468254dce38536cbad8c4bb2b36cb5371a8f38037e9",
+    ];
 }

@@ -819,3 +819,133 @@ fn a_wallet_can_be_renamed_and_removed_only_while_open_and_with_its_password() {
     let back = recover_wallet_impl(&app, "again".into(), phrase, PASSWORD.into(), "ml-dsa-65".into()).unwrap();
     assert_eq!(back.address, created.address);
 }
+
+#[test]
+fn one_phrase_holds_several_accounts_switched_between_without_a_password() {
+    let app = temp_app("accounts");
+    let first = create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    assert_eq!(first.account, 0);
+    let phrase = reveal_phrase_impl(&app, PASSWORD.into()).unwrap();
+
+    // A new account needs the wallet's password, and a free name.
+    assert!(add_account_impl(&app, "Savings".into(), "not the password".into()).unwrap_err().contains("does not open"));
+    assert!(add_account_impl(&app, "Main".into(), PASSWORD.into()).unwrap_err().contains("already exists"));
+    let second = add_account_impl(&app, "Savings".into(), PASSWORD.into()).unwrap();
+    let third = add_account_impl(&app, "Shop".into(), PASSWORD.into()).unwrap();
+    assert_eq!((second.account, third.account), (1, 2));
+    assert!(second.has_phrase && second.scheme == "ml-dsa-65", "an account takes the scheme of the wallet it was added from");
+    let addresses = [first.address.clone(), second.address.clone(), third.address.clone()];
+    assert!(addresses[0] != addresses[1] && addresses[1] != addresses[2] && addresses[0] != addresses[2]);
+    // Adding opens the new account, and every account shows the one phrase.
+    assert_eq!(session_impl(&app).unwrap().unwrap().name, "Shop");
+    assert_eq!(reveal_phrase_impl(&app, PASSWORD.into()).unwrap(), phrase);
+
+    // A wallet from another phrase is on the same device.
+    create_wallet_impl(&app, "Other".into(), "another long password".into(), "ml-dsa-65".into()).unwrap();
+    let other_phrase = reveal_phrase_impl(&app, "another long password".into()).unwrap();
+    assert_ne!(other_phrase, phrase);
+    // From it, none of the three can be reached without their password.
+    assert!(switch_account_impl(&app, "Main".into()).unwrap_err().contains("different recovery phrase"));
+    assert!(accounts_impl(&app).unwrap().iter().all(|a| a.same_phrase == a.current));
+
+    unlock_impl(&app, "Savings".into(), PASSWORD.into()).unwrap();
+    let listed = accounts_impl(&app).unwrap();
+    let seen: Vec<(&str, u32, bool, bool)> = listed.iter().map(|a| (a.name.as_str(), a.account, a.current, a.same_phrase)).collect();
+    assert_eq!(seen, [("Main", 0, false, true), ("Other", 0, false, false), ("Savings", 1, true, true), ("Shop", 2, false, true)]);
+    assert!(switch_account_impl(&app, "Other".into()).unwrap_err().contains("different recovery phrase"));
+    assert!(switch_account_impl(&app, "Nobody".into()).is_err());
+    assert_eq!(session_impl(&app).unwrap().unwrap().name, "Savings", "a refused switch leaves the open wallet open");
+
+    // Fund the three accounts and pay from each after switching to it with no password.
+    let fund: Vec<(Address, u64)> = addresses.iter().map(|a| (Address::parse(a).unwrap(), 20 * COIN)).collect();
+    let node = start_node(909_051, fund);
+    set_settings_impl(&app, node.rpc.to_string(), String::new(), false, false).unwrap();
+    let friend = Address([0x51; 32]);
+    for (name, address) in [("Shop", &addresses[2]), ("Main", &addresses[0]), ("Savings", &addresses[1])] {
+        let session = switch_account_impl(&app, name.into()).unwrap();
+        assert_eq!((session.name.as_str(), &session.address), (name, address));
+        let quote = quote_payment_impl(&app, friend.to_string(), "2".into()).unwrap();
+        assert_eq!(send_payment_impl(&app, friend.to_string(), "2".into(), quote.fee).unwrap().outcome, "sent");
+    }
+    wait_for("the three payments", || node.handle.account(friend).unwrap().balance == 6 * COIN);
+
+    // An account whose signing key was changed is still reached without a password: the phrase gives the later key too.
+    let quote = quote_key_change_impl(&app, "hybrid-ed25519-ml-dsa-65".into()).unwrap();
+    change_key_impl(&app, "hybrid-ed25519-ml-dsa-65".into(), PASSWORD.into(), quote.fee).unwrap();
+    wait_for("the key change", || overview_impl(&app).unwrap().chain_scheme.as_deref() == Some("hybrid-ed25519-ml-dsa-65"));
+    switch_account_impl(&app, "Main".into()).unwrap();
+    let back = switch_account_impl(&app, "Savings".into()).unwrap();
+    assert_eq!(back.address, addresses[1]);
+    wait_for("the changed key to be picked", || overview_impl(&app).is_ok_and(|o| !o.key_missing && o.key_change == "none"));
+    let quote = quote_payment_impl(&app, friend.to_string(), "1".into()).unwrap();
+    assert_eq!(send_payment_impl(&app, friend.to_string(), "1".into(), quote.fee).unwrap().outcome, "sent");
+    wait_for("a payment with the changed key", || node.handle.account(friend).unwrap().balance == 7 * COIN);
+
+    // Locked, nothing is reachable; and each account's file still opens on its own with the password.
+    lock_wallet_impl(&app).unwrap();
+    assert!(switch_account_impl(&app, "Main".into()).is_err() && accounts_impl(&app).is_err());
+    assert!(add_account_impl(&app, "More".into(), PASSWORD.into()).is_err());
+    assert_eq!(unlock_impl(&app, "Shop".into(), PASSWORD.into()).unwrap().account, 2);
+    // No file holds the phrase or the secret of any account in the clear.
+    let master = eonproof::seed::from_phrase(&phrase).unwrap();
+    for entry in std::fs::read_dir(app.wallets_dir()).unwrap().flatten() {
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        for account in 0..3 {
+            let secret = eonproof_core::codec::to_hex(&eonproof::seed::account_secret(&master, account)[..]);
+            assert!(!text.contains(&secret) && !text.contains(&phrase), "{:?}", entry.file_name());
+        }
+    }
+    node.handle.stop();
+}
+
+#[test]
+fn restoring_a_phrase_finds_the_accounts_that_were_used() {
+    // The original device: accounts 0 to 3, and one far beyond the others.
+    let original = temp_app("accounts-original");
+    create_wallet_impl(&original, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    let phrase = reveal_phrase_impl(&original, PASSWORD.into()).unwrap();
+    let mut addresses = vec![session_impl(&original).unwrap().unwrap().address];
+    for n in 1..=9 {
+        addresses.push(add_account_impl(&original, format!("Account {n}"), PASSWORD.into()).unwrap().address);
+    }
+    // Accounts 1 and 3 hold coins; 2 was never used; 9 holds coins but lies past the gap.
+    let fund = [1usize, 3, 9].map(|n| (Address::parse(&addresses[n]).unwrap(), 5 * COIN)).to_vec();
+    let node = start_node(909_052, fund);
+
+    let app = temp_app("accounts-restored");
+    // Without a node the first account is restored and nothing else; the search can be run later.
+    let restored = recover_wallet_impl(&app, "Back".into(), phrase.clone(), "a different password".into(), "ml-dsa-65".into()).unwrap();
+    assert_eq!((restored.address.as_str(), restored.account), (addresses[0].as_str(), 0));
+    assert_eq!(list_wallets_impl(&app).unwrap().len(), 1);
+    assert!(find_accounts_impl(&app, "a different password".into()).is_err(), "no node, so the search says so rather than finding nothing");
+
+    set_settings_impl(&app, node.rpc.to_string(), String::new(), false, false).unwrap();
+    assert!(find_accounts_impl(&app, "not the password".into()).unwrap_err().contains("does not open"));
+    let added = find_accounts_impl(&app, "a different password".into()).unwrap();
+    assert_eq!(added, ["Back 2", "Back 4"]);
+    assert_eq!(session_impl(&app).unwrap().unwrap().name, "Back", "the open wallet stays open");
+    let found: Vec<(String, String, u32)> = list_wallets_impl(&app).unwrap().into_iter().map(|w| (w.name, w.address, w.account)).collect();
+    assert_eq!(
+        found,
+        [("Back".to_string(), addresses[0].clone(), 0), ("Back 2".to_string(), addresses[1].clone(), 1), ("Back 4".to_string(), addresses[3].clone(), 3)]
+    );
+    // Searching again finds nothing new and makes no second copy.
+    assert!(find_accounts_impl(&app, "a different password".into()).unwrap().is_empty());
+    // A found account spends, and a new account takes the number after the last one held.
+    switch_account_impl(&app, "Back 4".into()).unwrap();
+    let friend = Address([0x52; 32]);
+    let quote = quote_payment_impl(&app, friend.to_string(), "1".into()).unwrap();
+    assert_eq!(send_payment_impl(&app, friend.to_string(), "1".into(), quote.fee).unwrap().outcome, "sent");
+    let next = add_account_impl(&app, "New".into(), "a different password".into()).unwrap();
+    assert_eq!((next.account, next.address.as_str()), (4, addresses[4].as_str()));
+
+    // With a node answering, restoring finds them in the same step.
+    let again = temp_app("accounts-restored-online");
+    set_settings_impl(&again, node.rpc.to_string(), String::new(), false, false).unwrap();
+    let restored = recover_wallet_impl(&again, "Phone".into(), phrase, PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    assert_eq!(restored.name, "Phone");
+    let names: Vec<String> = list_wallets_impl(&again).unwrap().into_iter().map(|w| w.name).collect();
+    assert_eq!(names, ["Phone", "Phone 2", "Phone 4"]);
+    assert_eq!(session_impl(&again).unwrap().unwrap().name, "Phone");
+    node.handle.stop();
+}
