@@ -34,11 +34,11 @@ jobs:
             os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
           - name: macos-aarch64
-            os: macos-latest
+            os: macos-14
             target: aarch64-apple-darwin
           # Built on an Apple silicon machine, so it is not run here.
           - name: macos-x86_64
-            os: macos-latest
+            os: macos-14
             target: x86_64-apple-darwin
             cross: true
           - name: windows-x86_64
