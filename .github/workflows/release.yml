@@ -3,7 +3,9 @@
 #   Run by hand (Actions > release > Run workflow): installers are attached
 #   to the run as artifacts, for testing.
 #   Push a tag named wallet-v*: the same installers, plus a SHA256SUMS file,
-#   go into a draft release that a person reviews and publishes.
+#   are published as a release once every system has built. The tag is the
+#   decision to publish: the website's download page follows the newest
+#   release by itself.
 #
 # Signing. macOS builds are signed and notarised when the APPLE_* secrets
 # below are set; without them they are ad-hoc signed, which runs but makes
@@ -89,7 +91,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: draft release
+    name: release
     if: startsWith(github.ref, 'refs/tags/wallet-v')
     needs: build
     runs-on: ubuntu-latest
@@ -108,10 +110,10 @@ jobs:
           find . -mindepth 1 -type d -empty -delete
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
-      - name: Create the draft release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --draft --title "Eonproof Wallet ${TAG#wallet-v}" \
+          gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --title "Eonproof Wallet ${TAG#wallet-v}" \
             --notes "Experimental software. Not independently audited. Use at your own risk. Check your download against SHA256SUMS."

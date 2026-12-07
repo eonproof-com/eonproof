@@ -5,11 +5,17 @@ macOS, an `.exe` installer for Windows, and an `.AppImage` and `.deb` for
 Linux.
 
 - **Test build:** Actions > release > Run workflow. The installers are attached
-  to the run.
-- **Release:** set the same version in `package.json`, `src-tauri/Cargo.toml`
-  and `src-tauri/tauri.conf.json`, then push a tag such as `wallet-v0.1.0`. The
-  workflow creates a *draft* release with the installers and a `SHA256SUMS`
-  file. Download and try each installer before publishing the draft.
+  to the run. Try them before releasing.
+- **Release:** set the same version in `package.json`, `src-tauri/Cargo.toml`,
+  `src-tauri/core/Cargo.toml` and `src-tauri/tauri.conf.json`, then push a tag
+  such as `wallet-v0.1.0`. Once every system has built, the workflow publishes
+  a release with the installers and a `SHA256SUMS` file. Nothing else is
+  needed: the website's download page shows the newest release. The tag is
+  the decision to publish, so push it only for a commit whose test build has
+  been tried.
+
+The node and miner are released the same way by `node-release.yml`, with a tag
+such as `v0.1.0`.
 
 ## Signing
 
