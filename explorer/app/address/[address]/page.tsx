@@ -31,8 +31,8 @@ export default async function AddressPage({ params }: PageProps<"/address/[addre
           <span className="font-mono text-xs break-all">{info.address}</span>
         </Fact>
         <Fact label="Signing key">
-          {info.key_scheme ? (
-            <SchemeBadge name={info.key_scheme} />
+          {(info.key_kind ?? info.key_scheme) ? (
+            <SchemeBadge name={info.key_kind ?? info.key_scheme ?? ""} />
           ) : (
             <span className="text-slate">Not published yet. An account reveals its key with its first transaction.</span>
           )}

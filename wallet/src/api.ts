@@ -45,6 +45,8 @@ export type HistoryTx = {
   to: string | null;
   amount_coins: string | null;
   new_scheme: string | null;
+  /** The memo if it is plain text. */
+  memo?: string | null;
   fee_coins: string;
   block_height: number;
   timestamp: number;
@@ -77,6 +79,8 @@ export type Overview = {
 
 export type Quote = {
   to: string;
+  /** Empty for none. */
+  memo: string;
   amount: string;
   fee: string;
   total: string;
@@ -118,8 +122,8 @@ export const api = {
   switchNetwork: (name: string) => invoke<Settings>("switch_network", { name }),
   checkAddress: (address: string) => invoke<boolean>("check_address", { address }),
   overview: () => invoke<Overview>("overview"),
-  quotePayment: (to: string, amount: string) => invoke<Quote>("quote_payment", { to, amount }),
-  sendPayment: (to: string, amount: string, fee: string) => invoke<Sent>("send_payment", { to, amount, fee }),
+  quotePayment: (to: string, amount: string, memo: string) => invoke<Quote>("quote_payment", { to, amount, memo }),
+  sendPayment: (to: string, amount: string, fee: string, memo: string) => invoke<Sent>("send_payment", { to, amount, fee, memo }),
   recoveryCandidates: (phrase: string) => invoke<Candidate[]>("recovery_candidates", { phrase }),
   recoverWallet: (name: string, phrase: string, password: string, scheme: string) =>
     invoke<Session>("recover_wallet", { name, phrase, password, scheme }),

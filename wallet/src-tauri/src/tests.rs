@@ -496,6 +496,8 @@ fn mine_and_check(chain_id: u32, cpu: bool, gpu: bool) {
     }
     session.stop();
     assert_eq!(b.status().unwrap().mining_threads, 0);
+    // A block found in the instant before stopping may still be on its way into the chain.
+    std::thread::sleep(Duration::from_millis(500));
     let height = b.status().unwrap().height;
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(b.status().unwrap().height, height, "mining went on after it was stopped");
@@ -615,4 +617,32 @@ fn the_wallet_lists_the_official_networks_and_moves_between_them() {
     let fresh = temp_app("networks-fresh");
     fresh.lock().unwrap().settings.builtin_node = true;
     assert!(networks_impl(&fresh).unwrap()[0].current);
+}
+
+#[test]
+fn a_payment_carries_a_memo_and_the_quote_shows_it() {
+    let app = temp_app("memo");
+    let created = create_wallet_impl(&app, "main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    let me = Address::parse(&created.address).unwrap();
+    let node = start_node(909_021, vec![(me, 100 * COIN)]);
+    app.lock().unwrap().settings.node = node.rpc.to_string();
+    let friend = Address([0x45; 32]).to_string();
+
+    let quote = quote_payment_with(&app, &friend, "2", "  order 1042 ").unwrap();
+    assert_eq!(quote.memo, "order 1042");
+    let plain = quote_payment_with(&app, &friend, "2", "").unwrap();
+    assert!(quote.size_bytes > plain.size_bytes && plain.memo.is_empty());
+    // Too long, or not one line of text: refused before anything is signed.
+    assert!(quote_payment_with(&app, &friend, "2", &"x".repeat(81)).unwrap_err().contains("most a payment can carry"));
+    assert!(quote_payment_with(&app, &friend, "2", "two\nlines").unwrap_err().contains("one line"));
+
+    let sent = send_payment_with(&app, &friend, "2", "order 1042", &quote.fee).unwrap();
+    assert_eq!(sent.outcome, "sent");
+    wait_for("the payment to be mined", || node.handle.account(Address([0x45; 32])).unwrap().balance == 2 * COIN);
+    let found = (1..=node.handle.status().unwrap().height)
+        .filter_map(|h| node.handle.block(eonproof::node::BlockRef::Height(h)).unwrap())
+        .flat_map(|b| b.txs)
+        .any(|tx| matches!(&tx.body.action, eonproof_core::tx::TxAction::Transfer { memo, .. } if memo == b"order 1042"));
+    assert!(found, "the memo is on the chain");
+    node.handle.stop();
 }

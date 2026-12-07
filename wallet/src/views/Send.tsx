@@ -7,6 +7,7 @@ import { AddressBlock, Alert, Button, Card, CopyButton, Field } from "../ui";
 export function Send({ overview, onSent, go }: { overview: Overview | null; onSent: () => void; go: (tab: Tab) => void }) {
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
+  const [memo, setMemo] = useState("");
   const [addressOk, setAddressOk] = useState<boolean | null>(null);
   const [quote, setQuote] = useState<Quote | null>(null);
   const [sent, setSent] = useState<Sent | null>(null);
@@ -26,6 +27,8 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
     };
   }, [to]);
 
+  const memoBytes = new TextEncoder().encode(memo.trim()).length;
+  const memoOk = memoBytes <= 80;
   const amountOk = /^(\d+\.?\d{0,8}|\.\d{1,8})$/.test(amount.trim()) && Number(amount) > 0;
 
   const review = async (event: FormEvent) => {
@@ -33,7 +36,7 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
     setBusy(true);
     setError(null);
     try {
-      setQuote(await api.quotePayment(to, amount));
+      setQuote(await api.quotePayment(to, amount, memo));
     } catch (e) {
       setError(message(e));
     } finally {
@@ -46,7 +49,7 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
     setBusy(true);
     setError(null);
     try {
-      setSent(await api.sendPayment(quote.to, quote.amount, quote.fee));
+      setSent(await api.sendPayment(quote.to, quote.amount, quote.fee, quote.memo));
       onSent();
     } catch (e) {
       setError(message(e));
@@ -58,6 +61,7 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
   const reset = () => {
     setTo("");
     setAmount("");
+    setMemo("");
     setQuote(null);
     setSent(null);
     setError(null);
@@ -102,6 +106,12 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
             <p className="mb-2 text-sm text-slate">To</p>
             <AddressBlock address={quote.to} />
           </div>
+          {quote.memo && (
+            <div className="p-5">
+              <p className="mb-2 text-sm text-slate">Memo (anyone can read it)</p>
+              <p className="selectable font-mono text-sm break-all">{quote.memo}</p>
+            </div>
+          )}
           <dl className="grid grid-cols-[auto_1fr] gap-x-8 gap-y-2 p-5 text-sm">
             <dt className="text-slate">Amount</dt>
             <dd className="text-right font-mono tabular-nums">{coins(quote.amount)}</dd>
@@ -170,9 +180,17 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
           error={amount.trim() && !amountOk ? "Enter a number greater than zero with at most 8 decimal places." : null}
           hint="The network fee is added on top and shown before anything is sent."
         />
+        <Field
+          label="Memo (optional)"
+          value={memo}
+          onChange={(e) => setMemo(e.target.value)}
+          placeholder="Order number or deposit tag"
+          error={memoOk ? null : `A memo holds at most 80 bytes; this is ${memoBytes}.`}
+          hint="Needed when the recipient asks for one, as exchanges do. It is public: never put anything private here."
+        />
       </Card>
       {error && <Alert>{error}</Alert>}
-      <Button type="submit" disabled={busy || !addressOk || !amountOk || !overview?.connected}>
+      <Button type="submit" disabled={busy || !addressOk || !amountOk || !memoOk || !overview?.connected}>
         {busy ? "Preparing…" : "Review payment"}
       </Button>
     </form>

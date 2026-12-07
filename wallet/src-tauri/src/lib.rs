@@ -18,7 +18,7 @@ use eonproof::seed::{self, Entropy};
 use eonproof::wallet::{DEFAULT_KDF_ITERATIONS, Wallet};
 use eonproof_core::params::COIN;
 use eonproof_core::sig::{ADDRESS_PREFIX, Address, Scheme, set_address_prefix, valid_address_prefix};
-use eonproof_core::tx::Tx;
+use eonproof_core::tx::{MAX_MEMO_BYTES, Tx, memo_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::net::SocketAddr;
@@ -1005,6 +1005,8 @@ fn overview_impl(app: &App) -> Reply<Overview> {
 #[derive(Serialize, Debug)]
 struct Quote {
     to: String,
+    /// Empty for none.
+    memo: String,
     amount: String,
     fee: String,
     total: String,
@@ -1065,7 +1067,7 @@ fn with_fee(ctx: &client::Context, build: impl Fn(u64) -> Result<Tx, String>) ->
 
 /// Builds and signs the payment, checked against the remembered network and
 /// the account's balance. Nothing is sent.
-fn build_payment(app: &App, to: &str, amount: &str) -> Reply<(Tx, client::Context, SocketAddr)> {
+fn build_payment(app: &App, to: &str, amount: &str, memo: &str) -> Reply<(Tx, client::Context, SocketAddr)> {
     let to = Address::parse(to.trim()).map_err(|e| {
         if e.to_string().contains("different Eonproof network") {
             "That address is for a different Eonproof network than the one this wallet is connected to.".to_string()
@@ -1077,11 +1079,27 @@ fn build_payment(app: &App, to: &str, amount: &str) -> Reply<(Tx, client::Contex
     if amount == 0 {
         return Err("Enter an amount greater than zero.".into());
     }
+    let memo = memo.trim().as_bytes().to_vec();
+    if memo.len() > MAX_MEMO_BYTES {
+        return Err(format!("The memo is {} bytes long; the most a payment can carry is {MAX_MEMO_BYTES}.", memo.len()));
+    }
+    if memo_text(&memo).is_none() && !memo.is_empty() {
+        return Err("A memo is one line of plain text.".into());
+    }
     let mut inner = app.lock()?;
     let Plan { ctx, node, active } = plan(app, &mut inner)?;
+    if !memo.is_empty() {
+        // A network that started before memos existed accepts them from a set block onwards.
+        let status = client::call(node, "GET", "/status", "")?;
+        let (height, from) = (status["height"].as_u64().unwrap_or(0), status["upgrade_height"].as_u64().unwrap_or(0));
+        if height + 1 < from {
+            return Err(format!("This network accepts memos from block {from}; it is at block {height} now. Send without a memo, or wait."));
+        }
+    }
     let wallet = &inner.unlocked()?.keys[active];
     let tx = with_fee(&ctx, |fee| {
-        Tx::transfer(ctx.chain_id, &wallet.key, wallet.address, ctx.next_nonce, fee, to, amount, ctx.reveal_key).map_err(|e| e.to_string())
+        Tx::transfer_with_memo(ctx.chain_id, &wallet.key, wallet.address, ctx.next_nonce, fee, to, amount, memo.clone(), ctx.reveal_key)
+            .map_err(|e| e.to_string())
     })?;
     let total = u128::from(amount) + u128::from(tx.body.fee);
     if total > u128::from(ctx.balance) {
@@ -1096,13 +1114,14 @@ fn build_payment(app: &App, to: &str, amount: &str) -> Reply<(Tx, client::Contex
 }
 
 fn quote_of(tx: &Tx, ctx: &client::Context) -> Quote {
-    let (to, amount) = match &tx.body.action {
-        eonproof_core::tx::TxAction::Transfer { to, amount, .. } => (to.to_string(), *amount),
-        eonproof_core::tx::TxAction::RotateKey { .. } => (String::new(), 0),
+    let (to, amount, memo) = match &tx.body.action {
+        eonproof_core::tx::TxAction::Transfer { to, amount, memo } => (to.to_string(), *amount, String::from_utf8_lossy(memo).into_owned()),
+        eonproof_core::tx::TxAction::RotateKey { .. } => (String::new(), 0, String::new()),
     };
     let total = amount.saturating_add(tx.body.fee);
     Quote {
         to,
+        memo,
         amount: format_coins(amount),
         fee: format_coins(tx.body.fee),
         total: format_coins(total),
@@ -1114,9 +1133,19 @@ fn quote_of(tx: &Tx, ctx: &client::Context) -> Quote {
 }
 
 /// Works out what a payment would cost, for the user to review. Sends nothing.
-fn quote_payment_impl(app: &App, to: String, amount: String) -> Reply<Quote> {
-    let (tx, ctx, _) = build_payment(app, &to, &amount)?;
+fn quote_payment_with(app: &App, to: &str, amount: &str, memo: &str) -> Reply<Quote> {
+    let (tx, ctx, _) = build_payment(app, to, amount, memo)?;
     Ok(quote_of(&tx, &ctx))
+}
+
+#[cfg(test)]
+fn quote_payment_impl(app: &App, to: String, amount: String) -> Reply<Quote> {
+    quote_payment_with(app, &to, &amount, "")
+}
+
+#[cfg(test)]
+fn send_payment_impl(app: &App, to: String, amount: String, fee: String) -> Reply<Sent> {
+    send_payment_with(app, &to, &amount, "", &fee)
 }
 
 #[derive(Serialize, Debug)]
@@ -1130,8 +1159,8 @@ struct Sent {
 
 /// Sends a payment the user has reviewed. `fee` is the fee they were shown;
 /// if the fee would now be different, nothing is sent and they review again.
-fn send_payment_impl(app: &App, to: String, amount: String, fee: String) -> Reply<Sent> {
-    let (tx, _, node) = build_payment(app, &to, &amount)?;
+fn send_payment_with(app: &App, to: &str, amount: &str, memo: &str, fee: &str) -> Reply<Sent> {
+    let (tx, _, node) = build_payment(app, to, amount, memo)?;
     if format_coins(tx.body.fee) != fee {
         return Err("The fee changed since you reviewed this payment. Review it again.".into());
     }
@@ -1398,13 +1427,13 @@ fn overview(app: State<'_, App>) -> Reply<Overview> {
 }
 
 #[tauri::command(async)]
-fn quote_payment(app: State<'_, App>, to: String, amount: String) -> Reply<Quote> {
-    quote_payment_impl(&app, to, amount)
+fn quote_payment(app: State<'_, App>, to: String, amount: String, memo: Option<String>) -> Reply<Quote> {
+    quote_payment_with(&app, &to, &amount, memo.as_deref().unwrap_or(""))
 }
 
 #[tauri::command(async)]
-fn send_payment(app: State<'_, App>, to: String, amount: String, fee: String) -> Reply<Sent> {
-    send_payment_impl(&app, to, amount, fee)
+fn send_payment(app: State<'_, App>, to: String, amount: String, fee: String, memo: Option<String>) -> Reply<Sent> {
+    send_payment_with(&app, &to, &amount, memo.as_deref().unwrap_or(""), &fee)
 }
 
 #[tauri::command(async)]

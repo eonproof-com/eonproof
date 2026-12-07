@@ -168,6 +168,7 @@ function Row({ tx, me, site }: { tx: HistoryTx; me: string; site: string | null 
       <div className="min-w-0">
         <div className="font-semibold">{title}</div>
         <div className="truncate font-mono text-xs text-slate">{detail}</div>
+        {tx.type === "transfer" && tx.memo && <div className="truncate text-xs text-slate">Memo: {tx.memo}</div>}
       </div>
       <div className="shrink-0 text-right">
         {amount && (

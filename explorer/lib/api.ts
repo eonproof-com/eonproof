@@ -43,6 +43,9 @@ export type Tx = {
   to: string | null;
   amount_coins: string | null;
   new_scheme: string | null;
+  /** The memo if it is plain text; `memo_hex` is its exact bytes, empty for none. */
+  memo?: string | null;
+  memo_hex?: string;
   fee_coins: string;
   size_bytes: number;
   block_height: number;
@@ -84,6 +87,8 @@ export type AddressInfo = {
   balance_coins: string;
   transactions_sent: string;
   key_scheme: string | null;
+  /** A scheme name, or for several keys "2-of-3 multi-signature". */
+  key_kind?: string | null;
   transaction_count: number;
   transactions: Tx[];
 };

@@ -60,6 +60,14 @@ export default async function TxPage({ params }: PageProps<"/tx/[id]">) {
             <strong>{coins(tx.amount_coins)} {TICKER}</strong>
           </Fact>
         )}
+        {tx.memo_hex && (
+          <Fact label="Memo">
+            <span className="font-mono text-sm break-all">{tx.memo ?? tx.memo_hex}</span>
+            <p className="mt-1 text-sm text-slate">
+              {tx.memo ? "Attached by the sender, for example an order number or a deposit tag." : "Attached by the sender. It is not text, so its bytes are shown."}
+            </p>
+          </Fact>
+        )}
         {tx.new_scheme && (
           <Fact label="New signing key">
             <SchemeBadge name={tx.new_scheme} />
