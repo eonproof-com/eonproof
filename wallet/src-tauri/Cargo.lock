@@ -851,6 +851,7 @@ dependencies = [
  "eonproof-core",
  "serde",
  "serde_json",
+ "socket2",
  "zeroize",
 ]
 

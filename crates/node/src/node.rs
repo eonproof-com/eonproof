@@ -507,6 +507,24 @@ fn load_or_create_identity(data_dir: Option<&PathBuf>) -> io::Result<SecretKey> 
     Ok(key)
 }
 
+/// How many finished connections the system may hold for this node to accept.
+/// The standard library asks for 128; the system caps the figure at its own limit.
+const LISTEN_BACKLOG: i32 = 4096;
+
+/// Asks the system for a longer queue of connections waiting to be accepted.
+///
+/// That queue is shared by everyone connecting: until a connection has been
+/// accepted the node cannot tell one source from another, so its per-source
+/// limits do not apply yet, and a source that fills the queue makes the
+/// system drop other people's connection attempts. A longer queue makes that
+/// harder to do. If the system refuses, the queue stays as it was.
+fn deepen_backlog(listener: TcpListener) -> TcpListener {
+    let socket = socket2::Socket::from(listener);
+    // Listening again on a listening socket only changes the length of its queue.
+    let _ = socket.listen(LISTEN_BACKLOG);
+    socket.into()
+}
+
 /// Replays stored blocks into `chain`. Blocks are normally stored parents
 /// first, but after a disk error a parent can end up written after its
 /// children, so blocks whose parent is not yet known are retried until a pass
@@ -576,7 +594,7 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
 
     let listener = match config.listen {
         Some(addr) => {
-            let l = TcpListener::bind(addr)?;
+            let l = deepen_backlog(TcpListener::bind(addr)?);
             l.set_nonblocking(true)?;
             Some(l)
         }

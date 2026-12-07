@@ -15,3 +15,5 @@ aws-lc-rs = "=1.19.0"
 zeroize = "1.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Only to ask the system for a longer queue of incoming connections.
+socket2 = "0.6"
