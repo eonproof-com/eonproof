@@ -31,7 +31,7 @@ jobs:
       matrix:
         include:
           - name: macos
-            os: macos-14
+            os: macos-15
             args: --target universal-apple-darwin --bundles dmg
             files: wallet/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           - name: windows
