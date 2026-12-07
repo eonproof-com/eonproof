@@ -15,7 +15,7 @@ use eonproof_core::mempool::{Mempool, MempoolError};
 use eonproof_core::miner::build_template;
 use eonproof_core::params::ChainParams;
 use eonproof_core::sig::{AccountKey, Address, Scheme, SecretKey};
-use eonproof_core::state::TxError;
+use eonproof_core::state::{AccountProof, TxError};
 use eonproof_core::tx::Tx;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read};
@@ -335,6 +335,10 @@ enum Request {
     Status(Sender<Status>),
     Account(Address, Sender<AccountInfo>),
     Block(BlockRef, Sender<Option<Block>>),
+    /// Up to this many main-chain headers from a height upwards.
+    Headers(u64, usize, Sender<Vec<BlockHeader>>),
+    /// What the state after the main-chain block at a height (the tip if `None`) holds for an address, with proof.
+    AccountProof(Address, Option<u64>, Sender<Option<(BlockHeader, AccountProof)>>),
     SubmitTx(Box<Tx>, Sender<Result<Hash32, String>>),
     /// Start, stop or resize this node's own processor miner.
     SetMining(Option<Address>, usize, Sender<Result<(), String>>),
@@ -429,6 +433,15 @@ impl NodeClient {
 
     pub fn block(&self, which: BlockRef) -> Result<Option<Block>, String> {
         ask(&self.events, |tx| Request::Block(which, tx))
+    }
+
+    pub fn headers(&self, from_height: u64, count: usize) -> Result<Vec<BlockHeader>, String> {
+        ask(&self.events, |tx| Request::Headers(from_height, count, tx))
+    }
+
+    /// `None` if the node no longer keeps the state at that height.
+    pub fn account_proof(&self, addr: Address, height: Option<u64>) -> Result<Option<(BlockHeader, AccountProof)>, String> {
+        ask(&self.events, |tx| Request::AccountProof(addr, height, tx))
     }
 
     /// Submits a transaction, distinguishing a refusal from no answer.
@@ -2262,6 +2275,19 @@ impl Node {
                     key_digest: account.key.as_ref().map(|k| k.digest()),
                     key_known: account.key.is_some() || self.mempool.has_pending(&addr),
                 });
+            }
+            Request::Headers(from, count, reply) => {
+                let headers = (from..from.saturating_add(count as u64))
+                    .map_while(|height| self.chain.main_hash_at(height).and_then(|hash| self.chain.header(&hash)).cloned())
+                    .collect();
+                let _ = reply.send(headers);
+            }
+            Request::AccountProof(addr, height, reply) => {
+                let found = self.chain.main_hash_at(height.unwrap_or(self.chain.height())).and_then(|hash| {
+                    let state = self.chain.state_after(&hash)?;
+                    Some((self.chain.header(&hash)?.clone(), state.prove(&addr)))
+                });
+                let _ = reply.send(found);
             }
             Request::Block(which, reply) => {
                 let hash = match which {

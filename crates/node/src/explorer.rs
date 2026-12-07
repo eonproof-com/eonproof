@@ -40,6 +40,7 @@ use crate::rpc::{Handler, HttpRequest, Reply, format_coins, serve_http};
 use eonproof_core::block::Block;
 use eonproof_core::hash::Hash32;
 use eonproof_core::sig::Address;
+use eonproof_core::codec::to_hex;
 use eonproof_core::tx::{Tx, TxAction, memo_text};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -239,6 +240,9 @@ impl Explorer {
             ["api", "tx", id] => self.api_tx(id),
             ["api", "address", addr] => self.api_address(addr),
             ["api", "search"] => self.api_search(query),
+            ["api", "light", "headers"] => self.light_headers(query),
+            ["api", "light", "account", addr] => self.light_account(addr, query),
+            ["api", "light", "tx", id] => self.light_tx(id),
             _ => Page::NotFound("unknown endpoint".into()),
         };
         let (status, value) = match page {
@@ -369,6 +373,64 @@ impl Explorer {
             object.insert("registers_key".into(), json!(tx.auth_key.as_ref().map(|key| key.describe())));
         }
         Page::Json(value)
+    }
+
+    // What a wallet that keeps only headers asks for (see `light.rs`). Every
+    // answer is either headers, which it checks itself, or a proof against one.
+
+    fn light_headers(&self, query: &str) -> Page {
+        let from = query_value(query, "from").and_then(|v| v.parse::<u64>().ok()).unwrap_or(1).max(1);
+        let limit = query_value(query, "limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(crate::light::MAX_HEADERS).clamp(1, crate::light::MAX_HEADERS);
+        let Ok(headers) = self.client.headers(from, limit) else { return Page::Unavailable };
+        Page::Json(json!({ "from": from, "headers": headers.iter().map(|h| to_hex(&h.encode())).collect::<Vec<_>>() }))
+    }
+
+    fn light_account(&self, text: &str, query: &str) -> Page {
+        let Ok(addr) = Address::parse(text) else {
+            return Page::BadRequest("not a valid address".into());
+        };
+        let height = match query_value(query, "height") {
+            None => None,
+            Some(text) => match text.parse::<u64>() {
+                Ok(height) => Some(height),
+                Err(_) => return Page::BadRequest("height must be a number".into()),
+            },
+        };
+        match self.client.account_proof(addr, height) {
+            Err(_) => Page::Unavailable,
+            Ok(None) => Page::NotFound("this node keeps balances only for recent blocks; ask for a height nearer the tip".into()),
+            Ok(Some((header, proof))) => {
+                let mut w = eonproof_core::codec::Writer::new();
+                proof.encode(&mut w);
+                Page::Json(json!({ "height": header.height, "header": to_hex(&header.encode()), "proof": to_hex(&w.finish()) }))
+            }
+        }
+    }
+
+    fn light_tx(&self, id: &str) -> Page {
+        let Ok(id) = Hash32::from_hex(id) else {
+            return Page::BadRequest("expected a 64-digit transaction id".into());
+        };
+        let (block, i) = match self.find_tx(&id) {
+            Err(()) => return Page::Unavailable,
+            Ok(None) => return Page::NotFound("no confirmed transaction with this id is known".into()),
+            Ok(Some(found)) => found,
+        };
+        let tx = &block.txs[i];
+        // The block commits to each transaction together with its signatures, so without them nothing can be proved.
+        if tx.signature.is_empty() {
+            return Page::NotFound("this node has discarded this transaction's signatures; ask a node that keeps everything".into());
+        }
+        let hashes: Vec<Hash32> = block.txs.iter().map(Tx::witness_hash).collect();
+        let Some(proof) = eonproof_core::hash::merkle_proof(&hashes, i) else { return Page::Unavailable };
+        let mut w = eonproof_core::codec::Writer::new();
+        proof.encode(&mut w);
+        Page::Json(json!({
+            "height": block.header.height,
+            "header": to_hex(&block.header.encode()),
+            "proof": to_hex(&w.finish()),
+            "tx": to_hex(&tx.encode()),
+        }))
     }
 
     fn api_address(&self, text: &str) -> Page {

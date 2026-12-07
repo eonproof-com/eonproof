@@ -100,10 +100,114 @@ pub fn merkle_root(items: &[Hash32]) -> Hash32 {
     level[0]
 }
 
+/// Proof that one item is at a given place in a list with a known
+/// [`merkle_root`]: the hashes beside the path from the item up to the root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerkleProof {
+    pub index: u32,
+    /// How many items the list has, which fixes the shape of the tree.
+    pub count: u32,
+    pub siblings: Vec<Hash32>,
+}
+
+/// The proof for `items[index]`; `None` if there is no such item.
+pub fn merkle_proof(items: &[Hash32], index: usize) -> Option<MerkleProof> {
+    if index >= items.len() || items.len() > u32::MAX as usize {
+        return None;
+    }
+    let mut level: Vec<Hash32> = items.iter().map(|h| tagged(TAG_MERKLE_LEAF, &[&h.0])).collect();
+    let (mut at, mut siblings) = (index, Vec::new());
+    while level.len() > 1 {
+        // The last node of an odd level has nothing beside it and moves up unchanged.
+        if let Some(beside) = level.get(at ^ 1) {
+            siblings.push(*beside);
+        }
+        level = level
+            .chunks(2)
+            .map(|pair| match pair {
+                [l, r] => tagged(TAG_MERKLE_NODE, &[&l.0, &r.0]),
+                _ => pair[0],
+            })
+            .collect();
+        at /= 2;
+    }
+    Some(MerkleProof { index: index as u32, count: items.len() as u32, siblings })
+}
+
+impl MerkleProof {
+    /// The root this proof gives for `item`. It proves the item is in a list
+    /// only if this equals that list's root; `None` if the proof is malformed.
+    /// What is proved is that the item is in the list, at `index`. The
+    /// length of the list is not: `count` only says how to read the proof.
+    pub fn root(&self, item: &Hash32) -> Option<Hash32> {
+        if self.index >= self.count {
+            return None;
+        }
+        let mut hash = tagged(TAG_MERKLE_LEAF, &[&item.0]);
+        let (mut at, mut width) = (self.index, self.count);
+        let mut siblings = self.siblings.iter();
+        while width > 1 {
+            if at ^ 1 < width {
+                let beside = siblings.next()?;
+                hash = if at & 1 == 0 { tagged(TAG_MERKLE_NODE, &[&hash.0, &beside.0]) } else { tagged(TAG_MERKLE_NODE, &[&beside.0, &hash.0]) };
+            }
+            (at, width) = (at / 2, width.div_ceil(2));
+        }
+        // Nothing may be left over: a proof has one form.
+        siblings.next().is_none().then_some(hash)
+    }
+
+    pub fn encode(&self, w: &mut crate::codec::Writer) {
+        w.u32(self.index).u32(self.count).u8(self.siblings.len() as u8);
+        for sibling in &self.siblings {
+            w.fixed(&sibling.0);
+        }
+    }
+
+    pub fn decode(r: &mut crate::codec::Reader<'_>) -> Result<MerkleProof, DecodeError> {
+        let (index, count, n) = (r.u32()?, r.u32()?, r.u8()?);
+        // A tree of at most 2^32 items is at most 32 levels deep.
+        if n > 32 {
+            return Err(DecodeError::Invalid("merkle proof too long"));
+        }
+        let siblings = (0..n).map(|_| r.fixed().map(Hash32)).collect::<Result<_, _>>()?;
+        Ok(MerkleProof { index, count, siblings })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sha3::{Digest, Sha3_256};
+
+    #[test]
+    fn a_merkle_proof_gives_the_root_for_its_item_and_for_nothing_else() {
+        for count in 1..=17usize {
+            let items: Vec<Hash32> = (0..count).map(|i| tagged("item", &[&(i as u32).to_be_bytes()])).collect();
+            let root = merkle_root(&items);
+            for index in 0..count {
+                let proof = merkle_proof(&items, index).unwrap();
+                assert_eq!(proof.root(&items[index]), Some(root), "{index} of {count}");
+                // Another item, another place, or another size of list does not give the root.
+                assert_ne!(proof.root(&tagged("item", &[b"other"])), Some(root));
+                assert_ne!(MerkleProof { index: proof.index + 1, ..proof.clone() }.root(&items[index]), Some(root), "{index} of {count}");
+                // One hash more or fewer than the shape calls for is malformed.
+                let mut longer = proof.clone();
+                longer.siblings.push(root);
+                assert_eq!(longer.root(&items[index]), None);
+                if !proof.siblings.is_empty() {
+                    let mut shorter = proof.clone();
+                    shorter.siblings.pop();
+                    assert_eq!(shorter.root(&items[index]), None);
+                }
+                let mut w = crate::codec::Writer::new();
+                proof.encode(&mut w);
+                assert_eq!(MerkleProof::decode(&mut crate::codec::Reader::new(&w.finish())).unwrap(), proof);
+            }
+            assert!(merkle_proof(&items, count).is_none());
+        }
+        assert!(merkle_proof(&[], 0).is_none());
+    }
 
     #[test]
     fn matches_independent_sha3_implementation() {

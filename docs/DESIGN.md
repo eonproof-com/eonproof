@@ -435,6 +435,44 @@ Not done: letting a new node catch up from stripped blocks alone, trusting
 the accumulated proof of work for the signatures it cannot see. That is a
 change to what a new node verifies, and needs its own design.
 
+### Wallets that keep only headers (`light.rs`)
+
+A header is 168 bytes: about 44 MB for a year of blocks. Its difficulty
+follows from its parent's height and timestamp alone, so a chain of headers
+can be checked in full (parent, height, difficulty, proof of work,
+timestamps) without any block contents. A light wallet does that, keeps the
+chain with the most work, and refuses a fork below `max_reorg_depth` as full
+nodes do.
+
+Each header commits to the whole state (`state_root`) and to its
+transactions (`tx_root`), so a full node can prove things to such a wallet:
+
+- **A balance.** The state is a binary radix tree. The proof is the search
+  for the address written down: for each branch from the root, the bit
+  tested and the hash of the side not taken, then the leaf arrived at. The
+  wallet recomputes the root from it and compares with the header. If the
+  leaf is another address, the proof shows the address has no account,
+  because a search for a key that is present always ends at that key. The
+  wallet checks that every step went the way its own address's bits say, so
+  a proof for one address proves nothing about another. About a kilobyte
+  for a million accounts.
+- **That a transaction is in a block.** A Merkle branch from the
+  transaction's witness hash to `tx_root`. This needs the transaction with
+  its signatures, so only a node that has not discarded them can give it.
+
+A node serves these from its explorer interface: `/api/light/headers`,
+`/api/light/account/ADDRESS?height=H` (for heights whose state it still
+holds, the newest `max_reorg_depth`), and `/api/light/tx/ID`. Nothing in the
+block rules changed for this.
+
+What such a wallet cannot check is that the chain with the most work obeys
+the rules, since it never sees other accounts' transactions. A node cannot
+give it a false balance or invent a payment; a node can fail to answer or
+show a stale chain, which asking several nodes defeats. This is the trade
+Bitcoin's header-only wallets make, with one difference in the wallet's
+favour: because the header commits to balances, the wallet learns its
+balance directly and does not depend on a node listing every payment to it.
+
 ## 10. Wallet files (`crates/node/src/wallet.rs`)
 
 A wallet file is JSON holding the address, scheme, public key, and the secret

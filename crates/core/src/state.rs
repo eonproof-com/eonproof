@@ -29,13 +29,118 @@ pub struct Account {
 
 impl Account {
     fn leaf_hash(&self, addr: &Address) -> Hash32 {
-        let mut w = Writer::new();
-        w.fixed(&addr.0).u64(self.balance).u64(self.nonce);
-        match &self.key {
-            None => w.u8(0).fixed(&[0u8; 32]),
-            Some(key) => w.u8(1).fixed(&key.digest().0),
+        leaf_hash(addr, self.balance, self.nonce, self.key.as_ref().map(|key| key.digest()).as_ref())
+    }
+}
+
+fn leaf_hash(addr: &Address, balance: u64, nonce: u64, key_digest: Option<&Hash32>) -> Hash32 {
+    let mut w = Writer::new();
+    w.fixed(&addr.0).u64(balance).u64(nonce);
+    match key_digest {
+        None => w.u8(0).fixed(&[0u8; 32]),
+        Some(digest) => w.u8(1).fixed(&digest.0),
+    };
+    tagged("eonproof/state-leaf", &[&w.finish()])
+}
+
+fn branch_hash(bit: u16, left: &Hash32, right: &Hash32) -> Hash32 {
+    tagged("eonproof/state-node", &[&bit.to_be_bytes(), &left.0, &right.0])
+}
+
+/// What a state holds for one address, as a proof establishes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct ProvenAccount {
+    pub balance: u64,
+    pub nonce: u64,
+    /// `AccountKey::digest` of the registered key, if there is one.
+    pub key_digest: Option<Hash32>,
+}
+
+/// Proof of what a state with a known root hash holds for an address: the
+/// account, or that there is none. A block header commits to the state's
+/// root, so someone who has only headers can check a balance with this.
+///
+/// It is the search for the address written down: at each branch on the way
+/// from the root, the bit tested and the hash of the side not taken, and
+/// then the leaf the search arrives at. If that leaf is the address, these
+/// are its balance, nonce and key. If it is some other address, the address
+/// is not in the state: a search for a key that is present always ends at it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountProof {
+    /// From the root downwards.
+    pub path: Vec<(u16, Hash32)>,
+    /// The leaf the search ends at; `None` only for a state with no accounts.
+    pub leaf: Option<(Address, ProvenAccount)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadProof;
+
+impl AccountProof {
+    /// Checks the proof against a state root and returns what that state
+    /// holds for `addr` (an empty account if it holds nothing).
+    pub fn verify(&self, root: &Hash32, addr: &Address) -> Result<ProvenAccount, BadProof> {
+        let Some((leaf_addr, account)) = &self.leaf else {
+            let empty = self.path.is_empty() && *root == tagged("eonproof/state-empty", &[]);
+            return if empty { Ok(ProvenAccount::default()) } else { Err(BadProof) };
         };
-        tagged("eonproof/state-leaf", &[&w.finish()])
+        let mut hash = leaf_hash(leaf_addr, account.balance, account.nonce, account.key_digest.as_ref());
+        let mut bit_below = 256u32;
+        for (bit, beside) in self.path.iter().rev() {
+            // Bits are tested in rising order from the root, and the search
+            // goes the way the address's bit says; so does the leaf it ends at.
+            if u32::from(*bit) >= bit_below || bit_at(leaf_addr, *bit) != bit_at(addr, *bit) {
+                return Err(BadProof);
+            }
+            bit_below = u32::from(*bit);
+            hash = if bit_at(addr, *bit) { branch_hash(*bit, beside, &hash) } else { branch_hash(*bit, &hash, beside) };
+        }
+        if hash != *root {
+            return Err(BadProof);
+        }
+        Ok(if leaf_addr == addr { *account } else { ProvenAccount::default() })
+    }
+
+    pub fn encode(&self, w: &mut Writer) {
+        w.u16(self.path.len() as u16);
+        for (bit, beside) in &self.path {
+            w.u16(*bit).fixed(&beside.0);
+        }
+        match &self.leaf {
+            None => {
+                w.u8(0);
+            }
+            Some((addr, account)) => {
+                w.u8(1).fixed(&addr.0).u64(account.balance).u64(account.nonce);
+                match &account.key_digest {
+                    None => w.u8(0),
+                    Some(digest) => w.u8(1).fixed(&digest.0),
+                };
+            }
+        }
+    }
+
+    pub fn decode(r: &mut crate::codec::Reader<'_>) -> Result<AccountProof, crate::codec::DecodeError> {
+        use crate::codec::DecodeError::Invalid;
+        let steps = r.u16()?;
+        // An address has 256 bits, so no search is longer.
+        if steps > 256 {
+            return Err(Invalid("account proof too long"));
+        }
+        let path = (0..steps).map(|_| Ok((r.u16()?, Hash32(r.fixed()?)))).collect::<Result<Vec<_>, crate::codec::DecodeError>>()?;
+        let flag = |r: &mut crate::codec::Reader<'_>| match r.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Invalid("bad flag in account proof")),
+        };
+        let leaf = if flag(r)? {
+            let (addr, balance, nonce) = (Address(r.fixed()?), r.u64()?, r.u64()?);
+            let key_digest = if flag(r)? { Some(Hash32(r.fixed()?)) } else { None };
+            Some((addr, ProvenAccount { balance, nonce, key_digest }))
+        } else {
+            None
+        };
+        Ok(AccountProof { path, leaf })
     }
 }
 
@@ -57,7 +162,7 @@ impl Node {
     }
 
     fn branch(bit: u16, left: Arc<Node>, right: Arc<Node>) -> Arc<Node> {
-        let hash = tagged("eonproof/state-node", &[&bit.to_be_bytes(), &left.hash().0, &right.hash().0]);
+        let hash = branch_hash(bit, &left.hash(), &right.hash());
         Arc::new(Node::Branch { bit, left, right, hash })
     }
 }
@@ -104,6 +209,25 @@ impl State {
                 Node::Leaf { addr: a, account, .. } => return (a == addr).then_some(account),
                 Node::Branch { bit, left, right, .. } => {
                     node = if bit_at(addr, *bit) { right } else { left };
+                }
+            }
+        }
+    }
+
+    /// Proof of what this state holds for `addr`, checkable against [`State::root_hash`].
+    pub fn prove(&self, addr: &Address) -> AccountProof {
+        let mut path = Vec::new();
+        let Some(mut node) = self.root.as_deref() else { return AccountProof { path, leaf: None } };
+        loop {
+            match node {
+                Node::Leaf { addr: found, account, .. } => {
+                    let proven = ProvenAccount { balance: account.balance, nonce: account.nonce, key_digest: account.key.as_ref().map(|k| k.digest()) };
+                    return AccountProof { path, leaf: Some((*found, proven)) };
+                }
+                Node::Branch { bit, left, right, .. } => {
+                    let (taken, beside) = if bit_at(addr, *bit) { (right, left) } else { (left, right) };
+                    path.push((*bit, beside.hash()));
+                    node = taken;
                 }
             }
         }

@@ -318,6 +318,11 @@ impl Chain {
         self.entries.contains_key(hash)
     }
 
+    /// The state after the given block, while it is kept: for the newest `max_reorg_depth` blocks.
+    pub fn state_after(&self, hash: &Hash32) -> Option<&State> {
+        self.entries.get(hash)?.state.as_ref()
+    }
+
     /// Mining rewards of `miner` that are still waiting to mature at the tip:
     /// the amount held for it, how many rewards that is, and the height of
     /// the block that will pay out the earliest of them.
