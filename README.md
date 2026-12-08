@@ -20,11 +20,13 @@ share, and a mining reward can be spent 500 blocks (about 17 hours) after it
 is mined. There are no smart contracts; the chain does payments and key
 changes only.
 
-**Status: audit-ready prototype, not production.** It has an extensive test
-suite and has been through internal adversarial review, but it has not had an
-independent external security audit, and its public test network is new. Do
-not put real value on it until it has had both an audit and time under attack. See [docs/SECURITY.md](docs/SECURITY.md)
-for exactly what has and has not been verified.
+**Status: experimental, not production.** It has an extensive test suite and
+has been through internal adversarial review, and its public test network is
+new. Do not put real value on it until it has had time under attack and
+review by people outside the project. That review is open to anyone: run it,
+read the code, try to break it, and open an issue or a pull request. See
+[docs/SECURITY.md](docs/SECURITY.md) for exactly what has and has not been
+verified.
 
 ## Build
 

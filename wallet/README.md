@@ -47,8 +47,9 @@ list of commands the interface may call, each a call into the core.
 - A dishonest node can show a wrong balance or withhold a payment. It cannot
   move coins or change where a payment goes.
 
-This wallet has automated tests but has **not been independently reviewed**.
-Use it with test networks only for now.
+This wallet is experimental. It has automated tests, and few people outside
+the project have read its code yet: reviews, bug reports and pull requests
+are welcome. Use it with test networks only for now.
 
 ## Recovery phrase
 

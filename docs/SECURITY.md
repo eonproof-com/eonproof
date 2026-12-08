@@ -2,7 +2,7 @@
 
 ## Read this first
 
-eonproof is an **audit-ready prototype**. It is not safe to hold real value yet.
+eonproof is **experimental software**. It is not safe to hold real value yet.
 
 What has been done: the design uses standardized post-quantum cryptography
 throughout; the code has an extensive automated test suite; and it has been
@@ -12,9 +12,11 @@ testing), whose findings are listed below with their resolutions.
 
 What has **not** been done, and must be before real funds depend on it:
 
-1. **An independent security audit by human specialists** in consensus
-   protocols and cryptographic engineering. Automated reviewers share blind
-   spots with the author; they are a filter, not a certificate.
+1. **Review by people outside the project**, especially those who know
+   consensus protocols and cryptographic engineering. Automated reviewers
+   share blind spots with the author; they are a filter, not a certificate.
+   The code is open so that anyone can do this: read it, run it, try to
+   break it, and open an issue or a pull request.
 2. **A public test network** run for months under real, adversarial conditions.
 3. **Economic design**: block time, initial difficulty, issuance and fee
    policy are development placeholders. A new proof-of-work chain with little
@@ -333,7 +335,7 @@ These are understood properties of the current design, not undiscovered bugs.
   follows the most-work chain at any depth. Forks deeper than
   `max_reorg_depth` take the header-verified path, which rebuilds the chain
   from genesis.
-- **Peer discovery is simple, and has not been independently reviewed.** It
+- **Peer discovery is simple, and has had no review from outside the project.** It
   was added after every review round recorded here. A node whose peers are
   all malicious can be kept from seeing the best chain (an "eclipse"); it
   cannot be made to accept invalid data. What limits an attacker: a node
@@ -369,7 +371,7 @@ These are understood properties of the current design, not undiscovered bugs.
   rule at its real value of 500, and reorganisations between live nodes with
   maturity on. A reorganisation deeper than the maturity period can still
   undo spent rewards, as in Bitcoin.
-- **The desktop wallet has not been independently reviewed.** It was built
+- **The desktop wallet has had no review from outside the project.** It was built
   after every review round recorded here. Its trusted side has tests against
   real nodes (wallet lifecycle, idle lock, a full payment, and refusal to sign
   for a node on another network), and its interface has no file, shell or
@@ -416,7 +418,7 @@ is a consensus change.
 
 ## Before a real network
 
-- [ ] External audit of `crates/core` and `crates/node` by specialists.
+- [ ] Review of `crates/core` and `crates/node` by developers outside the project.
 - [ ] Resolve the SLH-DSA dependency.
 - [ ] Coverage-guided fuzzing (`cargo fuzz`) of every decoder and of block and
       transaction validation, run continuously.
@@ -424,13 +426,13 @@ is a consensus change.
       (`.github/workflows/ci.yml`).
 - [ ] Continuous integration also running the test that checks signatures
       against a live OpenSSL (`--include-ignored`; needs Node.js with OpenSSL 3.5).
-- [ ] Independent review of the block explorer.
-- [ ] Independent review of the desktop wallet, and signed release builds.
-- [ ] Independent review of the recovery-phrase key derivation (`crates/node/src/seed.rs`). It is this
+- [ ] Outside review of the block explorer.
+- [ ] Outside review of the desktop wallet, and signed release builds.
+- [ ] Outside review of the recovery-phrase key derivation (`crates/node/src/seed.rs`). It is this
       chain's own construction; once wallets exist it can never change.
 - [ ] Persistent state database, snapshots, and bounded memory.
 - [x] Peer discovery (basic; see known limitations).
-- [ ] Independent review of peer discovery; bucketed address tables and anchor connections.
+- [ ] Outside review of peer discovery; bucketed address tables and anchor connections.
 - [ ] Cost-based rate limiting of peer requests.
 - [x] Reward maturity period (500 blocks on a standard network).
 - [x] Economic parameters: 21 million cap, 2-minute blocks, 10 EPROOF reward

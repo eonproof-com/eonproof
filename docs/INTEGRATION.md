@@ -4,8 +4,7 @@ How to accept deposits, send withdrawals and keep keys safe, using a node you
 run yourself. Everything here works on the testnet today; memos and
 multi-signature accounts become valid there at block 5,000.
 
-Eonproof is experimental software that has not had an external audit. Test
-on the testnet first.
+Eonproof is experimental software. Test on the testnet first.
 
 ## The model in one paragraph
 
