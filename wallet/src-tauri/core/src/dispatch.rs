@@ -42,7 +42,7 @@ pub fn call(app: &App, command: &str, args: &Value) -> Reply<Value> {
         "add_account" => answer(add_account_impl(app, text(args, "name")?, text(args, "password")?)),
         "find_accounts" => answer(find_accounts_impl(app, text(args, "password")?)),
         "rename_wallet" => answer(rename_wallet_impl(app, text(args, "name")?)),
-        "remove_wallet" => answer(remove_wallet_impl(app, text(args, "password")?)),
+        "remove_wallet" => answer(remove_wallet_impl(app, text(args, "password")?, optional(args, "name"))),
         "session" => answer(session_impl(app)),
         "activity" => answer(activity_impl(app)),
         "get_settings" => answer(get_settings_impl(app)),

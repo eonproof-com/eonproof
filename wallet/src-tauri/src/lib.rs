@@ -68,8 +68,8 @@ fn rename_wallet(app: State<'_, App>, name: String) -> Reply<Session> {
 
 /// Removes the open wallet from this computer, for its password.
 #[tauri::command(async)]
-fn remove_wallet(app: State<'_, App>, password: String) -> Reply<()> {
-    remove_wallet_impl(&app, password)
+fn remove_wallet(app: State<'_, App>, password: String, name: Option<String>) -> Reply<()> {
+    remove_wallet_impl(&app, password, name.unwrap_or_default())
 }
 
 #[tauri::command(async)]

@@ -624,16 +624,23 @@ pub fn rename_wallet_impl(app: &App, new_name: String) -> Reply<Session> {
     Ok(unlocked.session())
 }
 
-/// Removes the open wallet's files from this device and locks. Asks for the
-/// password again: afterwards only the recovery phrase (or a copy of the
-/// files) can bring the wallet back. Nothing on the chain changes.
-pub fn remove_wallet_impl(app: &App, password: String) -> Reply<()> {
+/// Removes a wallet's files from this device: the open wallet, which is
+/// then locked, or with `name` another one, which leaves the open wallet as
+/// it is. Asks for the password of the wallet being removed: afterwards only
+/// the recovery phrase (or a copy of the files) can bring it back. Nothing
+/// on the chain changes.
+pub fn remove_wallet_impl(app: &App, password: String, name: String) -> Reply<()> {
     let password = Zeroizing::new(password);
     let mut inner = app.lock()?;
-    let name = inner.unlocked()?.name.clone();
+    let open = inner.unlocked()?.name.clone();
+    let name = if name.is_empty() { open.clone() } else { name };
     app.open_keys(&name, &password)?;
     let files = files_of(app, &name)?;
-    inner.unlocked = None;
+    if name == open {
+        inner.unlocked = None;
+    } else {
+        inner.unlocked()?.last_activity = Instant::now();
+    }
     // The first key last: while it is there the wallet is still listed, so a failure part-way can be seen and retried.
     for path in files.iter().rev() {
         std::fs::remove_file(path).map_err(|e| format!("The wallet could not be removed completely ({}): {e}", path.display()))?;

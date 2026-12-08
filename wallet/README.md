@@ -88,8 +88,9 @@ disk each account is a wallet of its own, and its seed file records which
 account of the phrase it is; that number is bound into the file's encryption.
 
 The wallet's name in the top bar opens the list of accounts: switch, add
-one, look for accounts made elsewhere, rename, or remove the open one from
-this computer (for its password; the phrase brings it back). On the lock screen each
+one, look for accounts made elsewhere, rename the open one, or remove any of
+them from this computer (for the password; the phrase brings it back, and
+removing one that is not open leaves the open one as it is). On the lock screen each
 account is listed as a wallet and opens with the password.
 
 On disk a wallet is `<name>.wallet.json` (the first key), `<name>.seed.json`

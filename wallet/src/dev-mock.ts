@@ -21,6 +21,7 @@ const phrase =
   "void come effort suffer camp survey warrior heavy shoot primary clutch crush open amazing screen patrol group space point ten exist slush involve unfold";
 const now = Math.floor(Date.now() / 1000);
 
+const removed = new Set<string>();
 mockIPC(async (command, args) => {
   const a = args as Record<string, string>;
   switch (command) {
@@ -48,7 +49,7 @@ mockIPC(async (command, args) => {
       return [
         { name: session.name, address, scheme: session.scheme, account: 0, current: true, same_phrase: true },
         ...Array.from({ length: 11 }, (_, i) => ({ name: `Account ${i + 2}`, address: address.slice(0, 5) + String(i).repeat(4) + address.slice(9), scheme: session.scheme, account: i + 1, current: false, same_phrase: true })),
-      ];
+      ].filter((e) => !removed.has(e.name));
     case "add_account":
       // Slow on purpose, to show what the dialog looks like while the wallet works.
       await new Promise((r) => setTimeout(r, 2500));
@@ -56,6 +57,10 @@ mockIPC(async (command, args) => {
       return session;
     case "remove_wallet":
       if (a.password !== "demo") throw "That password does not open this wallet. Nothing was removed.";
+      if (a.name) {
+        removed.add(String(a.name));
+        return null;
+      }
       open = false;
       return null;
     case "my_public_key":

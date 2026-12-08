@@ -811,6 +811,18 @@ fn a_wallet_can_be_renamed_and_removed_only_while_open_and_with_its_password() {
     assert!(call(&app, "rename_wallet", &json!({ "name": "x" })).is_err());
     assert!(call(&app, "remove_wallet", &json!({ "password": PASSWORD })).is_err());
     unlock_impl(&app, "savings".into(), PASSWORD.into()).unwrap();
+
+    // Another wallet is removed by name, for its password, and the open one stays open.
+    create_wallet_impl(&app, "spare".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    unlock_impl(&app, "savings".into(), PASSWORD.into()).unwrap();
+    assert!(call(&app, "remove_wallet", &json!({ "password": "not the password", "name": "spare" })).unwrap_err().contains("does not open"));
+    assert!(call(&app, "remove_wallet", &json!({ "password": PASSWORD, "name": "../escape" })).is_err());
+    assert!(call(&app, "remove_wallet", &json!({ "password": PASSWORD, "name": "nobody" })).is_err());
+    call(&app, "remove_wallet", &json!({ "password": PASSWORD, "name": "spare" })).unwrap();
+    assert_eq!(session_impl(&app).unwrap().unwrap().name, "savings", "the open wallet is untouched");
+    let names: Vec<String> = list_wallets_impl(&app).unwrap().into_iter().map(|w| w.name).collect();
+    assert!(!names.contains(&"spare".to_string()) && names.contains(&"savings".to_string()) && names.contains(&"other".to_string()), "{names:?}");
+
     assert!(call(&app, "remove_wallet", &json!({ "password": "not the password" })).unwrap_err().contains("does not open"));
     assert!(session_impl(&app).unwrap().is_some(), "a wrong password leaves the wallet open and in place");
     call(&app, "remove_wallet", &json!({ "password": PASSWORD })).unwrap();

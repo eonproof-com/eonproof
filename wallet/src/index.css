@@ -16,6 +16,8 @@
   --violet: #6a55c2;
   --tint: #e3f1ee;
   --danger: #b3261e;
+  /* Scrollbars and other built-in controls follow the light or dark palette. */
+  color-scheme: light dark;
 }
 
 @media (prefers-color-scheme: dark) {

@@ -160,7 +160,8 @@ export const api = {
   findAccounts: (password: string) => invoke<string[]>("find_accounts", { password }),
   renameWallet: (name: string) => invoke<Session>("rename_wallet", { name }),
   /** Removes the open wallet's files from this computer and locks. */
-  removeWallet: (password: string) => invoke<void>("remove_wallet", { password }),
+  /** Removes the open wallet, or with a name another one, which leaves the open wallet as it is. */
+  removeWallet: (password: string, name?: string) => invoke<void>("remove_wallet", { password, name: name ?? null }),
   session: () => invoke<Session | null>("session"),
   activity: () => invoke<void>("activity"),
   getSettings: () => invoke<Settings>("get_settings"),

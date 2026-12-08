@@ -30,6 +30,8 @@ export function Accounts({
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The account being removed. */
+  const [target, setTarget] = useState<AccountEntry | null>(null);
 
   const load = useCallback(() => {
     api.accounts().then(setEntries, () => setEntries([]));
@@ -43,7 +45,10 @@ export function Accounts({
   }, [busy, onClose]);
 
   const back = () => {
+    // Nothing to go back from until the wallet has answered.
+    if (busy) return;
     setDoing("list");
+    setTarget(null);
     setName("");
     setPassword("");
     setProblem(null);
@@ -81,17 +86,29 @@ export function Accounts({
             </p>
             <ul className="mt-4 min-h-0 divide-y divide-line overflow-y-auto border-y border-line">
               {mine.map((entry) => (
-                <li key={entry.name}>
+                <li key={entry.name} className="group flex items-center gap-2">
                   <button
                     disabled={entry.current || busy}
                     onClick={() => run(async () => onSwitch(await api.switchAccount(entry.name)))}
-                    className="flex w-full items-center gap-3 py-3 text-left enabled:hover:text-verdigris"
+                    className="flex min-w-0 flex-1 items-center gap-3 py-3 text-left enabled:hover:text-verdigris"
                   >
                     <span className="flex-1">
                       <span className="block font-semibold">{entry.name}</span>
                       <span className="block font-mono text-xs text-slate">{shorten(entry.address)}</span>
                     </span>
                     {entry.current && <span className="rounded-full bg-tint px-2.5 py-0.5 text-xs font-semibold text-verdigris">Open</span>}
+                  </button>
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      setNote(null);
+                      setTarget(entry);
+                      setDoing("remove");
+                    }}
+                    className="shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-slate hover:text-danger disabled:opacity-50"
+                    aria-label={`Remove ${entry.name} from this computer`}
+                  >
+                    Remove
                   </button>
                 </li>
               ))}
@@ -139,15 +156,6 @@ export function Accounts({
               >
                 Rename
               </Button>
-              <Button
-                variant="quiet"
-                onClick={() => {
-                  setNote(null);
-                  setDoing("remove");
-                }}
-              >
-                Remove
-              </Button>
               <Button variant="quiet" className="ml-auto" onClick={onClose}>
                 Close
               </Button>
@@ -179,7 +187,7 @@ export function Accounts({
               <Button type="submit" disabled={busy || !name.trim() || !password}>
                 {busy ? "Adding…" : "Add account"}
               </Button>
-              <Button type="button" variant="quiet" onClick={back} disabled={busy} className={busy ? "invisible" : ""}>
+              <Button type="button" variant="quiet" onClick={back}>
                 Back
               </Button>
             </div>
@@ -209,7 +217,7 @@ export function Accounts({
               <Button type="submit" disabled={busy || !password}>
                 {busy ? "Looking…" : "Look on the chain"}
               </Button>
-              <Button type="button" variant="quiet" onClick={back} disabled={busy} className={busy ? "invisible" : ""}>
+              <Button type="button" variant="quiet" onClick={back}>
                 Back
               </Button>
             </div>
@@ -234,7 +242,7 @@ export function Accounts({
               <Button type="submit" disabled={busy || !name.trim() || name.trim() === session.name}>
                 Save name
               </Button>
-              <Button type="button" variant="quiet" onClick={back} disabled={busy} className={busy ? "invisible" : ""}>
+              <Button type="button" variant="quiet" onClick={back}>
                 Back
               </Button>
             </div>
@@ -247,15 +255,22 @@ export function Accounts({
             onSubmit={(e) => {
               e.preventDefault();
               run(async () => {
-                await api.removeWallet(password);
-                onRemoved();
+                const gone = target ?? { name: session.name, current: true };
+                await api.removeWallet(password, gone.current ? undefined : gone.name);
+                if (gone.current) return onRemoved();
+                setDoing("list");
+                setTarget(null);
+                setPassword("");
+                setNote(`${gone.name} was removed from this computer.`);
+                load();
               });
             }}
           >
-            <h2 className="font-display text-xl font-bold">Remove {session.name} from this computer</h2>
+            <h2 className="font-display text-xl font-bold">Remove {target?.name ?? session.name} from this computer</h2>
             <p className="text-sm text-slate">
-              Its files are deleted from this computer. Nothing on the chain changes: the coins stay at the address
-              {balance !== null && Number(balance) > 0 ? (
+              Its files are deleted from this computer. Nothing on the chain changes: the coins stay at the address{" "}
+              <span className="font-mono text-xs">{shorten(target?.address ?? session.address)}</span>
+              {(!target || target.current) && balance !== null && Number(balance) > 0 ? (
                 <>
                   , which holds{" "}
                   <span className="font-semibold text-ink">
@@ -263,7 +278,7 @@ export function Accounts({
                   </span>
                 </>
               ) : null}
-              .
+              .{target && !target.current ? " Open the account first if you want to see what it holds." : ""}
             </p>
             <Alert tone={session.has_phrase ? "caution" : "danger"}>
               {session.has_phrase
@@ -275,7 +290,7 @@ export function Accounts({
               <Button type="submit" variant="danger" disabled={busy || !password}>
                 {busy ? "Removing…" : "Remove from this computer"}
               </Button>
-              <Button type="button" variant="quiet" onClick={back} disabled={busy} className={busy ? "invisible" : ""}>
+              <Button type="button" variant="quiet" onClick={back}>
                 Back
               </Button>
             </div>
