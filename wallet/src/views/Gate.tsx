@@ -35,8 +35,8 @@ export function Gate({
         </div>
         <div className="mb-4">
           <Alert tone="caution">
-            Experimental software. Eonproof has not been independently audited. Use it at your own risk, and do not
-            keep more in it than you can afford to lose.
+            Experimental, open-source software. Use it at your own risk, and do not keep more in it than you can
+            afford to lose.
           </Alert>
         </div>
         {notice && (

@@ -116,4 +116,4 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --title "Eonproof Wallet ${TAG#wallet-v}" \
-            --notes "Experimental software. Not independently audited. Use at your own risk. Check your download against SHA256SUMS."
+            --notes "Experimental, open-source software. Use at your own risk. Check your download against SHA256SUMS."
