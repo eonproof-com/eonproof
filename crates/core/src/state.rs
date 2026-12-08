@@ -377,6 +377,28 @@ pub fn apply_tx(state: &mut State, tx: &Tx, params: &ChainParams, height: u64) -
     apply(state, &tx.body, tx.auth_key.as_ref(), tx.encoded_len(), Some((&tx.signature, &tx.rotation_proof)), params, height)
 }
 
+/// Applies a transaction without checking its signatures again.
+///
+/// Only for a caller that has itself verified them against the very key that
+/// `state` now holds for the sender (see [`signing_key_digest`]): whether a
+/// signature is good depends on nothing else in the state. Every other rule
+/// is applied as for [`apply_tx`]. Never for a transaction taken from a peer
+/// or a block.
+pub fn apply_verified_tx(state: &mut State, tx: &Tx, params: &ChainParams, height: u64) -> Result<u64, TxError> {
+    apply(state, &tx.body, tx.auth_key.as_ref(), tx.encoded_len(), None, params, height)
+}
+
+/// The key `state` would hold `tx` to, by digest: the one registered for the
+/// sender, or for an account that has none the key the transaction reveals.
+/// `None` if there is neither. A signature verified under one digest says
+/// nothing about another.
+pub fn signing_key_digest(state: &State, tx: &Tx) -> Option<Hash32> {
+    match state.account(&tx.body.from).key {
+        Some(registered) => Some(registered.digest()),
+        None => tx.auth_key.as_ref().map(|key| key.digest()),
+    }
+}
+
 /// Applies a transaction whose signatures were checked when its block was
 /// accepted and have since been discarded. Every other rule is applied as
 /// for a full transaction; the caller must compare the resulting state with

@@ -9,7 +9,7 @@ use crate::chain::Chain;
 use crate::hash::Hash32;
 use crate::params::ChainParams;
 use crate::sig::Address;
-use crate::state::{Account, State, TxError, apply_tx};
+use crate::state::{Account, State, TxError, apply_tx, apply_verified_tx, signing_key_digest};
 use crate::tx::Tx;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -46,6 +46,10 @@ struct Pending {
     /// The sender's account as it will be once this transaction (and all the
     /// sender's earlier pending ones) are mined.
     account_after: Account,
+    /// The key, by digest, that this transaction's signatures were verified
+    /// under. While the sender's account still holds that key they need not
+    /// be verified again.
+    verified_under: Hash32,
 }
 
 struct Sender {
@@ -122,6 +126,13 @@ impl Mempool {
     /// Validates `tx` on top of `state` (the chain tip) plus the sender's
     /// already-pending transactions, and admits it.
     pub fn add(&mut self, tx: Tx, state: &State) -> Result<Hash32, MempoolError> {
+        self.admit(tx, state, None)
+    }
+
+    /// As [`Mempool::add`]. `verified_under` is the key this pool already
+    /// verified the transaction's signatures under, if it did: when the
+    /// sender's account still holds that key, they are not verified again.
+    fn admit(&mut self, tx: Tx, state: &State, verified_under: Option<Hash32>) -> Result<Hash32, MempoolError> {
         let id = tx.id();
         if self.txs.contains_key(&id) {
             return Err(MempoolError::AlreadyKnown);
@@ -138,7 +149,18 @@ impl Mempool {
         if let Some(account) = self.pending_account(&from) {
             scratch.set(from, account.clone());
         }
-        apply_tx(&mut scratch, &tx, &self.params, self.next_height).map_err(MempoolError::Invalid)?;
+        // Signatures are the costly part of the check, and a new block makes
+        // the pool check everything it holds again. Whether a signature is
+        // good depends only on the key it is held to, so one verified under
+        // the key the account holds now is not verified a second time.
+        let key = signing_key_digest(&scratch, &tx);
+        if key.is_some() && key == verified_under {
+            apply_verified_tx(&mut scratch, &tx, &self.params, self.next_height).map_err(MempoolError::Invalid)?;
+        } else {
+            apply_tx(&mut scratch, &tx, &self.params, self.next_height).map_err(MempoolError::Invalid)?;
+        }
+        // The check passed, so there was a key.
+        let Some(verified_under) = key else { return Err(MempoolError::Invalid(TxError::MissingKey)) };
 
         let size = tx.encoded_len();
         if self.bytes + size > self.max_bytes {
@@ -161,7 +183,7 @@ impl Mempool {
         let account_after = scratch.account(&from);
         self.senders.entry(from).or_insert_with(|| Sender { txs: BTreeMap::new() }).txs.insert(tx.body.nonce, id);
         self.bytes += size;
-        self.txs.insert(id, Pending { tx: Arc::new(tx), size, account_after });
+        self.txs.insert(id, Pending { tx: Arc::new(tx), size, account_after, verified_under });
         Ok(id)
     }
 
@@ -212,14 +234,16 @@ impl Mempool {
     /// or is no longer valid. `extra` are transactions from blocks that left
     /// the main chain in a reorganisation; they get another chance.
     pub fn revalidate(&mut self, state: &State, extra: Vec<Tx>) {
-        let mut all: Vec<Arc<Tx>> = self.txs.drain().map(|(_, p)| p.tx).collect();
-        all.extend(extra.into_iter().map(Arc::new));
+        // What the pool held was verified when it came in; what comes back
+        // from a block that left the chain was verified by nobody here.
+        let mut all: Vec<(Arc<Tx>, Option<Hash32>)> = self.txs.drain().map(|(_, p)| (p.tx, Some(p.verified_under))).collect();
+        all.extend(extra.into_iter().map(|tx| (Arc::new(tx), None)));
         self.senders.clear();
         self.bytes = 0;
         // Per sender in nonce order, so runs rebuild from the front.
-        all.sort_by(|a, b| (a.body.from, a.body.nonce).cmp(&(b.body.from, b.body.nonce)));
-        for tx in all {
-            let _ = self.add(Arc::unwrap_or_clone(tx), state);
+        all.sort_by(|a, b| (a.0.body.from, a.0.body.nonce).cmp(&(b.0.body.from, b.0.body.nonce)));
+        for (tx, verified_under) in all {
+            let _ = self.admit(Arc::unwrap_or_clone(tx), state, verified_under);
         }
     }
 
@@ -265,6 +289,17 @@ impl Mempool {
             heads[i].1 += 1;
         }
         out
+    }
+
+    /// The transactions a block of at most `max_bytes` would take now, in
+    /// order, and after them the rest of the pool up to `limit` in all. For
+    /// showing what is waiting; `select` is what builds a block.
+    pub fn waiting(&self, max_bytes: usize, limit: usize) -> (Vec<Arc<Tx>>, Vec<Arc<Tx>>) {
+        let next = self.select(max_bytes);
+        let chosen: std::collections::HashSet<Hash32> = next.iter().map(|tx| tx.id()).collect();
+        let room = limit.saturating_sub(next.len());
+        let rest = self.ids_by_sender().into_iter().filter(|id| !chosen.contains(id)).take(room).filter_map(|id| self.get(&id)).collect();
+        (next, rest)
     }
 
     /// Convenience for callers holding a chain.
