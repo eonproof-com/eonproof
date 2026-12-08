@@ -16,6 +16,8 @@
   "max_reorg_depth": 1000,
   "reward_maturity_blocks": 500,
   "upgrade_height": 5000,
+  "retarget_height": 9000,
+  "retarget_half_life_secs": 3600,
   "alloc": [],
   "checkpoints": [],
   "seeds": [

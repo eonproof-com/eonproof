@@ -30,7 +30,7 @@ refused; 503 means the node could not answer just now, try again.
 
 | Request | Gives |
 | --- | --- |
-| `GET /status` | `height`, `tip`, `peers`, `chain_id`, `genesis`, `min_fee_per_byte`, `final_after_blocks`, `upgrade_height` |
+| `GET /status` | `height`, `tip`, `peers`, `chain_id`, `genesis`, `min_fee_per_byte`, `final_after_blocks`, `upgrade_height`, `retarget_height` |
 | `GET /account/ADDRESS` | `balance` (units), `balance_coins`, `nonce`, `next_nonce`, `key_kind`, `multisig`, rewards still maturing |
 | `GET /block/HEIGHT` or `/block/HASH` | header fields and `transactions` |
 | `POST /tx` (body: the signed transaction in hex) | `id` |

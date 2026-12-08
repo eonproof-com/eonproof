@@ -2286,7 +2286,8 @@ impl Node {
                     height: self.chain.height(),
                     tip: self.chain.tip_hash(),
                     total_work: self.chain.total_work(),
-                    difficulty: self.chain.next_difficulty(),
+                    // What a block found now would need.
+                    difficulty: self.chain.difficulty_at(unix_now().max(self.chain.min_next_timestamp())),
                     peers: self.peers.len(),
                     outbound_peers: self.peers.values().filter(|p| p.outbound).count(),
                     known_addrs: self.book.len(),

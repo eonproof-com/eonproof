@@ -36,6 +36,7 @@ pub fn build_template(chain: &Chain, mempool: &Mempool, miner: Address, now: u64
     let matured = chain.matured_miner(&chain.tip_hash(), height).ok().flatten();
     let _ = pay_reward(params, &mut state, height, &miner, reward, matured.as_ref());
 
+    let timestamp = now.max(chain.min_next_timestamp());
     let header = BlockHeader {
         version: BLOCK_VERSION,
         chain_id: params.chain_id,
@@ -43,8 +44,9 @@ pub fn build_template(chain: &Chain, mempool: &Mempool, miner: Address, now: u64
         prev_hash: chain.tip_hash(),
         tx_root: Block::tx_root(&txs),
         state_root: state.root_hash(),
-        timestamp: now.max(chain.min_next_timestamp()),
-        difficulty: chain.next_difficulty(),
+        timestamp,
+        // Where difficulty eases while a block is awaited, it is the stamp that sets it.
+        difficulty: chain.difficulty_at(timestamp),
         miner,
         nonce: 0,
     };

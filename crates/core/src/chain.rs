@@ -5,7 +5,7 @@
 //! with proof of work ahead of anything expensive, so junk costs an attacker
 //! far more to produce than it costs us to reject.
 
-use crate::block::{BLOCK_VERSION, Block, BlockHeader, StrippedBlock, next_difficulty, pow_ok};
+use crate::block::{BLOCK_VERSION, Block, BlockHeader, StrippedBlock, pow_ok, required_difficulty};
 use crate::hash::{Hash32, merkle_root, tagged};
 use crate::params::{ChainParams, ParamsError};
 use crate::sig::Address;
@@ -85,6 +85,7 @@ fn check_header(
     parent_hash: &Hash32,
     parent_height: u64,
     parent_time: u64,
+    parent_difficulty: u64,
     median_time_past: u64,
     now: u64,
 ) -> Result<(), BlockError> {
@@ -100,7 +101,7 @@ fn check_header(
     if parent_height.checked_add(1) != Some(header.height) {
         return Err(BlockError::BadHeight);
     }
-    let expected = next_difficulty(params, parent_height, parent_time);
+    let expected = required_difficulty(params, parent_height, parent_time, parent_difficulty, header.timestamp);
     if header.difficulty != expected {
         return Err(BlockError::BadDifficulty { expected, got: header.difficulty });
     }
@@ -405,9 +406,15 @@ impl Chain {
         }
     }
 
+    /// Difficulty required of a block on top of the tip that arrives exactly on pace.
     pub fn next_difficulty(&self) -> u64 {
+        self.difficulty_at(self.tip_header().timestamp.saturating_add(self.params.block_time))
+    }
+
+    /// Difficulty required of a block on top of the tip that is stamped `time`.
+    pub fn difficulty_at(&self, time: u64) -> u64 {
         let tip = self.tip_header();
-        next_difficulty(&self.params, tip.height, tip.timestamp)
+        required_difficulty(&self.params, tip.height, tip.timestamp, tip.difficulty, time)
     }
 
     /// Fully validates `block` and adds it. `now` is the local clock in Unix seconds.
@@ -450,6 +457,7 @@ impl Chain {
             &header.prev_hash,
             parent.header.height,
             parent.header.timestamp,
+            parent.header.difficulty,
             self.median_time_past(&header.prev_hash),
             now,
         )?;
@@ -628,6 +636,7 @@ pub struct HeaderVerifier {
     tip_hash: Hash32,
     tip_height: u64,
     tip_time: u64,
+    tip_difficulty: u64,
     recent_times: VecDeque<u64>,
     total_work: u128,
 }
@@ -642,6 +651,7 @@ impl HeaderVerifier {
             tip_hash: genesis.hash(),
             tip_height: 0,
             tip_time: genesis.header.timestamp,
+            tip_difficulty: genesis.header.difficulty,
             recent_times,
             total_work: 0,
             params,
@@ -657,6 +667,7 @@ impl HeaderVerifier {
             &self.tip_hash,
             self.tip_height,
             self.tip_time,
+            self.tip_difficulty,
             median(&self.recent_times),
             now,
         )?;
@@ -667,6 +678,7 @@ impl HeaderVerifier {
         self.tip_hash = hash;
         self.tip_height = header.height;
         self.tip_time = header.timestamp;
+        self.tip_difficulty = header.difficulty;
         self.total_work = self.total_work.saturating_add(u128::from(header.difficulty));
         Ok(())
     }

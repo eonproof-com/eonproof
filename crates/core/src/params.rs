@@ -14,6 +14,16 @@ pub const COIN: u64 = 100_000_000;
 /// each halving rounds the reward down to a whole base unit.
 pub const MAX_SUPPLY: u64 = 21_000_000 * COIN;
 
+/// A rule for difficulty that reacts within hours and eases while a block is
+/// awaited (see `block::retargeted_difficulty`), in force from `height` on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retarget {
+    /// The first block whose difficulty follows the rule.
+    pub height: u64,
+    /// Seconds off the target pace that double or halve the difficulty.
+    pub half_life: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChainParams {
     /// Signed into every transaction, so a transaction for one network is not
@@ -56,6 +66,11 @@ pub struct ChainParams {
     /// existed names a height here, the same in every node's software; it is
     /// not part of the network's identity, which was fixed at its genesis.
     pub upgrade_height: u64,
+    /// From which block difficulty follows the faster rule, and how fast; see
+    /// `Retarget`. `None` for a network that keeps the schedule from genesis.
+    /// Like `upgrade_height`, the same in every node's software and not part
+    /// of the network's identity.
+    pub retarget: Option<Retarget>,
     /// Balances that exist at genesis.
     pub alloc: Vec<(Address, u64)>,
     /// Block hashes that must appear at the given heights.
@@ -110,6 +125,7 @@ impl ChainParams {
             // 500 blocks is about 16 hours 40 minutes, the same waiting time as Bitcoin's 100 blocks.
             reward_maturity: 500,
             upgrade_height: 0,
+            retarget: None,
             alloc: Vec::new(),
             checkpoints: Vec::new(),
             genesis_message: String::new(),
@@ -136,6 +152,7 @@ impl ChainParams {
             max_reorg_depth: 1000,
             reward_maturity: 0,
             upgrade_height: 0,
+            retarget: None,
             alloc: Vec::new(),
             checkpoints: Vec::new(),
             genesis_message: String::new(),
@@ -152,6 +169,11 @@ impl ChainParams {
         // Upper bounds keep the difficulty arithmetic far from overflow.
         if self.block_time > 86_400 || self.difficulty_half_life > 10 * 365 * 86_400 {
             return Err(ParamsError("block_time or difficulty_half_life is unreasonably large"));
+        }
+        if let Some(retarget) = self.retarget
+            && (retarget.half_life == 0 || retarget.half_life > 10 * 365 * 86_400)
+        {
+            return Err(ParamsError("the retarget half-life must be positive and not unreasonably large"));
         }
         if self.min_fee_per_byte == 0 {
             return Err(ParamsError("min_fee_per_byte must be positive, or state could be filled for free"));
@@ -224,6 +246,12 @@ impl ChainParams {
 
     /// The most coins that can ever exist on this network, in base units:
     /// the genesis allocation plus everything mining will issue.
+    /// The half-life by which the difficulty of a block at `height` follows
+    /// its parent's, if the faster rule applies to it. Never the genesis block.
+    pub fn retarget_at(&self, height: u64) -> Option<u64> {
+        self.retarget.filter(|r| height >= r.height.max(1)).map(|r| r.half_life)
+    }
+
     /// True if a block at `height` may use what `upgrade_height` introduces.
     pub fn upgraded(&self, height: u64) -> bool {
         height >= self.upgrade_height

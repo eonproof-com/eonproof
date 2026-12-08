@@ -53,6 +53,12 @@ pub struct ChainSpec {
     /// `ChainParams::upgrade_height`. Left out for a network that has them from the start.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub upgrade_height: u64,
+    /// First block whose difficulty follows the faster rule, and its half-life;
+    /// see `ChainParams::retarget`. Both or neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retarget_height: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retarget_half_life_secs: Option<u64>,
     /// Text fixed into the genesis block; see `ChainParams::genesis_message`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub genesis_message: String,
@@ -91,6 +97,8 @@ impl ChainSpec {
             max_reorg_depth: p.max_reorg_depth,
             reward_maturity_blocks: p.reward_maturity,
             upgrade_height: p.upgrade_height,
+            retarget_height: p.retarget.map(|r| r.height),
+            retarget_half_life_secs: p.retarget.map(|r| r.half_life),
             genesis_message: p.genesis_message.clone(),
             alloc: p.alloc.iter().map(|(a, b)| AllocEntry { address: a.stored(), balance: *b }).collect(),
             checkpoints: p
@@ -117,6 +125,11 @@ impl ChainSpec {
             let hash = Hash32::from_hex(&cp.hash).map_err(|e| format!("checkpoint at height {}: {e}", cp.height))?;
             checkpoints.push((cp.height, hash));
         }
+        let retarget = match (self.retarget_height, self.retarget_half_life_secs) {
+            (Some(height), Some(half_life)) => Some(eonproof_core::params::Retarget { height, half_life }),
+            (None, None) => None,
+            _ => return Err("retarget_height and retarget_half_life_secs must be given together".to_string()),
+        };
         let params = ChainParams {
             chain_id: self.chain_id,
             genesis_time: self.genesis_time,
@@ -133,6 +146,7 @@ impl ChainSpec {
             max_reorg_depth: self.max_reorg_depth,
             reward_maturity: self.reward_maturity_blocks,
             upgrade_height: self.upgrade_height,
+            retarget,
             alloc,
             checkpoints,
             genesis_message: self.genesis_message.clone(),

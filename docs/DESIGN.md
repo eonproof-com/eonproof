@@ -219,6 +219,41 @@ ahead of schedule doubles the difficulty and every half-life behind halves it.
 The result depends only on height and timestamp, not on the path taken, so
 oscillating timestamps cannot game it.
 
+**The faster rule.** That schedule has two weaknesses, both seen on the first
+testnet when one graphics card met a network of one processor thread: it found
+584 blocks in five and a half minutes, because at a 12-hour half-life each
+block raises the difficulty by a fifth of a percent; and because the
+requirement for the next block is fixed until that block is found, mining
+power that leaves strands the chain behind a difficulty the rest cannot meet.
+A network can therefore name a height (`retarget`) from which the difficulty
+of a block follows its parent's and its *own* timestamp `t`:
+
+```
+exponent   = (T - (t - parent time)) / retarget half-life
+difficulty = parent difficulty * 2^exponent,   clamped as above
+```
+
+A block that comes exactly `T` after its parent needs what its parent
+needed; sooner needs more, later needs less. Because the block's own time is
+read, the requirement falls while a block is awaited, so the chain cannot
+stall; and the half-life can be short (one hour on the first testnet, from
+block 9,000), so power that arrives is priced in within a few dozen blocks.
+Along a chain the steps multiply out to the first difficulty times two to the
+power of how far the whole chain is ahead of its pace, so this too is
+independent of the path, up to rounding of one part in 65,536 a block, which
+shifts the average block time by a fraction of a second and cannot build up.
+The rule changes at the named height without a jump: the first block under it
+follows the last block under the old one.
+
+A miner can make its own block easier only by stamping it later than it is,
+which rule 4 below bounds at `max_future_drift`: two minutes against a
+one-hour half-life is 2.3%, open to every miner alike. In simulation of a
+miner 380 times the rest of the network, against the 12-hour schedule: the
+blocks it takes in five and a half minutes fall from 575 to 140; staying a
+day yields 977 blocks instead of 3,656 (720 is the pace); and after it leaves
+the longest wait for a block falls from 13.7 hours to 3.2, with the pace back
+to normal in 9 hours instead of 96.
+
 ## 6. Chain rules (`chain.rs`)
 
 **Genesis** is constructed from the parameters, not mined. Its `prev_hash`
@@ -229,7 +264,8 @@ A block is accepted when, in this order (cheapest checks first):
 
 1. Version and `chain_id` are correct, the parent is known, and
    `height = parent height + 1`.
-2. `difficulty` equals the value computed from the parent.
+2. `difficulty` equals the value computed from the parent (and, under the
+   faster rule, from the block's own timestamp).
 3. The proof of work holds.
 4. `timestamp` is greater than the median of the previous 11 block timestamps,
    and not more than `max_future_drift` ahead of the local clock.
@@ -591,7 +627,9 @@ sit beside; nothing is created or destroyed. A miner's visible balance
 therefore trails its mining by `reward_maturity` blocks.
 
 Still open for a real network: the initial difficulty (set it from the hash
-power expected at launch) and the launch plan.
+power expected at launch: graphics cards, not a processor thread, or the
+first minutes repeat the testnet's burst) and the launch plan. A new network
+should use the faster difficulty rule from its first block.
 
 ## 11b. Proving when a network started
 

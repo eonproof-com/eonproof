@@ -149,6 +149,59 @@ pub fn next_difficulty(params: &ChainParams, parent_height: u64, parent_time: u6
     d.clamp(u128::from(params.min_difficulty), u128::from(u64::MAX)) as u64
 }
 
+/// Difficulty required of a block stamped `time` whose parent, stamped
+/// `parent_time`, had `parent_difficulty`: the rule in force from a network's
+/// `retarget` height.
+///
+/// The difficulty is the parent's, doubled for every `half_life` seconds the
+/// block comes sooner than `block_time` after its parent and halved for every
+/// half-life it comes later. Two things follow that the schedule from genesis
+/// (`next_difficulty`) does not give:
+///
+/// - It reads the block's own time, so the requirement falls while a block is
+///   awaited. Mining power that leaves cannot strand the chain behind a
+///   difficulty nobody remaining can meet.
+/// - With a short half-life, power that arrives is priced in within a few
+///   dozen blocks instead of hundreds.
+///
+/// Along a chain the steps multiply out to the first difficulty times two to
+/// the power of how far the whole chain is ahead of its pace, so nothing is
+/// gained by the order or spacing of timestamps. A miner can make its own
+/// block easier only by stamping it later, which `max_future_drift` bounds.
+pub fn retargeted_difficulty(params: &ChainParams, half_life: u64, parent_difficulty: u64, parent_time: u64, time: u64) -> u64 {
+    const RADIX: i128 = 65536;
+    let early = i128::from(params.block_time) + i128::from(parent_time) - i128::from(time);
+    let exponent = (early * RADIX).div_euclid(i128::from(half_life.max(1)));
+    let shifts = exponent.div_euclid(RADIX);
+    let frac = exponent.rem_euclid(RADIX) as u128; // 0..65535
+
+    // 2^(frac/65536) in 16-bit fixed point, by the same cubic as `next_difficulty`.
+    let factor: u128 =
+        65536 + ((195_766_423_245_049 * frac + 971_821_376 * frac * frac + 5_127 * frac * frac * frac + (1 << 47)) >> 48);
+
+    // parent_difficulty < 2^64 and factor < 2^18, so the product is below 2^82.
+    let mut d: u128 = u128::from(parent_difficulty.max(1)) * factor;
+    if shifts >= 0 {
+        if shifts > i128::from(d.leading_zeros()) {
+            return u64::MAX;
+        }
+        d <<= shifts as u32;
+    } else {
+        d = if shifts <= -127 { 0 } else { d >> ((-shifts) as u32) };
+    }
+    d >>= 16;
+    d.clamp(u128::from(params.min_difficulty), u128::from(u64::MAX)) as u64
+}
+
+/// Difficulty required of a block at `parent_height + 1` stamped `time`,
+/// by whichever rule is in force at that height.
+pub fn required_difficulty(params: &ChainParams, parent_height: u64, parent_time: u64, parent_difficulty: u64, time: u64) -> u64 {
+    match params.retarget_at(parent_height.saturating_add(1)) {
+        Some(half_life) => retargeted_difficulty(params, half_life, parent_difficulty, parent_time, time),
+        None => next_difficulty(params, parent_height, parent_time),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     pub header: BlockHeader,

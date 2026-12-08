@@ -127,6 +127,8 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                     "reward_maturity_blocks": client.params.reward_maturity,
                     // First block that may carry memos and multi-signature keys; 0 if always.
                     "upgrade_height": client.params.upgrade_height,
+                    // First block whose difficulty follows the faster rule; null if this network has none.
+                    "retarget_height": client.params.retarget.map(|r| r.height),
                 }),
             ),
         },

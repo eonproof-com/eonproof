@@ -449,3 +449,24 @@ fn a_node_tells_its_operator_who_it_is_connected_to() {
     wait_for("B to notice A has gone", Duration::from_secs(20), || b.client().peers().unwrap().is_empty());
     b.stop();
 }
+
+#[test]
+fn nodes_agree_across_a_change_of_difficulty_rule() {
+    let mut params = fast_params();
+    params.retarget = Some(eonproof_core::params::Retarget { height: 4, half_life: 30 });
+    let a = start(&params, |c| c.mine_to = Some(miner_addr()));
+    let b = start(&params, |c| c.peers = vec![a.p2p_addr.unwrap().into()]);
+    // Well past the change: blocks under both rules, mined by one node and checked by the other.
+    wait_for("both to pass the change of rule", Duration::from_secs(120), || a.status().unwrap().height >= 12 && b.status().unwrap().height >= 12);
+    let at = a.status().unwrap().height.min(b.status().unwrap().height);
+    let (from_a, from_b) = (a.block(BlockRef::Height(at)).unwrap().unwrap(), b.block(BlockRef::Height(at)).unwrap().unwrap());
+    assert_eq!(from_a.hash(), from_b.hash());
+
+    // A node that starts from nothing checks the whole chain, both rules, and arrives at the same place.
+    let c = start(&params, |c| c.peers = vec![b.p2p_addr.unwrap().into()]);
+    wait_for("a new node to catch up", Duration::from_secs(60), || c.status().unwrap().height >= at);
+    assert_eq!(c.block(BlockRef::Height(at)).unwrap().unwrap().hash(), from_a.hash());
+    for node in [a, b, c] {
+        node.stop();
+    }
+}

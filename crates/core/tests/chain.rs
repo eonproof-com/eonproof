@@ -5,7 +5,7 @@ use eonproof_core::chain::{Added, BlockError, Chain, HeaderVerifier, genesis_blo
 use eonproof_core::hash::{Hash32, tagged};
 use eonproof_core::mempool::{MAX_PENDING_PER_SENDER, Mempool, MempoolError};
 use eonproof_core::miner::build_template;
-use eonproof_core::params::{COIN, ChainParams};
+use eonproof_core::params::{COIN, ChainParams, Retarget};
 use eonproof_core::sig::{Address, Scheme, SecretKey};
 use eonproof_core::state::TxError;
 use eonproof_core::tx::Tx;
@@ -644,4 +644,91 @@ fn random_activity_matches_a_reference_model() {
     }
     assert_eq!(replica.tip_hash(), chain.tip_hash());
     assert_eq!(replica.tip_state().root_hash(), chain.tip_state().root_hash());
+}
+
+/// From its retarget height a network's difficulty follows the parent's and the
+/// block's own time: the old schedule up to that block, the new rule from it,
+/// with no jump where they meet.
+#[test]
+fn difficulty_changes_rule_at_the_retarget_height_without_a_jump() {
+    let mut p = params(&[]);
+    p.initial_difficulty = 4096;
+    p.difficulty_half_life = 600;
+    p.retarget = Some(Retarget { height: 6, half_life: 60 });
+    let mut chain = Chain::new(p.clone()).unwrap();
+    let pool = empty_pool(&chain);
+    let mut headers = HeaderVerifier::new(p.clone()).unwrap();
+
+    // On pace throughout: the difficulty never moves, across the change of rule either.
+    // (The schedule from genesis counts a block on pace as one block early, hence not 4096.)
+    let d = 4143;
+    for height in 1..=10 {
+        let ts = time_at(&p, height);
+        let mut b = build_template(&chain, &pool, addr(1), ts);
+        assert_eq!(b.header.difficulty, d, "height {height}");
+        assert!(b.header.grind(u64::MAX));
+        chain.add_block(&b, ts).unwrap();
+        headers.push(&b.header, ts).unwrap();
+    }
+
+    // A block one half-life early must be twice as hard; one half-life late, half.
+    let on_pace = time_at(&p, 11);
+    assert_eq!(chain.difficulty_at(on_pace - 60), 2 * d);
+    assert_eq!(chain.difficulty_at(on_pace + 60), d / 2);
+    assert_eq!(chain.next_difficulty(), d);
+
+    // The requirement falls while a block is awaited: the same block, stamped later, needs less.
+    let late = on_pace + 600;
+    let mut b = build_template(&chain, &pool, addr(1), late);
+    assert_eq!(b.header.difficulty, d >> 10);
+    assert!(b.header.grind(u64::MAX));
+
+    // The stamp and the difficulty go together: neither can be changed alone.
+    let mut easier = b.clone();
+    easier.header.difficulty = 2;
+    assert!(easier.header.grind(u64::MAX));
+    assert_eq!(chain.add_block(&easier, late), Err(BlockError::BadDifficulty { expected: 4, got: 2 }));
+    let mut restamped = b.clone();
+    restamped.header.timestamp = on_pace;
+    assert!(matches!(chain.add_block(&restamped, late), Err(BlockError::BadDifficulty { expected: 4143, got: 4 }) | Err(BlockError::BadProofOfWork)));
+    // And a stamp ahead of the clock buys nothing beyond the drift every node allows.
+    assert_eq!(chain.add_block(&b, on_pace), Err(BlockError::TimestampTooFarAhead));
+
+    chain.add_block(&b, late).unwrap();
+    headers.push(&b.header, late).unwrap();
+    assert_eq!(headers.tip_hash(), chain.tip_hash());
+
+    // The next block follows this one: back on pace after it, the difficulty stays where it fell to.
+    assert_eq!(chain.next_difficulty(), 4);
+}
+
+/// However the blocks are spaced, the difficulty depends only on how far the
+/// chain as a whole is ahead of its pace: spacing and order of stamps gain nothing.
+#[test]
+fn retargeted_difficulty_depends_on_the_total_time_not_on_the_spacing() {
+    use eonproof_core::block::retargeted_difficulty;
+    let mut p = params(&[]);
+    p.block_time = 120;
+    p.min_difficulty = 1;
+    let start = 1u64 << 40;
+    let walk = |gaps: &[u64]| {
+        let (mut d, mut t) = (start, T0);
+        for gap in gaps {
+            d = retargeted_difficulty(&p, 3600, d, t, t + gap);
+            t += gap;
+        }
+        d
+    };
+    // Six blocks in 720 seconds, three ways: all three end where they began, to within rounding.
+    for gaps in [[120u64; 6], [1, 1, 1, 1, 1, 715], [700, 4, 4, 4, 4, 4]] {
+        let end = walk(&gaps) as f64 / start as f64;
+        assert!((end - 1.0).abs() < 1e-3, "{gaps:?} ended at {end}");
+    }
+    // Six blocks in six seconds are 714 seconds early: 2^(714/3600) harder.
+    let fast = walk(&[1; 6]) as f64 / start as f64;
+    assert!((fast - 2f64.powf(714.0 / 3600.0)).abs() < 1e-3, "{fast}");
+    // Nothing overflows or panics at the edges.
+    assert_eq!(retargeted_difficulty(&p, 1, u64::MAX, T0, T0), u64::MAX);
+    assert_eq!(retargeted_difficulty(&p, 1, 1, 0, u64::MAX), 1);
+    assert_eq!(retargeted_difficulty(&p, 3600, start, T0, T0 - 50), retargeted_difficulty(&p, 3600, start, T0 + 50, T0));
 }
