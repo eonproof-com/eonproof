@@ -109,6 +109,8 @@ fn a_wallet_with_only_headers_checks_its_balance_and_a_payment() {
     assert!(at_one.balance == 0 || at_one.balance == 7 * COIN, "{reply}");
 
     // The payment itself, proved to be in its block.
+    // The explorer's index follows the chain a moment behind the node itself.
+    wait_for("the explorer to index the payment", || get(addr, &format!("/api/light/tx/{id}")).0 == 200);
     let (status, reply) = get(addr, &format!("/api/light/tx/{id}"));
     assert_eq!(status, 200, "{reply}");
     let height = reply["height"].as_u64().unwrap();
