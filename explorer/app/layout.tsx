@@ -50,6 +50,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 Search
               </button>
             </form>
+            <Link href="/pending" className="text-sm font-semibold text-verdigris hover:underline">
+              Waiting
+            </Link>
             <Link href="/network" className="text-sm font-semibold text-verdigris hover:underline">
               Network
             </Link>

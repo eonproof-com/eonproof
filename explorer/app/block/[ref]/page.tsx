@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { TxTable } from "@/components/tx-table";
 import { AddressLink, Fact, Facts, PageTitle, Pager, WorkHash } from "@/components/ui";
 import { getBlock, getStatus } from "@/lib/api";
-import { TICKER, age, bytes, coins, group, utc } from "@/lib/format";
+import { TICKER, age, bytes, coins, full, group, rate, utc } from "@/lib/format";
 
 export const metadata: Metadata = { title: "Block" };
 
@@ -12,6 +12,7 @@ export default async function BlockPage({ params }: PageProps<"/block/[ref]">) {
   const { ref } = await params;
   const [block, status] = await Promise.all([getBlock(ref.toLowerCase()), getStatus()]);
   if (!block) notFound();
+  const rates = block.transactions.flatMap((tx) => (tx.fee_per_byte === undefined ? [] : [tx.fee_per_byte])).sort((a, b) => a - b);
 
   return (
     <>
@@ -55,7 +56,21 @@ export default async function BlockPage({ params }: PageProps<"/block/[ref]">) {
         <Fact label="Difficulty">
           {group(block.difficulty)} <span className="text-slate">expected hashes to find this block</span>
         </Fact>
-        <Fact label="Size">{bytes(block.size_bytes)}</Fact>
+        <Fact label="Size">
+          {bytes(block.size_bytes)}
+          {status.max_block_bytes && (
+            <span className="text-slate">
+              {" "}
+              · {full(block.size_bytes, status.max_block_bytes)} of the {bytes(status.max_block_bytes)} a block may hold
+            </span>
+          )}
+        </Fact>
+        {rates.length > 0 && (
+          <Fact label="Fees paid">
+            {rates[0] === rates[rates.length - 1] ? `${rate(rates[0])} a byte` : `${rate(rates[0])} to ${rate(rates[rates.length - 1])} a byte`}
+            <span className="text-slate"> · the minimum is {rate(status.min_fee_per_byte)}</span>
+          </Fact>
+        )}
         {block.prev_hash && (
           <Fact label="Previous block">
             <Link href={`/block/${block.prev_hash}`} className="hover:underline">

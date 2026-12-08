@@ -2,8 +2,9 @@ import Link from "next/link";
 import { Arrivals } from "@/components/arrivals";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { AddressLink, Pager, WorkHash } from "@/components/ui";
-import { getBlocks, getStatus } from "@/lib/api";
-import { TICKER, age, bytes, coins, group, hashRate, utc } from "@/lib/format";
+import { NextBlock } from "@/components/next-block";
+import { getBlocks, getMempool, getStatus } from "@/lib/api";
+import { TICKER, age, bytes, coins, full, group, hashRate, utc } from "@/lib/format";
 
 const PAGE = 25;
 
@@ -13,13 +14,16 @@ export default async function Home({ searchParams }: PageProps<"/">) {
   const before = /^[0-9]{1,15}$/.test(beforeText) ? Number(beforeText) : undefined;
   const latest = before === undefined;
 
-  const [status, blocks, recent] = await Promise.all([
+  const [status, blocks, recent, pool] = await Promise.all([
     getStatus(),
     getBlocks(PAGE, before),
     latest ? getBlocks(60) : Promise.resolve([]),
+    latest ? getMempool().catch(() => null) : Promise.resolve(null),
   ]);
+  const newest = recent[0] ?? blocks[0];
   const lowest = blocks.at(-1)?.height ?? 0;
   const catchingUp = status.indexed_blocks <= status.height;
+  const room = status.max_block_bytes;
 
   return (
     <>
@@ -42,12 +46,17 @@ export default async function Home({ searchParams }: PageProps<"/">) {
           </div>
           <Arrivals blocks={recent} now={status.time} target={status.block_time_secs} />
           <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 rounded-lg border border-line bg-card px-4 py-4 sm:grid-cols-3 lg:grid-cols-5">
+            <Figure label="Last block" value={newest ? age(status.time, newest.timestamp) : "–"} />
             <Figure label="Network hash rate" value={hashRate(status.hash_rate)} />
             <Figure label="Difficulty" value={group(status.next_difficulty)} />
             <Figure label="Reward per block" value={`${coins(status.next_reward_coins)} ${TICKER}`} />
-            <Figure label="Waiting transactions" value={group(status.pending_transactions)} />
             <Figure label="Peers of this node" value={group(status.peers)} />
           </dl>
+          {pool && (
+            <div className="mt-4">
+              <NextBlock pool={pool} />
+            </div>
+          )}
         </section>
       )}
 
@@ -68,6 +77,7 @@ export default async function Home({ searchParams }: PageProps<"/">) {
                 <th className="px-4 py-2.5 font-medium">Mined by</th>
                 <th className="px-4 py-2.5 text-right font-medium">Transactions</th>
                 <th className="px-4 py-2.5 text-right font-medium">Size</th>
+                {room && <th className="px-4 py-2.5 text-right font-medium">Full</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -91,6 +101,7 @@ export default async function Home({ searchParams }: PageProps<"/">) {
                     {block.transactions}
                   </td>
                   <td className="px-4 py-2.5 text-right text-sm text-slate tabular-nums">{bytes(block.size_bytes)}</td>
+                  {room && <td className="px-4 py-2.5 text-right text-sm text-slate tabular-nums">{full(block.size_bytes, room)}</td>}
                 </tr>
               ))}
             </tbody>

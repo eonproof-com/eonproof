@@ -50,6 +50,15 @@ The explorer interface on `--explorer` is read-only and safe to expose. It
 adds lookups the other one lacks: `GET /api/tx/ID` (with `confirmations`)
 and `GET /api/address/ADDRESS` (its confirmed transactions).
 
+`GET /api/tx/ID` also answers for a transaction no block holds yet, with
+`"pending": true` and `"confirmations": 0`; `next_block_position` is its
+place in the block a miner would make now, or null if that block has no room
+for it. `GET /api/mempool` says what is waiting and what the next block
+would take: counts, bytes, the fees per byte being paid (`fee_per_byte`, in
+base units) and up to 200 of the transactions. All of this is one node's
+view and none of it is final: credit a deposit on confirmations, never on
+`pending`.
+
 ## Deposits
 
 **One address and a memo per customer** is the simplest arrangement: publish

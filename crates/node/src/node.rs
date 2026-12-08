@@ -12,7 +12,7 @@ use eonproof_core::chain::{Added, BlockError, Chain, HeaderVerifier};
 use eonproof_core::codec::{from_hex, to_hex};
 use eonproof_core::hash::Hash32;
 use eonproof_core::mempool::{Mempool, MempoolError};
-use eonproof_core::miner::build_template;
+use eonproof_core::miner::{build_template, template_budget};
 use eonproof_core::params::ChainParams;
 use eonproof_core::sig::{AccountKey, Address, Scheme, SecretKey};
 use eonproof_core::state::{AccountProof, TxError};
@@ -345,8 +345,22 @@ impl SubmitError {
     }
 }
 
+/// The transactions waiting to be mined, as this node holds them.
+pub struct Waiting {
+    pub count: usize,
+    pub bytes: usize,
+    /// What a block made now would take, in order.
+    pub next_block: Vec<Arc<Tx>>,
+    /// Some of the rest.
+    pub later: Vec<Arc<Tx>>,
+}
+
 enum Request {
     Status(Sender<Status>),
+    /// What is waiting to be mined, listing at most this many transactions.
+    Waiting(usize, Sender<Waiting>),
+    /// One waiting transaction, and its place in the next block if it would be in it.
+    WaitingTx(Hash32, Sender<Option<(Arc<Tx>, Option<usize>)>>),
     Peers(Sender<Vec<PeerInfo>>),
     Account(Address, Sender<AccountInfo>),
     Block(BlockRef, Sender<Option<Block>>),
@@ -440,6 +454,16 @@ pub struct NodeClient {
 impl NodeClient {
     pub fn status(&self) -> Result<Status, String> {
         ask(&self.events, Request::Status)
+    }
+
+    /// What is waiting to be mined; at most `limit` transactions are listed.
+    pub fn waiting(&self, limit: usize) -> Result<Waiting, String> {
+        ask(&self.events, |reply| Request::Waiting(limit, reply))
+    }
+
+    /// A waiting transaction, and its place in the next block if it would be in it.
+    pub fn waiting_tx(&self, id: Hash32) -> Result<Option<(Arc<Tx>, Option<usize>)>, String> {
+        ask(&self.events, |reply| Request::WaitingTx(id, reply))
     }
 
     /// The peers connected now.
@@ -2344,6 +2368,17 @@ impl Node {
                 let found = self.chain.main_hash_at(height.unwrap_or(self.chain.height())).and_then(|hash| {
                     let state = self.chain.state_after(&hash)?;
                     Some((self.chain.header(&hash)?.clone(), state.prove(&addr)))
+                });
+                let _ = reply.send(found);
+            }
+            Request::Waiting(limit, reply) => {
+                let (next_block, later) = self.mempool.waiting(template_budget(self.chain.params()), limit);
+                let _ = reply.send(Waiting { count: self.mempool.len(), bytes: self.mempool.bytes(), next_block, later });
+            }
+            Request::WaitingTx(id, reply) => {
+                let found = self.mempool.get(&id).map(|tx| {
+                    let place = self.mempool.select(template_budget(self.chain.params())).iter().position(|other| other.id() == id);
+                    (tx, place)
                 });
                 let _ = reply.send(found);
             }

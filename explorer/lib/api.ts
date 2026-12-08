@@ -21,6 +21,8 @@ export type Status = {
   block_time_secs: number;
   next_reward_coins: string;
   min_fee_per_byte: number;
+  /** Absent from nodes older than 0.3.2. */
+  max_block_bytes?: number;
   reward_maturity_blocks: number;
   pending_transactions: number;
   peers: number;
@@ -49,9 +51,16 @@ export type Tx = {
   memo?: string | null;
   memo_hex?: string;
   fee_coins: string;
+  /** In base units per byte. Absent from nodes older than 0.3.2. */
+  fee_per_byte?: number;
   size_bytes: number;
+  /** Both 0 for a transaction no block holds yet. */
   block_height: number;
   timestamp: number;
+  /** True while no block holds it; then the rest says only what this node's pool knows. */
+  pending?: boolean;
+  /** Its place in the block a miner would make now; null if that block has no room for it. */
+  next_block_position?: number | null;
 };
 
 export type TxDetail = Tx & {
@@ -146,6 +155,28 @@ export type Network = {
 };
 
 export const getNetwork = () => must<Network>("/api/network");
+
+/** What is waiting to be mined, as this node holds it; other nodes may hold more or less. */
+export type Mempool = {
+  transactions: number;
+  size_bytes: number;
+  min_fee_per_byte: number;
+  next_block: {
+    transactions: number;
+    size_bytes: number;
+    room_bytes: number;
+    fees_coins: string;
+    /** Base units per byte among what the next block would take; null when nothing waits. */
+    fee_per_byte: { low: number | null; median: number | null; high: number | null };
+  };
+  /** More is waiting than one block takes. */
+  congested: boolean;
+  /** The next block's transactions in order, then some of the rest. */
+  listed: Tx[];
+};
+
+/** Null from a node too old to say. */
+export const getMempool = () => get<Mempool>("/api/mempool");
 
 export async function getBlocks(limit: number, before?: number): Promise<BlockSummary[]> {
   const query = before === undefined ? `limit=${limit}` : `limit=${limit}&before=${before}`;

@@ -7,6 +7,11 @@ use crate::sig::Address;
 use crate::state::apply_tx;
 use crate::tx::Tx;
 
+/// The bytes of transactions one block has room for.
+pub fn template_budget(params: &crate::params::ChainParams) -> usize {
+    (params.max_block_bytes as usize).saturating_sub(HEADER_LEN + 4)
+}
+
 /// Builds an unmined block on top of the current tip, paying `miner`.
 ///
 /// Every included transaction is re-executed here, so the template's state
@@ -17,7 +22,7 @@ pub fn build_template(chain: &Chain, mempool: &Mempool, miner: Address, now: u64
     let parent = chain.tip_header();
     let height = parent.height + 1;
 
-    let budget = (params.max_block_bytes as usize).saturating_sub(HEADER_LEN + 4);
+    let budget = template_budget(params);
     let mut state = chain.tip_state().clone();
     let mut reward = params.subsidy(height);
     let mut txs: Vec<Tx> = Vec::new();

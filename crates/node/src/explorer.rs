@@ -268,6 +268,7 @@ impl Explorer {
             ["api", "network"] => self.api_network(),
             ["api", "block", which] => self.api_block(which),
             ["api", "tx", id] => self.api_tx(id),
+            ["api", "mempool"] => self.api_mempool(),
             ["api", "address", addr] => self.api_address(addr),
             ["api", "search"] => self.api_search(query),
             ["api", "light", "headers"] => self.light_headers(query),
@@ -309,6 +310,7 @@ impl Explorer {
             "block_time_secs": params.block_time,
             "next_reward_coins": format_coins(params.subsidy(status.height + 1)),
             "min_fee_per_byte": params.min_fee_per_byte,
+            "max_block_bytes": params.max_block_bytes,
             "reward_maturity_blocks": params.reward_maturity,
             "pending_transactions": status.mempool_txs,
             "peers": status.peers,
@@ -442,13 +444,14 @@ impl Explorer {
         };
         let (block, i) = match self.find_tx(&id) {
             Err(()) => return Page::Unavailable,
-            Ok(None) => return Page::NotFound("no confirmed transaction with this id is known".into()),
+            Ok(None) => return self.api_waiting_tx(id),
             Ok(Some(found)) => found,
         };
         let Ok(status) = self.client.status() else { return Page::Unavailable };
         let tx = &block.txs[i];
         let mut value = tx_summary(tx, block.header.height, block.header.timestamp);
         if let Some(object) = value.as_object_mut() {
+            object.insert("pending".into(), json!(false));
             object.insert("block_hash".into(), json!(block.hash().to_hex()));
             object.insert("position".into(), json!(i));
             object.insert("confirmations".into(), json!(status.height.saturating_sub(block.header.height) + 1));
@@ -460,6 +463,66 @@ impl Explorer {
             object.insert("registers_key".into(), json!(tx.auth_key.as_ref().map(|key| key.describe())));
         }
         Page::Json(value)
+    }
+
+    /// A transaction no block holds yet, as this node's pool has it. Other
+    /// nodes may hold other transactions; nothing here is final.
+    fn api_waiting_tx(&self, id: Hash32) -> Page {
+        let (tx, place) = match self.client.waiting_tx(id) {
+            Err(_) => return Page::Unavailable,
+            Ok(None) => return Page::NotFound("no transaction with this id is known, confirmed or waiting".into()),
+            Ok(Some(found)) => found,
+        };
+        let mut value = tx_summary(&tx, 0, 0);
+        if let Some(object) = value.as_object_mut() {
+            object.insert("pending".into(), json!(true));
+            // Its place in the block a miner would make now, or null if that block has no room for it.
+            object.insert("next_block_position".into(), json!(place));
+            object.insert("confirmations".into(), json!(0));
+            object.insert("nonce".into(), json!(tx.body.nonce.to_string()));
+            object.insert("signature_bytes".into(), json!(tx.signature.len()));
+            object.insert("signature_discarded".into(), json!(false));
+            object.insert("registers_key".into(), json!(tx.auth_key.as_ref().map(|key| key.describe())));
+        }
+        Page::Json(value)
+    }
+
+    /// What is waiting to be mined, and what the next block would take of it.
+    fn api_mempool(&self) -> Page {
+        let Ok(waiting) = self.client.waiting(WAITING_LISTED) else { return Page::Unavailable };
+        let params = &self.client.params;
+        let budget = eonproof_core::miner::template_budget(params);
+        let next_bytes: usize = waiting.next_block.iter().map(|tx| tx.encoded_len()).sum();
+        let next_fees = waiting.next_block.iter().fold(0u64, |sum, tx| sum.saturating_add(tx.body.fee));
+        // Fee per byte of each transaction the next block would take, lowest first.
+        let mut rates: Vec<f64> = waiting.next_block.iter().map(|tx| tx.body.fee as f64 / tx.encoded_len().max(1) as f64).collect();
+        rates.sort_by(|a, b| a.total_cmp(b));
+        let rate = |at: usize| rates.get(at).map(|r| (r * 100.0).round() / 100.0);
+        let listed = waiting.next_block.iter().chain(waiting.later.iter()).take(WAITING_LISTED);
+        Page::Json(json!({
+            "transactions": waiting.count,
+            "size_bytes": waiting.bytes,
+            "min_fee_per_byte": params.min_fee_per_byte,
+            "next_block": {
+                "transactions": waiting.next_block.len(),
+                "size_bytes": next_bytes,
+                "room_bytes": budget,
+                "fees_coins": format_coins(next_fees),
+                // In the smallest unit per byte; null when nothing is waiting.
+                "fee_per_byte": { "low": rate(0), "median": rate(rates.len() / 2), "high": rates.len().checked_sub(1).and_then(rate) },
+            },
+            // True when more is waiting than one block takes: paying more than the lowest rate above gets in sooner.
+            "congested": waiting.count > waiting.next_block.len(),
+            // The next block's first, then some of the rest.
+            "listed": listed.enumerate().map(|(i, tx)| {
+                let mut value = tx_summary(tx, 0, 0);
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("pending".into(), json!(true));
+                    object.insert("next_block_position".into(), json!((i < waiting.next_block.len()).then_some(i)));
+                }
+                value
+            }).collect::<Vec<_>>(),
+        }))
     }
 
     // What a wallet that keeps only headers asks for (see `light.rs`). Every
@@ -1001,6 +1064,9 @@ fn tx_table<'a>(out: &mut String, txs: impl Iterator<Item = (Option<u64>, &'a Tx
 }
 
 /// A transaction as JSON, with the block that confirmed it.
+/// How many waiting transactions the explorer lists at most.
+const WAITING_LISTED: usize = 200;
+
 pub(crate) fn tx_summary(tx: &Tx, height: u64, timestamp: u64) -> Value {
     let (kind, to, amount, new_scheme) = match &tx.body.action {
         TxAction::Transfer { to, amount, .. } => ("transfer", Some(to.to_string()), Some(format_coins(*amount)), None),
@@ -1021,6 +1087,8 @@ pub(crate) fn tx_summary(tx: &Tx, height: u64, timestamp: u64) -> Value {
         "memo": memo_text(memo),
         "memo_hex": eonproof_core::codec::to_hex(memo),
         "fee_coins": format_coins(tx.body.fee),
+        // In the smallest unit per byte, to two places.
+        "fee_per_byte": (tx.body.fee as f64 / tx.encoded_len().max(1) as f64 * 100.0).round() / 100.0,
         "size_bytes": tx.encoded_len(),
         "block_height": height,
         "timestamp": timestamp,

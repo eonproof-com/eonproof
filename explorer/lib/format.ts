@@ -12,10 +12,22 @@ export function coins(amount: string): string {
   return fraction ? `${group(whole)}.${fraction}` : group(whole);
 }
 
+/** A fee rate in base units per byte: "2", "2.5", "12.25". A coin is 100,000,000 base units. */
+export function rate(perByte: number): string {
+  const text = Number.isInteger(perByte) ? String(perByte) : perByte.toFixed(2).replace(/0$/, "");
+  return `${group(text.split(".")[0])}${text.includes(".") ? `.${text.split(".")[1]}` : ""} ${perByte === 1 ? "base unit" : "base units"}`;
+}
+
 export function bytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
+}
+
+/** How much of a block's room its bytes take: "0.1%", "37%". */
+export function full(size: number, room: number): string {
+  const share = (size / room) * 100;
+  return `${share < 10 ? share.toFixed(1) : share.toFixed(0)}%`;
 }
 
 /** A compact hash rate from hashes per second (given as a decimal string). */

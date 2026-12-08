@@ -5,21 +5,25 @@ import { AddressLink, TxLink } from "./ui";
 
 /**
  * A table of transactions. With `viewpoint`, each row also says whether that
- * address sent or received it, and which block confirmed it.
+ * address sent or received it, and which block confirmed it. With `waiting`,
+ * the transactions are in no block yet, and each row says whether the next
+ * one has room for it.
  */
-export function TxTable({ txs, viewpoint }: { txs: Tx[]; viewpoint?: string }) {
+export function TxTable({ txs, viewpoint, waiting = false }: { txs: Tx[]; viewpoint?: string; waiting?: boolean }) {
   return (
     <div className="overflow-x-auto rounded-lg border border-line bg-card">
       <table className="w-full text-left whitespace-nowrap">
         <thead className="text-sm text-slate">
           <tr className="border-b border-line">
             <th className="px-4 py-2.5 font-medium">Transaction</th>
+            {waiting && <th className="px-4 py-2.5 font-medium">Expected</th>}
             {viewpoint && <th className="px-4 py-2.5 font-medium">Block</th>}
             {viewpoint && <th className="px-4 py-2.5 font-medium">Direction</th>}
             <th className="px-4 py-2.5 font-medium">From</th>
             <th className="px-4 py-2.5 font-medium">To</th>
             <th className="px-4 py-2.5 text-right font-medium">Amount</th>
             <th className="px-4 py-2.5 text-right font-medium">Fee</th>
+            {waiting && <th className="px-4 py-2.5 text-right font-medium">Per byte</th>}
           </tr>
         </thead>
         <tbody className="divide-y divide-line">
@@ -28,6 +32,11 @@ export function TxTable({ txs, viewpoint }: { txs: Tx[]; viewpoint?: string }) {
               <td className="px-4 py-2.5">
                 <TxLink id={tx.id} short />
               </td>
+              {waiting && (
+                <td className="px-4 py-2.5 text-sm">
+                  {tx.next_block_position != null ? <span className="font-medium text-verdigris">Next block</span> : <span className="text-amber">A later block</span>}
+                </td>
+              )}
               {viewpoint && (
                 <td className="px-4 py-2.5 tabular-nums">
                   <Link href={`/block/${tx.block_height}`} className="text-verdigris hover:underline">
@@ -50,6 +59,7 @@ export function TxTable({ txs, viewpoint }: { txs: Tx[]; viewpoint?: string }) {
                 {tx.amount_coins === null ? "–" : coins(tx.amount_coins)}
               </td>
               <td className="px-4 py-2.5 text-right font-mono text-xs text-slate tabular-nums">{coins(tx.fee_coins)}</td>
+              {waiting && <td className="px-4 py-2.5 text-right font-mono text-xs tabular-nums">{tx.fee_per_byte ?? "–"}</td>}
             </tr>
           ))}
         </tbody>
