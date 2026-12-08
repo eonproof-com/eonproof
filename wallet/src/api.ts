@@ -61,6 +61,9 @@ export type HistoryTx = {
   timestamp: number;
 };
 
+/** A saved address. */
+export type Contact = { name: string; address: string };
+
 export type Overview = {
   connected: boolean;
   problem: string | null;
@@ -171,6 +174,10 @@ export const api = {
   myPublicKey: () => invoke<string>("my_public_key"),
   sharedPreview: (threshold: number, keys: string[]) => invoke<SharedAccount>("shared_preview", { threshold, keys }),
   sharedAdd: (name: string, threshold: number, keys: string[]) => invoke<SharedAccount>("shared_add", { name, threshold, keys }),
+  contacts: () => invoke<Contact[]>("contacts"),
+  /** Saves an address under a name; an address already saved takes the new name. Answers the whole book. */
+  contactSave: (name: string, address: string) => invoke<Contact[]>("contact_save", { name, address }),
+  contactRemove: (address: string) => invoke<Contact[]>("contact_remove", { address }),
   sharedList: () => invoke<SharedAccount[]>("shared_list"),
   sharedRemove: (name: string) => invoke<void>("shared_remove", { name }),
   sharedStatus: (name: string) => invoke<SharedStatus>("shared_status", { name }),

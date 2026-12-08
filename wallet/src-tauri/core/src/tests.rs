@@ -835,6 +835,51 @@ fn a_wallet_can_be_renamed_and_removed_only_while_open_and_with_its_password() {
 }
 
 #[test]
+fn the_address_book_names_addresses_and_never_changes_one() {
+    use crate::dispatch::call;
+    use serde_json::json;
+    let app = temp_app("contacts");
+    // Locked, the book is not shown or changed.
+    assert!(call(&app, "contacts", &json!({})).is_err());
+    let alice = create_wallet_impl(&app, "a".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap().address;
+    let bob = create_wallet_impl(&app, "b".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap().address;
+    assert_eq!(call(&app, "contacts", &json!({})).unwrap(), json!([]));
+
+    // Not an address, one wrong character, and names that are not names.
+    let mut wrong = alice.clone();
+    let last = if wrong.ends_with('0') { '1' } else { '0' };
+    wrong.pop();
+    wrong.push(last);
+    for (name, address) in [("Alice", "hello"), ("Alice", wrong.as_str()), ("", alice.as_str()), ("line\nbreak", alice.as_str()), (&"x".repeat(33), alice.as_str())] {
+        assert!(call(&app, "contact_save", &json!({ "name": name, "address": address })).is_err(), "{name:?} {address}");
+    }
+    assert_eq!(call(&app, "contacts", &json!({})).unwrap(), json!([]));
+
+    call(&app, "contact_save", &json!({ "name": "  Zed ", "address": format!(" {alice} ") })).unwrap();
+    let list = call(&app, "contact_save", &json!({ "name": "bob", "address": bob })).unwrap();
+    assert_eq!(list, json!([{ "name": "bob", "address": bob }, { "name": "Zed", "address": alice }]), "by name, whatever the case");
+    // A name stands for one address only; saving an address again renames it.
+    assert!(call(&app, "contact_save", &json!({ "name": "BOB", "address": alice })).unwrap_err().contains("already saved"));
+    let list = call(&app, "contact_save", &json!({ "name": "Alice", "address": alice })).unwrap();
+    assert_eq!(list, json!([{ "name": "Alice", "address": alice }, { "name": "bob", "address": bob }]));
+
+    // The file holds the network-independent form, and an entry tampered into nonsense is dropped, not shown.
+    let path = app.dir.join("contacts.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"ep"), "{text}");
+    let stored_bob = Address::parse(&bob).unwrap().stored();
+    assert!(text.contains(&stored_bob));
+    std::fs::write(&path, text.replace(&stored_bob, "epnonsense")).unwrap();
+    assert_eq!(call(&app, "contacts", &json!({})).unwrap(), json!([{ "name": "Alice", "address": alice }]));
+
+    assert!(call(&app, "contact_remove", &json!({ "address": "nonsense" })).is_err());
+    call(&app, "contact_remove", &json!({ "address": alice })).unwrap();
+    assert!(call(&app, "contact_remove", &json!({ "address": alice })).unwrap_err().contains("not in the address book"));
+    lock_wallet_impl(&app).unwrap();
+    assert!(call(&app, "contact_save", &json!({ "name": "x", "address": alice })).is_err(), "locked");
+}
+
+#[test]
 fn one_phrase_holds_several_accounts_switched_between_without_a_password() {
     let app = temp_app("accounts");
     let first = create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();

@@ -22,6 +22,7 @@ const phrase =
 const now = Math.floor(Date.now() / 1000);
 
 const removed = new Set<string>();
+let contacts: { name: string; address: string }[] = [];
 mockIPC(async (command, args) => {
   const a = args as Record<string, string>;
   switch (command) {
@@ -73,6 +74,17 @@ mockIPC(async (command, args) => {
       if (command === "shared_add") shared = [made];
       return made;
     }
+    case "contacts":
+      return contacts;
+    case "contact_save": {
+      const at = String(a.address).trim();
+      if (!/^ep[0-9a-f]{72}$/.test(at)) throw "This is not a valid address. One wrong character is enough; compare it with the original.";
+      contacts = [...contacts.filter((c) => c.address !== at), { name: String(a.name).trim(), address: at }].sort((x, y) => x.name.localeCompare(y.name));
+      return contacts;
+    }
+    case "contact_remove":
+      contacts = contacts.filter((c) => c.address !== a.address);
+      return contacts;
     case "shared_list":
       return shared;
     case "shared_remove":

@@ -103,6 +103,23 @@ fn set_light_servers(app: State<'_, App>, servers: Vec<String>) -> Reply<Setting
     set_light_servers_impl(&app, servers)
 }
 
+// The address book: see `eonproof_wallet_core::contacts`.
+
+#[tauri::command(async)]
+fn contacts(app: State<'_, App>) -> Reply<Vec<Contact>> {
+    contacts_impl(&app)
+}
+
+#[tauri::command(async)]
+fn contact_save(app: State<'_, App>, name: String, address: String) -> Reply<Vec<Contact>> {
+    contact_save_impl(&app, name, address)
+}
+
+#[tauri::command(async)]
+fn contact_remove(app: State<'_, App>, address: String) -> Reply<Vec<Contact>> {
+    contact_remove_impl(&app, address)
+}
+
 // Shared accounts: see `eonproof_wallet_core::shared`.
 
 #[tauri::command(async)]
@@ -266,6 +283,9 @@ pub fn run() {
             set_settings,
             set_light_servers,
             my_public_key,
+            contacts,
+            contact_save,
+            contact_remove,
             shared_preview,
             shared_add,
             shared_list,

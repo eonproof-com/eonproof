@@ -412,7 +412,7 @@ function KeyChange({ session, overview, onChanged }: { session: Session; overvie
           <Button type="submit" disabled={busy || password.length === 0}>
             {busy ? "Signing and sending…" : "Change signature scheme"}
           </Button>
-          <Button type="button" variant="quiet" disabled={busy} onClick={close}>
+          <Button type="button" variant="quiet" onClick={() => !busy && close()}>
             Cancel
           </Button>
         </div>
@@ -446,7 +446,7 @@ function KeyChange({ session, overview, onChanged }: { session: Session; overvie
         <Button onClick={review} disabled={busy || !scheme}>
           {busy ? "Preparing…" : "Review change"}
         </Button>
-        <Button variant="quiet" disabled={busy} onClick={close}>
+        <Button variant="quiet" onClick={() => !busy && close()}>
           Cancel
         </Button>
       </div>

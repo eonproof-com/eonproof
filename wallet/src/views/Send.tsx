@@ -1,10 +1,14 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { Tab } from "../App";
-import { api, coins, message, TICKER, type Overview, type Quote, type Sent } from "../api";
+import { api, coins, message, shorten, TICKER, type Overview, type Quote, type Sent } from "../api";
 import { AddressBlock, Alert, Button, Card, CopyButton, Field } from "../ui";
+import { AddressBook, useNames } from "./Contacts";
 
 /** Sending is three steps: fill in, review what will be signed, then the result. */
-export function Send({ overview, onSent, go }: { overview: Overview | null; onSent: () => void; go: (tab: Tab) => void }) {
+export function Send({ me, overview, onSent, go }: { me: string; overview: Overview | null; onSent: () => void; go: (tab: Tab) => void }) {
+  const { contacts, setContacts, accounts, names } = useNames(me);
+  const [saveAs, setSaveAs] = useState("");
+  const [saveProblem, setSaveProblem] = useState<string | null>(null);
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
   const [memo, setMemo] = useState("");
@@ -65,6 +69,8 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
     setQuote(null);
     setSent(null);
     setError(null);
+    setSaveAs("");
+    setSaveProblem(null);
   };
 
   if (sent && quote) {
@@ -84,6 +90,31 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
           <p className="selectable font-mono text-xs break-all">{sent.id}</p>
           <CopyButton text={sent.id} label="Copy id" />
         </Card>
+        {quote.to !== me && !names.has(quote.to) && (
+          <Card className="p-6">
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setSaveProblem(null);
+                api.contactSave(saveAs, quote.to).then(setContacts, (e) => setSaveProblem(message(e)));
+              }}
+            >
+              <Field
+                label="Save this address to pay it again"
+                value={saveAs}
+                onChange={(e) => setSaveAs(e.target.value)}
+                maxLength={32}
+                placeholder="Who or what it is"
+                error={saveProblem}
+              />
+              <Button type="submit" variant="quiet" disabled={!saveAs.trim()}>
+                Save to address book
+              </Button>
+            </form>
+          </Card>
+        )}
+        {names.has(quote.to) && saveAs && <Alert tone="ok">Saved as {names.get(quote.to)}.</Alert>}
         <div className="flex gap-3">
           <Button onClick={() => go("home")}>Back to balance</Button>
           <Button variant="quiet" onClick={reset}>
@@ -103,7 +134,7 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
         </div>
         <Card className="divide-y divide-line">
           <div className="p-5">
-            <p className="mb-2 text-sm text-slate">To</p>
+            <p className="mb-2 text-sm text-slate">To{names.has(quote.to) && <span className="font-semibold text-ink"> {names.get(quote.to)}</span>}</p>
             <AddressBlock address={quote.to} />
           </div>
           {quote.memo && (
@@ -151,7 +182,9 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
     );
   }
 
+  const known = names.get(to.trim());
   return (
+    <div className="space-y-10">
     <form onSubmit={review} className="space-y-6">
       <div>
         <h1 className="font-display text-2xl font-bold">Send</h1>
@@ -169,8 +202,38 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
           onChange={(e) => setTo(e.target.value)}
           placeholder="Paste the address"
           error={addressOk === false ? "This is not a valid address. One wrong character is enough; compare it with the original." : null}
-          hint={addressOk ? "The address is well formed and its checksum matches." : "Paste the address you were given."}
+          hint={addressOk ? (known ? `Saved as ${known}. The whole address is shown again before you send.` : "The address is well formed and its checksum matches.") : "Paste the address you were given."}
         />
+        {(contacts.length > 0 || accounts.length > 0) && (
+          <label className="-mt-2 block">
+            <span className="sr-only">Choose a saved address</span>
+            <select
+              className="w-full rounded-lg border border-line bg-card px-3 py-2.5 text-sm text-ink"
+              value=""
+              onChange={(e) => e.target.value && setTo(e.target.value)}
+            >
+              <option value="">Or choose a saved address…</option>
+              {contacts.length > 0 && (
+                <optgroup label="Address book">
+                  {contacts.map((c) => (
+                    <option key={c.address} value={c.address}>
+                      {c.name} · {shorten(c.address)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {accounts.length > 0 && (
+                <optgroup label="Your other accounts">
+                  {accounts.map((c) => (
+                    <option key={c.address} value={c.address}>
+                      {c.name} · {shorten(c.address)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </label>
+        )}
         <Field
           label={`Amount in ${TICKER}`}
           inputMode="decimal"
@@ -194,5 +257,15 @@ export function Send({ overview, onSent, go }: { overview: Overview | null; onSe
         {busy ? "Preparing…" : "Review payment"}
       </Button>
     </form>
+    <AddressBook
+      contacts={contacts}
+      onChange={setContacts}
+      onUse={(address) => {
+        setTo(address);
+        window.scrollTo({ top: 0 });
+        document.querySelector("main")?.scrollTo({ top: 0, behavior: "smooth" });
+      }}
+    />
+    </div>
   );
 }

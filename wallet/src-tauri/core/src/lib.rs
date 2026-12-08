@@ -15,7 +15,9 @@
 pub mod dispatch;
 pub mod light;
 pub mod mining;
+mod contacts;
 mod shared;
+pub use contacts::*;
 pub use shared::*;
 
 use eonproof::client::{self, CallError};

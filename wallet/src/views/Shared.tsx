@@ -515,7 +515,7 @@ function Request({
           </Button>
         )}
         <CopyButton text={request.text} label={request.complete ? "Copy transaction" : "Copy to pass on"} />
-        <Button variant="quiet" onClick={onBack} disabled={busy}>
+        <Button variant="quiet" onClick={() => !busy && onBack()}>
           Close
         </Button>
       </div>

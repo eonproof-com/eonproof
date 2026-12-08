@@ -139,6 +139,20 @@ sets them up again from the keys. Moving an existing account to shared keys
 is done with the command-line tool for now; this screen will sign such a
 change if a holder is handed one.
 
+## Address book
+
+The Send screen keeps names for addresses you pay: save one there or after
+sending a payment, then pick it from the list instead of pasting. The
+wallet's other accounts are offered in the same list, and Activity shows a
+saved name in place of the address.
+
+The book is a convenience and is not protected: it is a plain file
+(`contacts.json` in the wallet folder, shared by every wallet on the
+computer), and anything able to write there could change an address in it.
+So a name never stands in for an address. The review of a payment shows the
+whole address, as it does without the book, and that is what is signed.
+An entry whose address does not check out is not shown.
+
 ## Platforms
 
 One codebase builds for macOS, Windows and Linux; CI builds and tests all
@@ -148,8 +162,7 @@ Android from the same code; that is not set up yet.
 ## Not built yet
 
 Importing a wallet file through the interface (copy it into the wallet folder
-shown in Settings instead), an address book, hardware-key support, and signed
-installers.
+shown in Settings instead), hardware-key support, and signed installers.
 
 ## Run and build
 

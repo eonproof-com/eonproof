@@ -160,7 +160,7 @@ export default function App() {
       <main className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-4xl px-6 py-8">
           {tab === "home" && <Home session={session} overview={overview} go={setTab} />}
-          {tab === "send" && <Send overview={overview} onSent={refresh} go={setTab} />}
+          {tab === "send" && <Send key={session.address} me={session.address} overview={overview} onSent={refresh} go={setTab} />}
           {tab === "receive" && <Receive session={session} />}
           {tab === "shared" && <Shared key={session.address} overview={overview} />}
           {tab === "mine" && <Mine overview={overview} />}

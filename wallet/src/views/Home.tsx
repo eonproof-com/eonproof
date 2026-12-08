@@ -2,10 +2,12 @@ import type { Tab } from "../App";
 import { api, coins, group, shorten, TICKER, when, type HistoryTx, type Overview, type Session } from "../api";
 import { useEffect, useState } from "react";
 import { AddressBlock, Alert, Button, Card, CopyButton, SchemeBadge } from "../ui";
+import { useNames, type Names } from "./Contacts";
 
 export function Home({ session, overview, go }: { session: Session; overview: Overview | null; go: (tab: Tab) => void }) {
   const offline = overview !== null && !overview.connected;
   const [shown, setShown] = useState<HistoryTx | null>(null);
+  const { names } = useNames(session.address);
 
   return (
     <div className="space-y-6">
@@ -93,13 +95,13 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
           <Card>
             <ul className="divide-y divide-line">
               {overview.history.map((tx) => (
-                <Row key={tx.id} tx={tx} me={session.address} onOpen={() => setShown(tx)} />
+                <Row key={tx.id} tx={tx} me={session.address} names={names} onOpen={() => setShown(tx)} />
               ))}
             </ul>
           </Card>
         )}
       </section>
-      {shown && <Payment tx={shown} me={session.address} site={overview?.explorer_site ?? null} tip={overview?.connected ? overview.height : null} onClose={() => setShown(null)} />}
+      {shown && <Payment tx={shown} me={session.address} names={names} site={overview?.explorer_site ?? null} tip={overview?.connected ? overview.height : null} onClose={() => setShown(null)} />}
     </div>
   );
 }
@@ -153,7 +155,7 @@ function ExplorerLink({
 }
 
 /** What a past transaction was, from this account's side. */
-function describe(tx: HistoryTx, me: string): { title: string; detail: string; amount: string | null; sent: boolean } {
+function describe(tx: HistoryTx, me: string, names: Names): { title: string; detail: string; amount: string | null; sent: boolean } {
   const sent = tx.from === me;
   const toSelf = sent && tx.to === me;
   let title: string;
@@ -167,24 +169,25 @@ function describe(tx: HistoryTx, me: string): { title: string; detail: string; a
     detail = "Only the fee left the account";
   } else if (sent) {
     title = "Sent";
-    detail = `To ${shorten(tx.to ?? "", 12, 8)}`;
+    detail = `To ${names.get(tx.to ?? "") ?? shorten(tx.to ?? "", 12, 8)}`;
     amount = `−${coins(tx.amount_coins ?? "0")}`;
   } else {
     title = "Received";
-    detail = `From ${shorten(tx.from, 12, 8)}`;
+    detail = `From ${names.get(tx.from) ?? shorten(tx.from, 12, 8)}`;
     amount = `+${coins(tx.amount_coins ?? "0")}`;
   }
   return { title, detail, amount, sent };
 }
 
-function Row({ tx, me, onOpen }: { tx: HistoryTx; me: string; onOpen: () => void }) {
-  const { title, detail, amount, sent } = describe(tx, me);
+function Row({ tx, me, names, onOpen }: { tx: HistoryTx; me: string; names: Names; onOpen: () => void }) {
+  const { title, detail, amount, sent } = describe(tx, me, names);
+  const named = tx.type === "transfer" && names.has(sent ? (tx.to ?? "") : tx.from) && tx.to !== tx.from;
   return (
     <li>
       <button type="button" onClick={onOpen} className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left hover:bg-tint/50">
         <div className="min-w-0">
           <div className="font-semibold">{title}</div>
-          <div className="truncate font-mono text-xs text-slate">{detail}</div>
+          <div className={`truncate text-xs text-slate ${named ? "" : "font-mono"}`}>{detail}</div>
           {tx.type === "transfer" && tx.memo && <div className="truncate text-xs text-slate">Memo: {tx.memo}</div>}
         </div>
         <div className="shrink-0 text-right">
@@ -204,8 +207,14 @@ function Row({ tx, me, onOpen }: { tx: HistoryTx; me: string; onOpen: () => void
 }
 
 /** Everything the wallet knows about one past transaction. */
-function Payment({ tx, me, site, tip, onClose }: { tx: HistoryTx; me: string; site: string | null; tip: number | null; onClose: () => void }) {
-  const { title, amount, sent } = describe(tx, me);
+function Payment({ tx, me, names, site, tip, onClose }: { tx: HistoryTx; me: string; names: Names; site: string | null; tip: number | null; onClose: () => void }) {
+  const { title, amount, sent } = describe(tx, me, names);
+  const address = (value: string) => (
+    <>
+      {names.has(value) && <span className="mb-1 block font-semibold">{names.get(value)}</span>}
+      <AddressBlock address={value} size="text-xs" />
+    </>
+  );
   useEffect(() => {
     const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", key);
@@ -241,8 +250,8 @@ function Payment({ tx, me, site, tip, onClose }: { tx: HistoryTx; me: string; si
               )}
             </>,
           )}
-          {line("From", <AddressBlock address={tx.from} size="text-xs" />)}
-          {tx.to && line("To", <AddressBlock address={tx.to} size="text-xs" />)}
+          {line("From", address(tx.from))}
+          {tx.to && line("To", address(tx.to))}
           {tx.type === "rotate_key" && line("New key", tx.new_scheme ?? "")}
           {line(
             "Fee",
