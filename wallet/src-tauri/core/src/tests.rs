@@ -128,6 +128,7 @@ fn a_payment_is_quoted_sent_confirmed_and_listed() {
     set_settings_impl(&app, "127.0.0.1:1".into(), String::new(), false, false).unwrap();
     let offline = overview_impl(&app).unwrap();
     assert!(!offline.connected && offline.problem.unwrap().contains("No node is answering"));
+    assert!(!arrivals_impl(&app, me.address.clone(), 0).unwrap().ready, "with no node there is no answer yet, not an empty one");
 
     assert!(set_settings_impl(&app, "not an address".into(), String::new(), false, false).is_err());
     assert!(set_settings_impl(&app, "example.com:80".into(), String::new(), false, false).is_err());
@@ -181,6 +182,24 @@ fn a_payment_is_quoted_sent_confirmed_and_listed() {
     assert_eq!(listed["id"], sent.id);
     assert_eq!(listed["to"], friend);
     assert_eq!(listed["amount_coins"], "12.5");
+
+    // Whether a payment has arrived somewhere is asked without a key, and while locked.
+    {
+        use crate::dispatch::call;
+        use serde_json::json;
+        lock_wallet_impl(&app).unwrap();
+        let block = listed["block_height"].as_u64().unwrap();
+        let seen = call(&app, "arrivals", &json!({ "address": friend, "after": block - 1 })).unwrap();
+        assert_eq!(seen["ready"], true);
+        assert!(seen["height"].as_u64().unwrap() >= block);
+        assert_eq!(seen["payments"].as_array().unwrap().len(), 1, "{seen}");
+        assert_eq!(seen["payments"][0], json!({ "id": sent.id, "from": me.address, "amount_coins": "12.5", "block_height": block, "timestamp": listed["timestamp"] }));
+        // Nothing after that block, and what the sender paid out is not an arrival for the sender.
+        assert_eq!(call(&app, "arrivals", &json!({ "address": friend, "after": block })).unwrap()["payments"], json!([]));
+        assert_eq!(call(&app, "arrivals", &json!({ "address": me.address })).unwrap()["payments"], json!([]));
+        assert!(call(&app, "arrivals", &json!({ "address": "nonsense" })).is_err());
+        unlock_impl(&app, "Main".into(), PASSWORD.into()).unwrap();
+    }
 
     // A second payment no longer carries the public key, so it is cheaper.
     let second = quote_payment_impl(&app, friend, "1".into()).unwrap();

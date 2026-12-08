@@ -60,6 +60,7 @@ pub fn call(app: &App, command: &str, args: &Value) -> Reply<Value> {
         "my_public_key" => answer(my_public_key_impl(app)),
         "shared_preview" => answer(shared_preview_impl(app, args["threshold"].as_u64().unwrap_or(0) as usize, strings(args, "keys"))),
         "shared_add" => answer(shared_add_impl(app, text(args, "name")?, args["threshold"].as_u64().unwrap_or(0) as usize, strings(args, "keys"))),
+        "arrivals" => answer(arrivals_impl(app, text(args, "address")?, args["after"].as_u64().unwrap_or(0))),
         "contacts" => answer(contacts_impl(app)),
         "contact_save" => answer(contact_save_impl(app, text(args, "name")?, text(args, "address")?)),
         "contact_remove" => answer(contact_remove_impl(app, text(args, "address")?)),

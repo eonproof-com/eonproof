@@ -15,8 +15,10 @@
 pub mod dispatch;
 pub mod light;
 pub mod mining;
+mod arrivals;
 mod contacts;
 mod shared;
+pub use arrivals::*;
 pub use contacts::*;
 pub use shared::*;
 
