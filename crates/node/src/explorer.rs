@@ -75,6 +75,26 @@ struct BlockRow {
     size: u32,
 }
 
+/// The network's hash rate, in hashes per second, from the blocks it has
+/// actually found: the work in the last `HASH_RATE_BLOCKS` blocks over the
+/// time since the block before them, up to `now`. Counting up to `now` makes
+/// the figure fall while a block is awaited, as it should when miners leave.
+///
+/// The difficulty alone does not say this: it is what the rule asks for, and
+/// lags behind miners joining or leaving. It is used only when there are too
+/// few blocks to measure.
+fn measured_hash_rate(blocks: &[BlockRow], now: u64, difficulty: u64, block_time: u64) -> u64 {
+    const HASH_RATE_BLOCKS: usize = 30;
+    if blocks.len() < 3 {
+        return difficulty / block_time.max(1);
+    }
+    let counted = HASH_RATE_BLOCKS.min(blocks.len() - 1);
+    let first = blocks.len() - counted;
+    let work: u128 = blocks[first..].iter().map(|row| row.difficulty as u128).sum();
+    let seconds = now.max(blocks[blocks.len() - 1].timestamp).saturating_sub(blocks[first - 1].timestamp).max(1);
+    u64::try_from(work / seconds as u128).unwrap_or(u64::MAX)
+}
+
 /// Position of a transaction: block height and index within the block.
 type TxPos = (u64, u32);
 
@@ -270,8 +290,10 @@ impl Explorer {
 
     fn api_status(&self) -> Page {
         let Ok(status) = self.client.status() else { return Page::Unavailable };
-        let Ok(indexed) = self.index.lock().map(|index| index.blocks.len() as u64) else { return Page::Unavailable };
         let params = &self.client.params;
+        let Ok((indexed, hash_rate)) = self.index.lock().map(|index| (index.blocks.len() as u64, measured_hash_rate(&index.blocks, unix_now(), status.difficulty, params.block_time))) else {
+            return Page::Unavailable;
+        };
         Page::Json(json!({
             "network": self.network,
             "chain_id": params.chain_id,
@@ -281,7 +303,8 @@ impl Explorer {
             "tip": status.tip.to_hex(),
             "genesis": status.genesis.to_hex(),
             "next_difficulty": status.difficulty.to_string(),
-            "hash_rate": (status.difficulty / params.block_time.max(1)).to_string(),
+            // Measured from the last blocks found, not read off the difficulty.
+            "hash_rate": hash_rate.to_string(),
             "total_work": status.total_work.to_string(),
             "block_time_secs": params.block_time,
             "next_reward_coins": format_coins(params.subsidy(status.height + 1)),
@@ -649,11 +672,12 @@ impl Explorer {
     fn home(&self, query: &str) -> Page {
         let Ok(status) = self.client.status() else { return Page::Unavailable };
         let before = query_value(query, "before").and_then(|v| v.parse::<u64>().ok());
-        let rows: Vec<(u64, BlockRow)> = {
+        let (rows, hash_rate): (Vec<(u64, BlockRow)>, u64) = {
             let Ok(index) = self.index.lock() else { return Page::Unavailable };
+            let hash_rate = measured_hash_rate(&index.blocks, unix_now(), status.difficulty, self.client.params.block_time);
             let end = before.unwrap_or(u64::MAX).min(index.blocks.len() as u64);
             let start = end.saturating_sub(BLOCKS_PER_PAGE);
-            (start..end).rev().map(|h| (h, index.blocks[h as usize].clone())).collect()
+            ((start..end).rev().map(|h| (h, index.blocks[h as usize].clone())).collect(), hash_rate)
         };
         let indexed = rows.first().map(|(h, _)| h + 1).unwrap_or(0);
         let params = &self.client.params;
@@ -664,7 +688,7 @@ impl Explorer {
             "<div class=\"stats\">{}{}{}{}{}{}</div>",
             stat("Height", &group(status.height)),
             stat("Difficulty", &group(status.difficulty)),
-            stat("Estimated hash rate", &format!("{} H/s", group(status.difficulty / params.block_time.max(1)))),
+            stat("Estimated hash rate", &format!("{} H/s", group(hash_rate))),
             stat("Block reward", &format!("{} EPROOF", format_coins(params.subsidy(status.height + 1)))),
             stat("Pending transactions", &group(status.mempool_txs as u64)),
             stat("Connected peers", &group(status.peers as u64)),
@@ -1105,6 +1129,24 @@ fn utc(timestamp: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hash_rate_is_measured_from_the_blocks_found_not_read_off_the_difficulty() {
+        let row = |timestamp: u64, difficulty: u64| BlockRow { hash: Hash32([0; 32]), timestamp, miner: Address([0; 32]), difficulty, txs: 0, size: 0 };
+        // Blocks every 12 s at a difficulty set for 120 s: ten times the hash rate the difficulty alone suggests.
+        let fast: Vec<BlockRow> = (0..100).map(|i| row(1_000 + 12 * i, 120_000_000)).collect();
+        let now = fast[99].timestamp;
+        assert_eq!(measured_hash_rate(&fast, now, 120_000_000, 120), 10_000_000);
+        // On pace, the two agree.
+        let steady: Vec<BlockRow> = (0..100).map(|i| row(1_000 + 120 * i, 120_000_000)).collect();
+        assert_eq!(measured_hash_rate(&steady, steady[99].timestamp, 120_000_000, 120), 1_000_000);
+        // While a block is awaited the figure falls: the miners may have gone.
+        assert!(measured_hash_rate(&fast, now + 3_600, 120_000_000, 120) < 1_000_000);
+        // Too few blocks to measure, a clock behind the last block, and no blocks at all.
+        assert_eq!(measured_hash_rate(&fast[..2], now, 120_000_000, 120), 1_000_000);
+        assert_eq!(measured_hash_rate(&[], now, 120_000_000, 0), 120_000_000);
+        assert!(measured_hash_rate(&fast, 0, 120_000_000, 120) > 0);
+    }
 
     #[test]
     fn dates_are_formatted_in_utc() {
