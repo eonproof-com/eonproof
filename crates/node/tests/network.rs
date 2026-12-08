@@ -419,3 +419,33 @@ fn a_node_that_discards_old_signatures_keeps_everything_else() {
     again.stop();
     newcomer.stop();
 }
+
+#[test]
+fn a_node_tells_its_operator_who_it_is_connected_to() {
+    let params = fast_params();
+    let a = start(&params, |_| {});
+    let b = start(&params, |c| c.peers = vec![a.p2p_addr.unwrap().into()]);
+    wait_for("A and B to connect", Duration::from_secs(20), || a.status().unwrap().peers == 1 && b.status().unwrap().peers == 1);
+
+    // B connected out to A, at the address A listens on; each names the other's identity.
+    let (seen_by_a, seen_by_b) = (a.client().peers().unwrap(), b.client().peers().unwrap());
+    assert_eq!((seen_by_a.len(), seen_by_b.len()), (1, 1));
+    assert!(seen_by_b[0].outbound && !seen_by_a[0].outbound);
+    assert_eq!(seen_by_b[0].addr, a.p2p_addr.unwrap());
+    assert_eq!(seen_by_b[0].node_id, a.status().unwrap().node_id);
+    assert_eq!(seen_by_a[0].node_id, b.status().unwrap().node_id);
+
+    // Over the local interface, as the operator's tools read it.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (rpc, _) = eonproof::rpc::serve("127.0.0.1:0".parse().unwrap(), b.client(), stop.clone()).unwrap();
+    let listed = eonproof::client::call(rpc, "GET", "/peers", "").unwrap();
+    assert_eq!(listed["peers"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["peers"][0]["address"], a.p2p_addr.unwrap().to_string());
+    assert_eq!(listed["peers"][0]["outbound"], true);
+    assert_eq!(listed["peers"][0]["node_id"], a.status().unwrap().node_id.to_hex());
+
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    a.stop();
+    wait_for("B to notice A has gone", Duration::from_secs(20), || b.client().peers().unwrap().is_empty());
+    b.stop();
+}

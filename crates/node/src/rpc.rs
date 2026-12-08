@@ -130,6 +130,24 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                 }),
             ),
         },
+        // For the node's operator: who it is connected to. Like everything here it is
+        // served on the address given with --rpc, which should be this machine only.
+        ("GET", ["peers"]) => match client.peers() {
+            Err(e) => unavailable(e),
+            Ok(peers) => (
+                200,
+                json!({
+                    "peers": peers.iter().map(|p| json!({
+                        "address": p.addr.to_string(),
+                        "listens_on": p.listen_addr.map(|a| a.to_string()),
+                        "node_id": p.node_id.to_hex(),
+                        "outbound": p.outbound,
+                        "claimed_work": p.claimed_work.to_string(),
+                        "connected_secs": p.connected_secs,
+                    })).collect::<Vec<_>>(),
+                }),
+            ),
+        },
         ("GET", ["account", address]) => {
             let Ok(addr) = Address::parse(address) else {
                 return error(400, "invalid address".into());

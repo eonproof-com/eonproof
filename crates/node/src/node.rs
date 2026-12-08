@@ -283,6 +283,20 @@ pub struct Status {
     pub signatures_from: u64,
 }
 
+/// One connected peer, for the operator of this node.
+#[derive(Clone, Debug)]
+pub struct PeerInfo {
+    pub addr: SocketAddr,
+    /// Where the peer says it accepts connections, if it connected to us and said.
+    pub listen_addr: Option<SocketAddr>,
+    pub node_id: Hash32,
+    /// True if this node connected out to it.
+    pub outbound: bool,
+    /// Total work the peer last claimed. A claim, not a fact.
+    pub claimed_work: u128,
+    pub connected_secs: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct AccountInfo {
     pub balance: u64,
@@ -333,6 +347,7 @@ impl SubmitError {
 
 enum Request {
     Status(Sender<Status>),
+    Peers(Sender<Vec<PeerInfo>>),
     Account(Address, Sender<AccountInfo>),
     Block(BlockRef, Sender<Option<Block>>),
     /// Up to this many main-chain headers from a height upwards.
@@ -425,6 +440,11 @@ pub struct NodeClient {
 impl NodeClient {
     pub fn status(&self) -> Result<Status, String> {
         ask(&self.events, Request::Status)
+    }
+
+    /// The peers connected now.
+    pub fn peers(&self) -> Result<Vec<PeerInfo>, String> {
+        ask(&self.events, Request::Peers)
     }
 
     pub fn account(&self, addr: Address) -> Result<AccountInfo, String> {
@@ -1055,6 +1075,8 @@ struct Peer {
     last_shared: Option<Instant>,
     /// Where this peer says it accepts connections (inbound peers only).
     listen_addr: Option<SocketAddr>,
+    /// When the connection was set up.
+    since: Instant,
 }
 
 /// A heavier chain that cannot be reached by an ordinary reorganisation
@@ -1396,6 +1418,7 @@ impl Node {
                 asked_peers: false,
                 last_shared: None,
                 listen_addr: None,
+                since: Instant::now(),
             },
         );
         let status = self.status_message();
@@ -2276,6 +2299,22 @@ impl Node {
                     store_bytes: self.store.bytes(),
                     signatures_from: self.stripped_below,
                 });
+            }
+            Request::Peers(reply) => {
+                let mut list: Vec<PeerInfo> = self
+                    .peers
+                    .values()
+                    .map(|p| PeerInfo {
+                        addr: p.addr,
+                        listen_addr: p.listen_addr,
+                        node_id: p.node_id,
+                        outbound: p.outbound,
+                        claimed_work: p.claimed_work,
+                        connected_secs: p.since.elapsed().as_secs(),
+                    })
+                    .collect();
+                list.sort_by_key(|p| std::cmp::Reverse(p.connected_secs));
+                let _ = reply.send(list);
             }
             Request::Account(addr, reply) => {
                 let state = self.chain.tip_state();
