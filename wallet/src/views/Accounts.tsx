@@ -179,7 +179,7 @@ export function Accounts({
               <Button type="submit" disabled={busy || !name.trim() || !password}>
                 {busy ? "Adding…" : "Add account"}
               </Button>
-              <Button type="button" variant="quiet" onClick={back} disabled={busy}>
+              <Button type="button" variant="quiet" onClick={back} disabled={busy} className={busy ? "invisible" : ""}>
                 Back
               </Button>
             </div>
@@ -209,7 +209,7 @@ export function Accounts({
               <Button type="submit" disabled={busy || !password}>
                 {busy ? "Looking…" : "Look on the chain"}
               </Button>
-              <Button type="button" variant="quiet" onClick={back} disabled={busy}>
+              <Button type="button" variant="quiet" onClick={back} disabled={busy} className={busy ? "invisible" : ""}>
                 Back
               </Button>
             </div>
@@ -234,7 +234,7 @@ export function Accounts({
               <Button type="submit" disabled={busy || !name.trim() || name.trim() === session.name}>
                 Save name
               </Button>
-              <Button type="button" variant="quiet" onClick={back} disabled={busy}>
+              <Button type="button" variant="quiet" onClick={back} disabled={busy} className={busy ? "invisible" : ""}>
                 Back
               </Button>
             </div>
@@ -275,7 +275,7 @@ export function Accounts({
               <Button type="submit" variant="danger" disabled={busy || !password}>
                 {busy ? "Removing…" : "Remove from this computer"}
               </Button>
-              <Button type="button" variant="quiet" onClick={back} disabled={busy}>
+              <Button type="button" variant="quiet" onClick={back} disabled={busy} className={busy ? "invisible" : ""}>
                 Back
               </Button>
             </div>
