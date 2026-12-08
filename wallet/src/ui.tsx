@@ -171,7 +171,7 @@ export function Wordmark() {
     <span className="flex items-baseline gap-2">
       <Mark />
       <span className="font-display text-2xl font-extrabold tracking-tight">Eonproof</span>
-      <span className="text-sm text-slate">wallet</span>
+      <span className="hidden text-sm text-slate min-[800px]:inline">wallet</span>
     </span>
   );
 }

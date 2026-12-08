@@ -120,9 +120,9 @@ export default function App() {
   return (
     <div className="flex h-full flex-col">
       <header className="border-b border-line bg-card">
-        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-x-3 gap-y-2 px-6 py-3">
+        <div className="mx-auto flex w-full max-w-4xl items-center gap-x-3 px-6 py-3">
           <Wordmark />
-          <nav className="flex flex-1 gap-0.5" aria-label="Sections">
+          <nav className="flex flex-1 shrink-0 gap-0.5" aria-label="Sections">
             {TABS.map((item) => (
               <button
                 key={item.id}
@@ -137,21 +137,21 @@ export default function App() {
             ))}
           </nav>
           {overview?.connected && overview.network_test && (
-            <span className="rounded-full bg-amber/15 px-2.5 py-0.5 text-xs font-semibold text-amber" title="Coins on this network have no value.">
+            <span className="hidden shrink-0 rounded-full bg-amber/15 px-2.5 py-0.5 text-xs font-semibold text-amber min-[860px]:inline" title="Coins on this network have no value.">
               {overview.network}
             </span>
           )}
           <button
             onClick={() => setAccounts(true)}
-            className="flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-sm font-semibold hover:border-slate"
-            title="Accounts"
+            className="flex min-w-[5.5rem] items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-sm font-semibold hover:border-slate"
+            title={`Accounts (${session.name})`}
           >
-            {session.name}
+            <span className="truncate">{session.name}</span>
             <span aria-hidden className="text-xs text-slate">
               ▾
             </span>
           </button>
-          <Button variant="quiet" className="px-3" onClick={lock}>
+          <Button variant="quiet" className="shrink-0 px-3" onClick={lock}>
             Lock
           </Button>
         </div>

@@ -70,7 +70,7 @@ export function Accounts({
 
   return (
     <div className="fixed inset-0 z-20 flex items-start justify-center bg-ink/40 p-6 pt-20" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label="Accounts" className="w-full max-w-md rounded-xl border border-line bg-card p-6 shadow-xl">
+      <div role="dialog" aria-modal="true" aria-label="Accounts" className="flex max-h-full w-full max-w-md flex-col rounded-xl border border-line bg-card p-6 shadow-xl">
         {doing === "list" && (
           <>
             <h2 className="font-display text-xl font-bold">Accounts</h2>
@@ -79,7 +79,7 @@ export function Accounts({
                 ? "Accounts share this wallet's recovery phrase and password. Each has its own address."
                 : "This wallet has no recovery phrase, so it holds one account."}
             </p>
-            <ul className="mt-4 divide-y divide-line border-y border-line">
+            <ul className="mt-4 min-h-0 divide-y divide-line overflow-y-auto border-y border-line">
               {mine.map((entry) => (
                 <li key={entry.name}>
                   <button
