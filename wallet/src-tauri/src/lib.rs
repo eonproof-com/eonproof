@@ -9,24 +9,24 @@ use eonproof_wallet_core as core;
 use eonproof_wallet_core::*;
 use tauri::{Manager, State};
 
-#[tauri::command]
+#[tauri::command(async)]
 fn schemes() -> Vec<SchemeInfo> {
     core::schemes()
 }
 
 /// Where wallet files are kept, so the user can back them up.
-#[tauri::command]
+#[tauri::command(async)]
 fn wallet_folder(app: State<'_, App>) -> String {
     core::wallet_folder(&app)
 }
 
 /// Says whether text is a well-formed address (prefix, length and checksum).
-#[tauri::command]
+#[tauri::command(async)]
 fn check_address(address: String) -> bool {
     core::check_address(address)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_wallets(app: State<'_, App>) -> Reply<Vec<WalletEntry>> {
     list_wallets_impl(&app)
 }
@@ -72,60 +72,60 @@ fn remove_wallet(app: State<'_, App>, password: String) -> Reply<()> {
     remove_wallet_impl(&app, password)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn lock_wallet(app: State<'_, App>) -> Reply<()> {
     lock_wallet_impl(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn session(app: State<'_, App>) -> Reply<Option<Session>> {
     session_impl(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn activity(app: State<'_, App>) -> Reply<()> {
     activity_impl(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_settings(app: State<'_, App>) -> Reply<Settings> {
     get_settings_impl(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_settings(app: State<'_, App>, node: String, explorer: String, builtin_node: bool, light: Option<bool>) -> Reply<Settings> {
     set_settings_impl(&app, node, explorer, builtin_node, light.unwrap_or(false))
 }
 
 /// Sets the servers light mode asks; none means the network's public server.
-#[tauri::command]
+#[tauri::command(async)]
 fn set_light_servers(app: State<'_, App>, servers: Vec<String>) -> Reply<Settings> {
     set_light_servers_impl(&app, servers)
 }
 
 // Shared accounts: see `eonproof_wallet_core::shared`.
 
-#[tauri::command]
+#[tauri::command(async)]
 fn my_public_key(app: State<'_, App>) -> Reply<String> {
     my_public_key_impl(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn shared_preview(app: State<'_, App>, threshold: usize, keys: Vec<String>) -> Reply<SharedAccount> {
     shared_preview_impl(&app, threshold, keys)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn shared_add(app: State<'_, App>, name: String, threshold: usize, keys: Vec<String>) -> Reply<SharedAccount> {
     shared_add_impl(&app, name, threshold, keys)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn shared_list(app: State<'_, App>) -> Reply<Vec<SharedAccount>> {
     shared_list_impl(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn shared_remove(app: State<'_, App>, name: String) -> Reply<()> {
     shared_remove_impl(&app, name)
 }
@@ -140,7 +140,7 @@ fn shared_prepare(app: State<'_, App>, name: String, to: String, amount: String,
     shared_prepare_impl(&app, name, to, amount, memo.unwrap_or_default())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn request_view(app: State<'_, App>, text: String) -> Reply<RequestView> {
     request_view_impl(&app, text)
 }
@@ -156,7 +156,7 @@ fn request_send(app: State<'_, App>, text: String) -> Reply<Sent> {
 }
 
 /// Opens a page of the public explorer in the computer's web browser.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_explorer(app: State<'_, App>, what: String, id: String) -> Reply<()> {
     let url = explorer_page(&app, &what, &id)?;
     let mut command = if cfg!(target_os = "macos") {
@@ -171,27 +171,27 @@ fn open_explorer(app: State<'_, App>, what: String, id: String) -> Reply<()> {
     command.arg(&url).spawn().map(|_| ()).map_err(|_| format!("Could not open the web browser. The page is {url}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mining_status(app: State<'_, App>) -> Reply<MiningView> {
     mining_status_impl(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn start_mining(app: State<'_, App>, cpu: bool, gpu: bool, threads: usize) -> Reply<()> {
     start_mining_impl(&app, cpu, gpu, threads)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stop_mining(app: State<'_, App>) -> Reply<()> {
     stop_mining_impl(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn forget_network(app: State<'_, App>) -> Reply<Settings> {
     forget_network_impl(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_networks(app: State<'_, App>) -> Reply<Vec<NetworkChoice>> {
     networks_impl(&app)
 }
