@@ -245,6 +245,7 @@ impl Explorer {
         let page = match segments.as_slice() {
             ["api", "status"] => self.api_status(),
             ["api", "blocks"] => self.api_blocks(query),
+            ["api", "network"] => self.api_network(),
             ["api", "block", which] => self.api_block(which),
             ["api", "tx", id] => self.api_tx(id),
             ["api", "address", addr] => self.api_address(addr),
@@ -290,6 +291,59 @@ impl Explorer {
             "peers": status.peers,
             "indexed_blocks": indexed,
             "time": unix_now(),
+        }))
+    }
+
+    /// How the network is doing, from the chain alone: who found the blocks of the
+    /// last day and week, how long the newest blocks took, and where difficulty has gone.
+    fn api_network(&self) -> Page {
+        const RECENT: usize = 240;
+        const POINTS: usize = 168;
+        let Ok(status) = self.client.status() else { return Page::Unavailable };
+        let Ok(index) = self.index.lock() else { return Page::Unavailable };
+        let now = unix_now();
+        let window = |secs: u64| {
+            let from = now.saturating_sub(secs);
+            let mut found: HashMap<Address, (u64, u64)> = HashMap::new();
+            let mut blocks = 0u64;
+            for row in index.blocks.iter().rev().take_while(|row| row.timestamp >= from) {
+                let entry = found.entry(row.miner).or_default();
+                entry.0 += 1;
+                entry.1 = entry.1.max(row.timestamp);
+                blocks += 1;
+            }
+            let mut miners: Vec<(Address, (u64, u64))> = found.into_iter().collect();
+            miners.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.0.cmp(&b.0.0)));
+            json!({
+                "seconds": secs,
+                "blocks": blocks,
+                "miners": miners.iter().map(|(address, (count, last))| json!({ "address": address.to_string(), "blocks": count, "last_block_time": last })).collect::<Vec<_>>(),
+            })
+        };
+        let start = index.blocks.len().saturating_sub(RECENT);
+        let recent: Vec<Value> = index.blocks[start..]
+            .iter()
+            .enumerate()
+            .map(|(i, row)| json!({ "height": start + i, "timestamp": row.timestamp, "miner": row.miner.to_string(), "difficulty": row.difficulty.to_string(), "transactions": row.txs }))
+            .collect();
+        // Difficulty over the last week, at evenly spaced blocks.
+        let week: Vec<(usize, &BlockRow)> = index.blocks.iter().enumerate().rev().take_while(|(_, row)| row.timestamp >= now.saturating_sub(7 * 86400)).collect();
+        let step = week.len().div_ceil(POINTS).max(1);
+        let difficulty: Vec<Value> = week.iter().rev().step_by(step).map(|(height, row)| json!([height, row.timestamp, row.difficulty.to_string()])).collect();
+        let params = &self.client.params;
+        Page::Json(json!({
+            "time": now,
+            "height": status.height,
+            "block_time_secs": params.block_time,
+            "next_difficulty": status.difficulty.to_string(),
+            // Nodes connected to the one answering; the network has at least this many more.
+            "peers": status.peers,
+            "pending_transactions": status.mempool_txs,
+            "upgrade_height": params.upgrade_height,
+            "day": window(86400),
+            "week": window(7 * 86400),
+            "recent": recent,
+            "difficulty": difficulty,
         }))
     }
 

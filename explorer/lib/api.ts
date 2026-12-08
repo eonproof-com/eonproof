@@ -126,6 +126,27 @@ async function must<T>(path: string): Promise<T> {
 
 export const getStatus = () => must<Status>("/api/status");
 
+/** Blocks found in a span of time, and which address each miner's rewards went to. */
+export type MiningWindow = { seconds: number; blocks: number; miners: { address: string; blocks: number; last_block_time: number }[] };
+
+export type Network = {
+  time: number;
+  height: number;
+  block_time_secs: number;
+  next_difficulty: string;
+  peers: number;
+  pending_transactions: number;
+  upgrade_height: number;
+  day: MiningWindow;
+  week: MiningWindow;
+  /** The newest blocks, oldest first. */
+  recent: { height: number; timestamp: number; miner: string; difficulty: string; transactions: number }[];
+  /** Height, time and difficulty at evenly spaced blocks of the last week, oldest first. */
+  difficulty: [number, number, string][];
+};
+
+export const getNetwork = () => must<Network>("/api/network");
+
 export async function getBlocks(limit: number, before?: number): Promise<BlockSummary[]> {
   const query = before === undefined ? `limit=${limit}` : `limit=${limit}&before=${before}`;
   return (await must<{ blocks: BlockSummary[] }>(`/api/blocks?${query}`)).blocks;

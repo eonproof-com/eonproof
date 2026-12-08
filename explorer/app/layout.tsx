@@ -50,6 +50,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 Search
               </button>
             </form>
+            <Link href="/network" className="text-sm font-semibold text-verdigris hover:underline">
+              Network
+            </Link>
             {faucetEnabled && (
               <Link href="/faucet" className="text-sm font-semibold text-verdigris hover:underline">
                 Faucet

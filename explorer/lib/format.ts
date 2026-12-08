@@ -40,7 +40,7 @@ export function age(now: number, then: number): string {
 
 export function duration(seconds: number): string {
   if (seconds < 90) return `${seconds} s`;
-  if (seconds < 5400) return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  if (seconds < 5400) return seconds % 60 ? `${Math.floor(seconds / 60)} min ${seconds % 60} s` : `${seconds / 60} min`;
   return `${Math.floor(seconds / 3600)} h ${Math.floor((seconds % 3600) / 60)} min`;
 }
 

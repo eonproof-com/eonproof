@@ -134,6 +134,18 @@ fn explorer_shows_blocks_transactions_and_addresses() {
     assert_eq!(blocks.len(), 2);
     assert_eq!((blocks[0]["height"].as_u64(), blocks[1]["height"].as_u64()), (Some(1), Some(0)));
     assert_eq!(blocks[0]["hash"], block.hash().to_string());
+    let (status, v) = json("/api/network");
+    assert_eq!(status, 200);
+    let height = v["height"].as_u64().unwrap();
+    // Every block so far was found within the day, by the one miner, and the newest is listed last.
+    assert!(v["day"]["blocks"].as_u64().unwrap() >= height.min(1));
+    let found: u64 = v["day"]["miners"].as_array().unwrap().iter().map(|m| m["blocks"].as_u64().unwrap()).sum();
+    assert_eq!(found, v["day"]["blocks"].as_u64().unwrap());
+    assert_eq!(v["week"]["blocks"], v["day"]["blocks"]);
+    let recent = v["recent"].as_array().unwrap();
+    assert_eq!((recent[0]["height"].as_u64(), recent[1]["height"].as_u64()), (Some(0), Some(1)));
+    assert_eq!(recent[1]["miner"], v["day"]["miners"][0]["address"]);
+    assert!(!v["difficulty"].as_array().unwrap().is_empty());
     let (_, v) = json(&format!("/api/tx/{id}"));
     assert_eq!(v["type"], "transfer");
     assert_eq!(v["amount_coins"], "7");
