@@ -9,7 +9,7 @@ use crate::chain::Chain;
 use crate::hash::Hash32;
 use crate::params::ChainParams;
 use crate::sig::Address;
-use crate::state::{Account, State, TxError, apply_tx, apply_verified_tx, signing_key_digest};
+use crate::state::{Account, State, TxError, apply_tx, apply_verified_tx, min_fee, signing_key_digest};
 use crate::tx::Tx;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -25,6 +25,10 @@ pub enum MempoolError {
     TooManyPending,
     /// The pool is full and this transaction does not pay enough to displace another.
     Full,
+    /// The sender already has a transaction waiting under this number, and
+    /// this one does not pay enough to take its place: it must pay a higher
+    /// fee per byte, and at least `required` in all.
+    ReplacementUnderpays { required: u64 },
 }
 
 impl fmt::Display for MempoolError {
@@ -34,6 +38,10 @@ impl fmt::Display for MempoolError {
             MempoolError::Invalid(e) => write!(f, "{e}"),
             MempoolError::TooManyPending => write!(f, "sender has too many pending transactions"),
             MempoolError::Full => write!(f, "pool is full and the fee is too low to displace another transaction"),
+            MempoolError::ReplacementUnderpays { required } => write!(
+                f,
+                "a transaction with this number is already waiting; to replace it, pay a higher fee per byte and at least {required} base units"
+            ),
         }
     }
 }
@@ -138,6 +146,9 @@ impl Mempool {
             return Err(MempoolError::AlreadyKnown);
         }
         let from = tx.body.from;
+        if let Some(replaced) = self.senders.get(&from).and_then(|s| s.txs.get(&tx.body.nonce)).copied() {
+            return self.replace(tx, state, replaced);
+        }
         if self.senders.get(&from).is_some_and(|s| s.txs.len() >= MAX_PENDING_PER_SENDER) {
             return Err(MempoolError::TooManyPending);
         }
@@ -183,6 +194,95 @@ impl Mempool {
         let account_after = scratch.account(&from);
         self.senders.entry(from).or_insert_with(|| Sender { txs: BTreeMap::new() }).txs.insert(tx.body.nonce, id);
         self.bytes += size;
+        self.txs.insert(id, Pending { tx: Arc::new(tx), size, account_after, verified_under });
+        Ok(id)
+    }
+
+    /// Puts `tx` in the place of the sender's waiting transaction with the
+    /// same number, if it pays enough to.
+    ///
+    /// This is how a payment sent with too low a fee is raised, or withdrawn
+    /// by paying oneself instead. Nothing about it is a rule of the chain: a
+    /// block may hold either transaction, and never both.
+    ///
+    /// The sender's later transactions were checked on top of the one being
+    /// replaced, so they are checked again on top of the new one, and those
+    /// that no longer stand (the money is gone, or the key changed) are
+    /// dropped with everything after them. Every node passed all of these
+    /// on to its peers for nothing, so the replacement must pay for them:
+    /// more than every fee it removes from the pool, by at least the minimum
+    /// fee for its own size, and at a higher fee per byte than the
+    /// transaction it replaces. Each replacement therefore costs more than
+    /// the last, and replacing cannot be used to make the network carry
+    /// transactions that will never pay.
+    fn replace(&mut self, tx: Tx, state: &State, replaced: Hash32) -> Result<Hash32, MempoolError> {
+        let id = tx.id();
+        let from = tx.body.from;
+        let nonce = tx.body.nonce;
+        let size = tx.encoded_len();
+        let (old_fee, old_size) = {
+            let old = &self.txs[&replaced];
+            (old.tx.body.fee, old.size)
+        };
+
+        // The sender's account as it stands before this number: after their
+        // earlier waiting transactions, or as the chain has it.
+        let mut scratch = state.clone();
+        let run = &self.senders[&from].txs;
+        if let Some((_, before)) = run.range(..nonce).next_back() {
+            scratch.set(from, self.txs[before].account_after.clone());
+        }
+        let key = signing_key_digest(&scratch, &tx);
+        apply_tx(&mut scratch, &tx, &self.params, self.next_height).map_err(MempoolError::Invalid)?;
+        let Some(verified_under) = key else { return Err(MempoolError::Invalid(TxError::MissingKey)) };
+        let account_after = scratch.account(&from);
+
+        // The later ones, on top of the newcomer, until one does not stand.
+        let mut kept: Vec<(Hash32, Account, Hash32)> = Vec::new();
+        let mut dropped: Vec<(u64, Hash32)> = Vec::new();
+        for (later_nonce, later_id) in run.range(nonce + 1..) {
+            let later = &self.txs[later_id];
+            if dropped.is_empty() {
+                let key = signing_key_digest(&scratch, &later.tx);
+                let stands = if key == Some(later.verified_under) {
+                    apply_verified_tx(&mut scratch, &later.tx, &self.params, self.next_height)
+                } else {
+                    apply_tx(&mut scratch, &later.tx, &self.params, self.next_height)
+                };
+                if let (Ok(_), Some(key)) = (stands, key) {
+                    kept.push((*later_id, scratch.account(&from), key));
+                    continue;
+                }
+            }
+            dropped.push((*later_nonce, *later_id));
+        }
+
+        let removed_fees = dropped.iter().fold(old_fee, |sum, (_, id)| sum.saturating_add(self.txs[id].tx.body.fee));
+        let removed_bytes = dropped.iter().fold(old_size, |sum, (_, id)| sum + self.txs[id].size);
+        let required = removed_fees.saturating_add(min_fee(&self.params, size));
+        if tx.body.fee < required || !rate_gt(tx.body.fee, size, old_fee, old_size) {
+            return Err(MempoolError::ReplacementUnderpays { required });
+        }
+        // A replacement makes room for itself or not at all; nobody else's transaction is pushed out for it.
+        if self.bytes - removed_bytes + size > self.max_bytes {
+            return Err(MempoolError::Full);
+        }
+
+        // Decided; now change the pool.
+        self.txs.remove(&replaced);
+        let run = &mut self.senders.get_mut(&from).expect("the sender has waiting transactions").txs;
+        for (later_nonce, later_id) in &dropped {
+            run.remove(later_nonce);
+            self.txs.remove(later_id);
+        }
+        run.insert(nonce, id);
+        for (later_id, account_after, verified_under) in kept {
+            if let Some(later) = self.txs.get_mut(&later_id) {
+                later.account_after = account_after;
+                later.verified_under = verified_under;
+            }
+        }
+        self.bytes = self.bytes - removed_bytes + size;
         self.txs.insert(id, Pending { tx: Arc::new(tx), size, account_after, verified_under });
         Ok(id)
     }

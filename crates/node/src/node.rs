@@ -2032,7 +2032,7 @@ impl Node {
             // The pool had no room for it (or for more from this sender). It
             // was fully checked to find that out, so remember it: replaying it
             // must not cost another check. The memory is cleared when the tip moves.
-            Err(MempoolError::Full) | Err(MempoolError::TooManyPending) => self.remember_rejection(witness),
+            Err(MempoolError::Full) | Err(MempoolError::TooManyPending) | Err(MempoolError::ReplacementUnderpays { .. }) => self.remember_rejection(witness),
             Err(MempoolError::AlreadyKnown) => {}
         }
     }

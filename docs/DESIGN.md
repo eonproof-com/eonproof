@@ -291,13 +291,31 @@ in section 8.
 ## 7. Mempool and mining (`mempool.rs`, `miner.rs`)
 
 The pool holds only transactions that are fully valid against the tip, with
-each sender's transactions forming an unbroken run of nonces (at most 64). A
-second transaction for an already-pending nonce is refused; there is no
-replacement. When the pool is full, a newcomer may displace strictly
+each sender's transactions forming an unbroken run of nonces (at most 64).
+When the pool is full, a newcomer may displace strictly
 lower-fee-rate transactions, always from the end of a sender's run, and only
 if that frees enough room; otherwise nothing is evicted. After every tip
 change the pool is rebuilt against the new state, and transactions from blocks
-that left the main chain are returned to it.
+that left the main chain are returned to it. Signatures are the costly part
+of that check and depend only on the key they are held to, so the pool
+remembers which key each was verified under and verifies again only when the
+account holds another.
+
+**Replacing a waiting transaction.** A second transaction for a nonce that is
+already waiting takes the first one's place if it pays enough; this is how a
+fee set too low is raised, and how a payment is withdrawn (by paying oneself
+instead). It is the pool's policy, not a rule of the chain: a block holds one
+transaction per nonce whichever it is. The sender's later transactions are
+checked again on top of the newcomer, and from the first that no longer
+stands they are dropped. The newcomer must pay a higher fee per byte than
+the transaction it replaces, and in all at least the fees of everything it
+removes from the pool plus the minimum fee for its own size. Nodes passed
+the removed transactions on for nothing, and this makes the replacement pay
+for that, so each one costs more than the last and replacing cannot be used
+to have the network carry transactions that never pay. A replacement never
+pushes out another sender's transaction to make room. Until a block confirms
+it, a waiting payment can be replaced by its sender: nobody should treat one
+as received.
 
 Block templates take the highest fee-rate transactions first while respecting
 nonce order, and re-execute each one, so a template's state root is exactly
@@ -670,6 +688,5 @@ what any other peer says, and every block is validated in full.
 
 ## 12. Not in this version
 
-Smart contracts, light-client proofs, transaction
-replacement, multi-signature accounts, hardware-wallet support, and a
+Smart contracts, light-client proofs, multi-signature accounts, hardware-wallet support, and a
 mainnet parameter set.

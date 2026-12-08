@@ -501,11 +501,11 @@ fn mempool_rules() {
     let a0 = pay(&alice, 0, FEE, true);
     pool.add(a0.clone(), state).unwrap();
     assert_eq!(pool.add(a0.clone(), state), Err(MempoolError::AlreadyKnown));
-    // A second transaction for the same nonce is refused (no replacement).
-    assert!(matches!(
-        pool.add(pay(&alice, 0, 2 * FEE, true), state),
-        Err(MempoolError::Invalid(TxError::BadNonce { expected: 1, got: 0 }))
-    ));
+    // A second transaction for the same nonce is not a second payment: it
+    // either takes the first one's place or is refused (see mempool_replace.rs).
+    // Paying the same again is not enough to take its place.
+    assert!(matches!(pool.add(pay(&alice, 0, FEE + 1, true), state), Err(MempoolError::ReplacementUnderpays { .. })));
+    assert!(pool.contains(&a0.id()));
     // Later transactions omit the key because the first one will register it.
     assert!(matches!(
         pool.add(pay(&alice, 1, FEE, true), state),
