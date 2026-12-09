@@ -213,6 +213,15 @@ function Replace({
             </fieldset>
           </>
         )}
+        {quote && fee && Number(fee) > Number(payment.amount) && !payment.cancels && (
+          <div className="mt-4">
+            <Alert tone="caution">
+              {cancel
+                ? `This fee is more than the payment itself (${coins(payment.amount)} ${TICKER}). Cancelling would cost you more than letting the payment go through.`
+                : `This fee is more than the amount being sent (${coins(payment.amount)} ${TICKER}). You would pay more to send it than it is worth.`}
+            </Alert>
+          </div>
+        )}
         {problem && (
           <div className="mt-4">
             <Alert>{problem}</Alert>

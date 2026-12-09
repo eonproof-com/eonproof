@@ -172,7 +172,10 @@ mockIPC(async (command, args) => {
     case "waiting":
       return replaced === "cancel"
         ? [{ id: "f7".repeat(32), to: address, amount: "0.00000001", memo: "", fee: "0.00007082", valid_until: 48931, blocks_left: 720, cancels: true }]
-        : [{ id: (replaced ? "f6" : "d4").repeat(32), to: friend, amount: "40", memo: "order 1042", fee: replaced ? "0.00017705" : "0.00003541", valid_until: 48931, blocks_left: 720, cancels: false }];
+        : [
+            { id: (replaced ? "f6" : "d4").repeat(32), to: friend, amount: "40", memo: "order 1042", fee: replaced ? "0.00017705" : "0.00003541", valid_until: 48931, blocks_left: 720, cancels: false },
+            { id: "d5".repeat(32), to: friend, amount: "0.00005", memo: "", fee: "0.00003541", valid_until: 48931, blocks_left: 720, cancels: false },
+          ];
     case "replace_quote":
       return {
         id: a.id, cancel: a.cancel, to: a.cancel ? address : friend, amount: a.cancel ? "0.00000001" : "40", memo: a.cancel ? "" : "order 1042",
