@@ -66,6 +66,14 @@ pub struct ChainParams {
     /// existed names a height here, the same in every node's software; it is
     /// not part of the network's identity, which was fixed at its genesis.
     pub upgrade_height: u64,
+    /// First block in which a transaction may name the last block it is valid
+    /// in (`TxBody::valid_until`). Like `upgrade_height`, the same in every
+    /// node's software and not part of the network's identity.
+    pub expiry_height: u64,
+    /// Whether, from `expiry_height` on, every transaction must name one. A
+    /// network that has always had them requires them, so that nothing on it
+    /// can wait forever; one that gained them later still takes the old kind.
+    pub expiry_required: bool,
     /// From which block difficulty follows the faster rule, and how fast; see
     /// `Retarget`. `None` for a network that keeps the schedule from genesis.
     /// Like `upgrade_height`, the same in every node's software and not part
@@ -125,6 +133,8 @@ impl ChainParams {
             // 500 blocks is about 16 hours 40 minutes, the same waiting time as Bitcoin's 100 blocks.
             reward_maturity: 500,
             upgrade_height: 0,
+            expiry_height: 0,
+            expiry_required: true,
             retarget: None,
             alloc: Vec::new(),
             checkpoints: Vec::new(),
@@ -152,6 +162,9 @@ impl ChainParams {
             max_reorg_depth: 1000,
             reward_maturity: 0,
             upgrade_height: 0,
+            expiry_height: 0,
+            // A development network takes both kinds, to try either.
+            expiry_required: false,
             retarget: None,
             alloc: Vec::new(),
             checkpoints: Vec::new(),
@@ -250,6 +263,16 @@ impl ChainParams {
     /// its parent's, if the faster rule applies to it. Never the genesis block.
     pub fn retarget_at(&self, height: u64) -> Option<u64> {
         self.retarget.filter(|r| height >= r.height.max(1)).map(|r| r.half_life)
+    }
+
+    /// True if a transaction in a block at `height` may name the last block it is valid in.
+    pub fn expiry_allowed(&self, height: u64) -> bool {
+        height >= self.expiry_height
+    }
+
+    /// True if a transaction in a block at `height` must.
+    pub fn expiry_needed(&self, height: u64) -> bool {
+        self.expiry_required && height >= self.expiry_height
     }
 
     /// True if a block at `height` may use what `upgrade_height` introduces.

@@ -53,6 +53,8 @@ export type Tx = {
   fee_coins: string;
   /** In base units per byte. Absent from nodes older than 0.3.2. */
   fee_per_byte?: number;
+  /** The last block the transaction may be in; null or absent if it names none. */
+  valid_until?: number | null;
   size_bytes: number;
   /** Both 0 for a transaction no block holds yet. */
   block_height: number;

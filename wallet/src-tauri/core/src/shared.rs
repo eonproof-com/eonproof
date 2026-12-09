@@ -348,7 +348,7 @@ pub fn shared_prepare_impl(app: &App, name: String, to: String, amount: String, 
         return Err("A transaction from this shared account is already waiting for a block. Prepare the next one once it is confirmed.".into());
     }
     let reveal = !account["key_known"].as_bool().unwrap_or(false);
-    let mut body = TxBody { chain_id, from, nonce: next, fee: 0, action: TxAction::Transfer { to, amount, memo } };
+    let mut body = TxBody { chain_id, from, nonce: next, fee: 0, valid_until: client::valid_until_after(&status, client::VALID_FOR_SECS_PREPARED), action: TxAction::Transfer { to, amount, memo } };
     body.fee = client::field_u64(&status, "min_fee_per_byte")?.saturating_mul(offline::signed_len(&body, &key, reveal) as u64);
     if body.fee > FEE_CEILING {
         return Err(format!("The node asks for a fee above {} EPROOF, which this wallet refuses to pay.", format_coins(FEE_CEILING)));

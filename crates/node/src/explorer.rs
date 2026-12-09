@@ -311,6 +311,8 @@ impl Explorer {
             "next_reward_coins": format_coins(params.subsidy(status.height + 1)),
             "min_fee_per_byte": params.min_fee_per_byte,
             "max_block_bytes": params.max_block_bytes,
+            "expiry_height": params.expiry_height,
+            "expiry_required": params.expiry_required,
             "reward_maturity_blocks": params.reward_maturity,
             "pending_transactions": status.mempool_txs,
             "peers": status.peers,
@@ -365,6 +367,8 @@ impl Explorer {
             "peers": status.peers,
             "pending_transactions": status.mempool_txs,
             "upgrade_height": params.upgrade_height,
+            "expiry_height": params.expiry_height,
+            "expiry_required": params.expiry_required,
             "day": window(86400),
             "week": window(7 * 86400),
             "recent": recent,
@@ -1087,6 +1091,8 @@ pub(crate) fn tx_summary(tx: &Tx, height: u64, timestamp: u64) -> Value {
         "memo": memo_text(memo),
         "memo_hex": eonproof_core::codec::to_hex(memo),
         "fee_coins": format_coins(tx.body.fee),
+        // The last block it may be in; null if it names none.
+        "valid_until": tx.body.valid_until,
         // In the smallest unit per byte, to two places.
         "fee_per_byte": (tx.body.fee as f64 / tx.encoded_len().max(1) as f64 * 100.0).round() / 100.0,
         "size_bytes": tx.encoded_len(),

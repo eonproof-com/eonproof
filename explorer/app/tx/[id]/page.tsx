@@ -130,6 +130,18 @@ export default async function TxPage({ params }: PageProps<"/tx/[id]">) {
             </span>
           )}
         </Fact>
+        {typeof tx.valid_until === "number" && (
+          <Fact label="Valid until">
+            Block {group(tx.valid_until)}
+            <p className="mt-1 text-sm text-slate">
+              {pending
+                ? tx.valid_until > status.height
+                  ? `${group(tx.valid_until - status.height)} more ${tx.valid_until - status.height === 1 ? "block" : "blocks"} can include it. If none does, it can never go through, and the money stays with the sender.`
+                  : "No later block can include it. It will not go through, and the money stays with the sender."
+                : "The sender set this as the last block it could be in."}
+            </p>
+          </Fact>
+        )}
         {tx.registers_key && (
           <Fact label="First key">
             <SchemeBadge name={tx.registers_key} />

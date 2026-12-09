@@ -209,6 +209,7 @@ fn arb_tx(rng: &mut Rng) -> Tx {
             from: Address(rng.arr32()),
             nonce: rng.next() >> rng.below(64),
             fee: rng.next() >> rng.below(64),
+            valid_until: if rng.chance(1, 2) { Some(rng.next() >> rng.below(64)) } else { None },
             action,
         },
         auth_key: if rng.chance(1, 2) { Some(arb_key(rng)) } else { None },
@@ -1048,7 +1049,7 @@ fn witness_confusion_attacks_are_rejected() {
     let state = funded_state(&[h.addr, ml_addr]);
     let dest = test_addr(2);
     // The hybrid holder signs a body spending from the ML-only address...
-    let body = TxBody { chain_id: p.chain_id, from: ml_addr, nonce: 0, fee: BIG_FEE, action: TxAction::Transfer { to: dest, amount: 1, memo: Vec::new() } };
+    let body = TxBody { chain_id: p.chain_id, from: ml_addr, nonce: 0, fee: BIG_FEE, valid_until: None, action: TxAction::Transfer { to: dest, amount: 1, memo: Vec::new() } };
     let hybrid_sig = h.sk.sign(Domain::Transaction, body.signing_bytes()).unwrap();
     let lifted = Tx { body: body.clone(), auth_key: Some(ml_only.clone().into()), signature: hybrid_sig[64..].to_vec(), rotation_proof: Vec::new() };
     must_reject(&state, &lifted, &p, "ML-DSA half of a hybrid signature as a plain ML-DSA-65 signature", &mut failures);

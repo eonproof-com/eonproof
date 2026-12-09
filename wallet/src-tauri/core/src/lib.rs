@@ -1568,7 +1568,7 @@ pub fn build_payment(app: &App, to: &str, amount: &str, memo: &str) -> Reply<(Tx
     }
     let wallet = &inner.unlocked()?.keys[active];
     let tx = with_fee(&ctx, |fee| {
-        Tx::transfer_with_memo(ctx.chain_id, &wallet.key, wallet.address, ctx.next_nonce, fee, to, amount, memo.clone(), ctx.reveal_key)
+        ctx.pay(&wallet.key, wallet.address, fee, to, amount, memo.clone())
             .map_err(|e| e.to_string())
     })?;
     let total = u128::from(amount) + u128::from(tx.body.fee);
@@ -1671,7 +1671,7 @@ pub fn unused_key(unlocked: &Unlocked, scheme: Scheme) -> Option<usize> {
 
 pub fn key_change_tx(ctx: &client::Context, current: &Wallet, new: &Wallet) -> Reply<Tx> {
     let tx = with_fee(ctx, |fee| {
-        Tx::rotate_key(ctx.chain_id, &current.key, current.address, ctx.next_nonce, fee, &new.key, ctx.reveal_key).map_err(|e| e.to_string())
+        ctx.change_key(&current.key, current.address, fee, &new.key).map_err(|e| e.to_string())
     })?;
     if tx.body.fee > ctx.balance {
         return Err(format!(

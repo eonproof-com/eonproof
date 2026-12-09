@@ -4,7 +4,8 @@
 
 use crate::rpc::{format_coins, tx_to_hex};
 use crate::wallet::Wallet;
-use eonproof_core::tx::Tx;
+use eonproof_core::sig::{Address, CryptoError, SecretKey};
+use eonproof_core::tx::{Tx, TxAction, TxBody};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -75,6 +76,54 @@ pub struct Context {
     pub balance: u64,
     pub next_nonce: u64,
     pub reveal_key: bool,
+    /// The last block a transaction signed now should be valid in; see
+    /// [`valid_until`]. `None` where the network does not have that yet.
+    pub valid_until: Option<u64>,
+}
+
+/// How long a transaction stays valid when its sender does not say: a day.
+pub const VALID_FOR_SECS: u64 = 24 * 60 * 60;
+
+/// The last block a transaction signed now should name as its last: about a
+/// day of blocks past the node's tip. After it the payment can no longer go
+/// through, so one that got stuck comes to a definite end instead of
+/// waiting for as long as any node remembers it.
+///
+/// `None` if the node's network does not take such transactions yet, or the
+/// node is too old to say. A node that lies here gains nothing: too low and
+/// the payment is refused, too high and it is as lasting as every payment
+/// was before.
+pub fn valid_until(status: &Value) -> Option<u64> {
+    valid_until_after(status, VALID_FOR_SECS)
+}
+
+/// For a transaction that is passed from holder to holder to be signed
+/// before it can be sent, which takes people time: a week.
+pub const VALID_FOR_SECS_PREPARED: u64 = 7 * VALID_FOR_SECS;
+
+/// As [`valid_until`], for a transaction meant to stay valid about `secs`.
+pub fn valid_until_after(status: &Value, secs: u64) -> Option<u64> {
+    let height = status["height"].as_u64()?;
+    let from = status["expiry_height"].as_u64()?;
+    if height + 1 < from {
+        return None;
+    }
+    let blocks = secs / status["block_time_secs"].as_u64().filter(|secs| *secs > 0)?;
+    Some(height.saturating_add(blocks.max(1)))
+}
+
+impl Context {
+    /// A signed payment from the account this context is for.
+    pub fn pay(&self, key: &SecretKey, from: Address, fee: u64, to: Address, amount: u64, memo: Vec<u8>) -> Result<Tx, CryptoError> {
+        let action = TxAction::Transfer { to, amount, memo };
+        Tx::sign(TxBody { chain_id: self.chain_id, from, nonce: self.next_nonce, fee, valid_until: self.valid_until, action }, key, self.reveal_key)
+    }
+
+    /// A signed change of the account's key to `new`.
+    pub fn change_key(&self, current: &SecretKey, from: Address, fee: u64, new: &SecretKey) -> Result<Tx, CryptoError> {
+        let action = TxAction::RotateKey { new_key: new.public_key()?.into() };
+        Tx::sign_rotation(TxBody { chain_id: self.chain_id, from, nonce: self.next_nonce, fee, valid_until: self.valid_until, action }, current, new, self.reveal_key)
+    }
 }
 
 /// Asks the node for the signing context of `wallet`'s account.
@@ -115,6 +164,7 @@ pub fn fetch_context(rpc: SocketAddr, wallet: &Wallet, expected: Option<(&str, u
         balance: field_u64(&account, "balance")?,
         next_nonce: field_u64(&account, "next_nonce")?,
         reveal_key: !account["key_known"].as_bool().unwrap_or(false),
+        valid_until: valid_until(&status),
     })
 }
 

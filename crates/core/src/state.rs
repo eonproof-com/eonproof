@@ -333,6 +333,10 @@ pub enum TxError {
     MemoTooLong,
     /// Uses something this network allows only from a later block.
     NotYetAllowed,
+    /// The last block the transaction named for itself has passed.
+    Expired { valid_until: u64, height: u64 },
+    /// This network takes only transactions that name the last block they are valid in.
+    MissingExpiry,
 }
 
 impl fmt::Display for TxError {
@@ -341,6 +345,8 @@ impl fmt::Display for TxError {
             TxError::WrongChain => write!(f, "transaction is for a different chain"),
             TxError::MemoTooLong => write!(f, "memo is longer than {MAX_MEMO_BYTES} bytes"),
             TxError::NotYetAllowed => write!(f, "this network does not accept this kind of transaction yet"),
+            TxError::Expired { valid_until, height } => write!(f, "the transaction was valid until block {valid_until}; the next block is {height}"),
+            TxError::MissingExpiry => write!(f, "this network needs every transaction to name the last block it is valid in"),
             TxError::TooLarge { size, max } => write!(f, "transaction is {size} bytes, limit is {max}"),
             TxError::FeeTooLow { fee, required } => write!(f, "fee {fee} is below the minimum {required}"),
             TxError::ZeroAmount => write!(f, "transfer amount must be positive"),
@@ -435,6 +441,13 @@ fn apply(
     };
     if (new_multi_key || revealed_key.is_some_and(|key| key.as_multi().is_some())) && !params.upgraded(height) {
         return Err(TxError::NotYetAllowed);
+    }
+    match body.valid_until {
+        Some(_) if !params.expiry_allowed(height) => return Err(TxError::NotYetAllowed),
+        Some(valid_until) if height > valid_until => return Err(TxError::Expired { valid_until, height }),
+        Some(_) => {}
+        None if params.expiry_needed(height) => return Err(TxError::MissingExpiry),
+        None => {}
     }
     if size > params.max_tx_bytes as usize {
         return Err(TxError::TooLarge { size, max: params.max_tx_bytes as usize });

@@ -125,6 +125,9 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                     // A block this many blocks below the tip can no longer be replaced.
                     "final_after_blocks": client.params.max_reorg_depth,
                     "reward_maturity_blocks": client.params.reward_maturity,
+                    // First block in which a transaction may name the last block it is valid in, and whether each must.
+                    "expiry_height": client.params.expiry_height,
+                    "expiry_required": client.params.expiry_required,
                     // First block that may carry memos and multi-signature keys; 0 if always.
                     "upgrade_height": client.params.upgrade_height,
                     // First block whose difficulty follows the faster rule; null if this network has none.

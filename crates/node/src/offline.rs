@@ -194,6 +194,9 @@ impl Request {
             }
         }
         out += &format!("fee          {} EPROOF\nnumber       {} (this account's transactions are numbered from 0)\n", format_coins(body.fee), body.nonce);
+        if let Some(last) = body.valid_until {
+            out += &format!("valid until  block {last}; after it this can no longer be sent\n");
+        }
         out += &format!("signed by    {} ({} of {} so far)", key.describe(), self.signatures.len().min(needed(&key)), needed(&key));
         if let TxAction::RotateKey { new_key } = &body.action {
             out += &format!("\nnew key      {} of {} holders have shown they hold it", self.proofs.len().min(needed(new_key)), needed(new_key));
@@ -276,6 +279,7 @@ mod tests {
             from: key.address(),
             nonce: 0,
             fee: 0,
+            valid_until: None,
             action: TxAction::Transfer { to: Address([7; 32]), amount: COIN, memo: memo.to_vec() },
         };
         body.fee = p.min_fee_per_byte * signed_len(&body, key, true) as u64;
@@ -374,7 +378,7 @@ mod tests {
         let holders = secrets(3);
         let old: AccountKey = owner.public_key().unwrap().into();
         let new: AccountKey = MultiKey::new(2, holders.iter().map(|s| s.public_key().unwrap()).collect()).unwrap().into();
-        let mut body = TxBody { chain_id: p.chain_id, from: old.address(), nonce: 0, fee: 0, action: TxAction::RotateKey { new_key: new.clone() } };
+        let mut body = TxBody { chain_id: p.chain_id, from: old.address(), nonce: 0, fee: 0, valid_until: None, action: TxAction::RotateKey { new_key: new.clone() } };
         body.fee = p.min_fee_per_byte * signed_len(&body, &old, true) as u64;
         let mut request = Request::new("ab", "ep", &body, &old, true);
         assert!(request.describe().unwrap().contains("2-of-3 multi-signature"));

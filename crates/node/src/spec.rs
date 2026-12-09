@@ -53,6 +53,15 @@ pub struct ChainSpec {
     /// `ChainParams::upgrade_height`. Left out for a network that has them from the start.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub upgrade_height: u64,
+    /// First block in which a transaction may name the last block it is valid
+    /// in; see `ChainParams::expiry_height`. Left out for a network that has had them from the start.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub expiry_height: u64,
+    /// Whether every transaction must; see `ChainParams::expiry_required`.
+    /// Left out, it is false: a chain file from before this existed describes
+    /// a network that still takes the old kind.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub expiry_required: bool,
     /// First block whose difficulty follows the faster rule, and its half-life;
     /// see `ChainParams::retarget`. Both or neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +106,8 @@ impl ChainSpec {
             max_reorg_depth: p.max_reorg_depth,
             reward_maturity_blocks: p.reward_maturity,
             upgrade_height: p.upgrade_height,
+            expiry_height: p.expiry_height,
+            expiry_required: p.expiry_required,
             retarget_height: p.retarget.map(|r| r.height),
             retarget_half_life_secs: p.retarget.map(|r| r.half_life),
             genesis_message: p.genesis_message.clone(),
@@ -146,6 +157,8 @@ impl ChainSpec {
             max_reorg_depth: self.max_reorg_depth,
             reward_maturity: self.reward_maturity_blocks,
             upgrade_height: self.upgrade_height,
+            expiry_height: self.expiry_height,
+            expiry_required: self.expiry_required,
             retarget,
             alloc,
             checkpoints,
@@ -223,4 +236,8 @@ pub fn chain_tag(chain_id: u32) -> Option<String> {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }

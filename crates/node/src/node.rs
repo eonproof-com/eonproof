@@ -1146,6 +1146,8 @@ fn provably_invalid(tx: &Tx, error: &TxError) -> bool {
         // The proof is checked against the new key named in the transaction itself.
         TxError::BadRotationProof => true,
         TxError::KeyAddressMismatch | TxError::WrongChain | TxError::ZeroAmount | TxError::UnexpectedRotationProof => true,
+        // Late, or of a kind not yet taken: true of our tip, not of the transaction. An honest peer a block behind sends these.
+        TxError::Expired { .. } | TxError::NotYetAllowed | TxError::MissingExpiry => false,
         // Rotating to the very key the transaction itself reveals.
         TxError::RotationToSameKey => tx.auth_key.is_some(),
         _ => false,

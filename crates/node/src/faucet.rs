@@ -20,7 +20,6 @@ use crate::rpc::{HttpRequest, Reply, format_coins, from_browser, serve_http};
 use crate::wallet::Wallet;
 use eonproof_core::params::COIN;
 use eonproof_core::sig::Address;
-use eonproof_core::tx::Tx;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -160,7 +159,7 @@ fn drip(config: &FaucetConfig, ledger: &Mutex<Ledger>, body: &[u8]) -> (u16, Val
     };
     let wallet = &config.wallet;
     let built = client::choose_fee(&ctx, COIN, None, |fee| {
-        Tx::transfer(ctx.chain_id, &wallet.key, wallet.address, ctx.next_nonce, fee, to, config.amount, ctx.reveal_key).map_err(|e| e.to_string())
+        ctx.pay(&wallet.key, wallet.address, fee, to, config.amount, Vec::new()).map_err(|e| e.to_string())
     });
     let Ok(tx) = built else { return error(503, "The faucet could not prepare the payment.") };
     if u128::from(config.amount) + u128::from(tx.body.fee) > u128::from(ctx.balance) {

@@ -48,7 +48,7 @@ impl Group {
     }
 
     fn pay(&self, p: &ChainParams, nonce: u64, signers: &[usize]) -> Tx {
-        let body = TxBody { chain_id: p.chain_id, from: self.address, nonce, fee: FEE, action: TxAction::Transfer { to: addr(7), amount: COIN, memo: Vec::new() } };
+        let body = TxBody { chain_id: p.chain_id, from: self.address, nonce, fee: FEE, valid_until: None, action: TxAction::Transfer { to: addr(7), amount: COIN, memo: Vec::new() } };
         let signature = self.sign(Domain::Transaction, &body, signers);
         Tx { body, auth_key: (nonce == 0).then(|| self.multi.clone().into()), signature, rotation_proof: Vec::new() }
     }
@@ -210,7 +210,7 @@ fn an_account_can_move_between_one_key_and_several() {
     let mut chain = Chain::new(p.clone()).unwrap();
 
     // One key hands the account to the group. Two of the group must show they hold their keys.
-    let body = TxBody { chain_id: p.chain_id, from: a, nonce: 0, fee: 5 * FEE, action: TxAction::RotateKey { new_key: g.multi.clone().into() } };
+    let body = TxBody { chain_id: p.chain_id, from: a, nonce: 0, fee: 5 * FEE, valid_until: None, action: TxAction::RotateKey { new_key: g.multi.clone().into() } };
     let to_group = |proof_by: &[usize]| Tx {
         body: body.clone(),
         auth_key: Some(alone.public_key().unwrap().into()),
@@ -229,13 +229,13 @@ fn an_account_can_move_between_one_key_and_several() {
     // The address has not changed; the old key no longer works; the group's does, with mixed schemes.
     let old = Tx::transfer(p.chain_id, &alone, a, 1, FEE, addr(7), COIN, false).unwrap();
     assert_eq!(apply_tx(&mut chain.tip_state().clone(), &old, &p, 2), Err(TxError::BadSignature));
-    let spend = TxBody { chain_id: p.chain_id, from: a, nonce: 1, fee: FEE, action: TxAction::Transfer { to: addr(7), amount: COIN, memo: b"from the group".to_vec() } };
+    let spend = TxBody { chain_id: p.chain_id, from: a, nonce: 1, fee: FEE, valid_until: None, action: TxAction::Transfer { to: addr(7), amount: COIN, memo: b"from the group".to_vec() } };
     let signature = g.sign(Domain::Transaction, &spend, &[1, 2]);
     mine(&mut chain, vec![Tx { body: spend, auth_key: None, signature, rotation_proof: Vec::new() }]);
 
     // And the group hands it back to a single key.
     let next = SecretKey::generate(Scheme::MlDsa65).unwrap();
-    let back = TxBody { chain_id: p.chain_id, from: a, nonce: 2, fee: 5 * FEE, action: TxAction::RotateKey { new_key: next.public_key().unwrap().into() } };
+    let back = TxBody { chain_id: p.chain_id, from: a, nonce: 2, fee: 5 * FEE, valid_until: None, action: TxAction::RotateKey { new_key: next.public_key().unwrap().into() } };
     let tx = Tx {
         signature: g.sign(Domain::Transaction, &back, &[0, 2]),
         rotation_proof: next.sign(Domain::RotationProof, back.signing_bytes()).unwrap(),
@@ -254,7 +254,7 @@ fn a_network_that_started_without_them_accepts_multi_signature_keys_only_from_it
     let a = alone.public_key().unwrap().address();
     let p = params(&[g.address, a], 2);
     let mut chain = Chain::new(p.clone()).unwrap();
-    let rotate = TxBody { chain_id: p.chain_id, from: a, nonce: 0, fee: 5 * FEE, action: TxAction::RotateKey { new_key: g.multi.clone().into() } };
+    let rotate = TxBody { chain_id: p.chain_id, from: a, nonce: 0, fee: 5 * FEE, valid_until: None, action: TxAction::RotateKey { new_key: g.multi.clone().into() } };
     let rotate = Tx {
         auth_key: Some(alone.public_key().unwrap().into()),
         signature: alone.sign(Domain::Transaction, rotate.signing_bytes()).unwrap(),

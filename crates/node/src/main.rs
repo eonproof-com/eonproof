@@ -511,7 +511,7 @@ fn cmd_send(args: &Args) -> Result<(), String> {
     let wallet = Wallet::load(&path, &read_password("Wallet password: ")?)?;
     let ctx = fetch_context(args, rpc, &wallet)?;
     let tx = with_fee(args, &ctx, |fee| {
-        Tx::transfer_with_memo(ctx.chain_id, &wallet.key, wallet.address, ctx.next_nonce, fee, to, amount, memo.clone(), ctx.reveal_key)
+        ctx.pay(&wallet.key, wallet.address, fee, to, amount, memo.clone())
             .map_err(|e| e.to_string())
     })?;
     let total = u128::from(amount) + u128::from(tx.body.fee);
@@ -654,7 +654,7 @@ fn cmd_prepare(args: &Args) -> Result<(), String> {
         (None, Some(new_key)) => TxAction::RotateKey { new_key },
         _ => return Err("give either --to and --amount for a payment, or --new-signer for a change of key".into()),
     };
-    let mut body = TxBody { chain_id, from, nonce: client::field_u64(&account, "next_nonce")?, fee: 0, action };
+    let mut body = TxBody { chain_id, from, nonce: client::field_u64(&account, "next_nonce")?, fee: 0, valid_until: client::valid_until_after(&status, client::VALID_FOR_SECS_PREPARED), action };
     let minimum = min_fee_per_byte.saturating_mul(offline::signed_len(&body, &key, reveal) as u64);
     let ceiling = args.get("max-fee").map_or(Ok(COIN), parse_coins)?;
     if minimum > ceiling {
@@ -795,7 +795,7 @@ fn cmd_rotate(args: &Args) -> Result<(), String> {
     let mut replacement = Wallet::generate(scheme)?;
     replacement.address = wallet.address;
     let tx = with_fee(args, &ctx, |fee| {
-        Tx::rotate_key(ctx.chain_id, &wallet.key, wallet.address, ctx.next_nonce, fee, &replacement.key, ctx.reveal_key)
+        ctx.change_key(&wallet.key, wallet.address, fee, &replacement.key)
             .map_err(|e| e.to_string())
     })?;
     if tx.body.fee > ctx.balance {

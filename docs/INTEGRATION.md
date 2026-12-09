@@ -30,7 +30,7 @@ refused; 503 means the node could not answer just now, try again.
 
 | Request | Gives |
 | --- | --- |
-| `GET /status` | `height`, `tip`, `peers`, `chain_id`, `genesis`, `min_fee_per_byte`, `final_after_blocks`, `upgrade_height`, `retarget_height` |
+| `GET /status` | `height`, `tip`, `peers`, `chain_id`, `genesis`, `min_fee_per_byte`, `final_after_blocks`, `upgrade_height`, `expiry_height`, `expiry_required`, `retarget_height` |
 | `GET /account/ADDRESS` | `balance` (units), `balance_coins`, `nonce`, `next_nonce`, `key_kind`, `multisig`, rewards still maturing |
 | `GET /block/HEIGHT` or `/block/HASH` | header fields and `transactions` |
 | `POST /tx` (body: the signed transaction in hex) | `id` |
@@ -101,12 +101,22 @@ for deposits.
 - **Fee.** At least `min_fee_per_byte` × the transaction's size in bytes.
   Signatures are large: an ordinary payment is about 3,400 bytes, so about
   0.00007 EPROOF at the standard minimum of 2. The tools compute it.
+- **Valid until.** A transaction can name the last block it may be in
+  (`valid_until`); the tools set it to about a day of blocks ahead. Once the
+  chain is past that height and the transaction is in no block, it can
+  never be mined, and the withdrawal can be marked failed and made again
+  without any risk of paying twice. `/status` gives `expiry_height`, the
+  first block that takes such transactions, and `expiry_required`, whether
+  the network takes no others.
 - **Never resend blindly.** If submitting fails with no clear answer, the
   transaction may still have been accepted. Its id is known before it is
   sent (it depends only on the transaction's content, not its signature);
   look for it, or check `nonce` on the account, before building another.
   A second transaction with the *same nonce* is safe to send: at most one
-  of the two can ever be mined.
+  of the two can ever be mined. While the first is still waiting, nodes take
+  the second in its place only if it pays a higher fee per byte and at
+  least the first one's fee plus the minimum for its own size; that is how
+  a fee set too low is raised.
 - **An account's first transaction** also carries its public key (about
   2,000 bytes more). After that the key is on the chain.
 

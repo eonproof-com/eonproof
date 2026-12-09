@@ -1392,6 +1392,7 @@ fn never_mineable_rotation(params: &ChainParams, key: &SecretKey) -> Tx {
         from: public.address(),
         nonce: 0,
         fee: 10 * COIN,
+        valid_until: None,
         action: TxAction::RotateKey { new_key: public.clone().into() },
     };
     let signature = key.sign(Domain::Transaction, body.signing_bytes()).unwrap();
@@ -1455,6 +1456,7 @@ fn forged_transfer(params: &ChainParams, account: Address, n: u32) -> Tx {
         from: account,
         nonce: 1,
         fee: COIN,
+        valid_until: None,
         action: TxAction::Transfer { to: Address([0x33; 32]), amount: 1, memo: Vec::new() },
     };
     let mut signature = vec![0x5au8; Scheme::SlhDsaShake256s.signature_len()];

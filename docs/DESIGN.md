@@ -132,6 +132,33 @@ without a memo is encoded with action `0`, exactly as before memos existed;
 action `2` with length zero is invalid, so each transfer has one encoding.
 Anyone can read a memo. It is kept when old signatures are discarded.
 
+### A last block
+
+```
+body     version (2) | chain_id (u32) | from (32) | nonce (u64) | fee (u64) | valid_until (u64) | action
+```
+
+A transaction may name the last block it can be in. In any later block it is
+invalid, and it always will be: a payment that did not go through by then
+never will, and its sender can be told so for certain. Without this, a
+signed transaction that no block has taken stays good for as long as its
+nonce is unused, and anyone who kept a copy can send it again months later.
+
+The height is part of the body, so it is signed and is part of the
+transaction id; nobody can extend another's transaction. A transaction that
+names no last block is written with version `1`, exactly as before this
+existed. Whether a network still takes those is a parameter
+(`expiry_required`): a network that has had this from its first block
+requires every transaction to name one, so that nothing on it can wait
+forever. A network that gained it at a later height (`expiry_height`)
+takes both kinds from then on. The check comes before all others below:
+at height `h`, a transaction with `valid_until < h` is invalid.
+
+Wallets set it to about a day of blocks past the tip, and to a week for a
+transaction that several holders must sign in turn. The pool drops a
+waiting transaction, and whatever its sender sent after it, with the first
+block past its limit; the nonce is then free again.
+
 Eighty bytes is enough for an identifier and too little to make the chain a
 place to store data; and since signatures dominate a transaction's size
 (about 3,300 bytes), a memo adds at most a few percent.

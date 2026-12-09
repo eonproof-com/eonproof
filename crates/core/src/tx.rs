@@ -11,6 +11,8 @@ use crate::hash::{Hash32, tagged};
 use crate::sig::{AccountKey, Address, CryptoError, Domain, MAX_AUTH_LEN, SecretKey};
 
 pub const TX_VERSION: u8 = 1;
+/// A transaction that names the last block it may be in; see `TxBody::valid_until`.
+pub const TX_VERSION_EXPIRING: u8 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TxAction {
@@ -32,6 +34,12 @@ pub struct TxBody {
     pub nonce: u64,
     /// Paid to the miner, in base units.
     pub fee: u64,
+    /// The last block this transaction may be in. Past that height it is
+    /// invalid for good: a payment that did not go through by then never
+    /// will, and its sender can be told so. `None` is a transaction of the
+    /// kind made before this existed, which stays valid until its nonce is
+    /// used; whether a network still takes those is `ChainParams::expiry_required`.
+    pub valid_until: Option<u64>,
     pub action: TxAction,
 }
 
@@ -64,7 +72,11 @@ pub const MAX_MEMO_BYTES: usize = 80;
 
 impl TxBody {
     pub fn encode(&self, w: &mut Writer) {
-        w.u8(TX_VERSION).u32(self.chain_id).fixed(&self.from.0).u64(self.nonce).u64(self.fee);
+        // One that names no last block is written exactly as it was before any could.
+        match self.valid_until {
+            None => w.u8(TX_VERSION).u32(self.chain_id).fixed(&self.from.0).u64(self.nonce).u64(self.fee),
+            Some(last) => w.u8(TX_VERSION_EXPIRING).u32(self.chain_id).fixed(&self.from.0).u64(self.nonce).u64(self.fee).u64(last),
+        };
         match &self.action {
             // A payment without a memo is written exactly as it was before memos existed.
             TxAction::Transfer { to, amount, memo } if memo.is_empty() => {
@@ -81,13 +93,15 @@ impl TxBody {
     }
 
     pub fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        if r.u8()? != TX_VERSION {
+        let version = r.u8()?;
+        if version != TX_VERSION && version != TX_VERSION_EXPIRING {
             return Err(DecodeError::Invalid("unsupported transaction version"));
         }
         let chain_id = r.u32()?;
         let from = Address(r.fixed()?);
         let nonce = r.u64()?;
         let fee = r.u64()?;
+        let valid_until = if version == TX_VERSION_EXPIRING { Some(r.u64()?) } else { None };
         let action = match r.u8()? {
             ACTION_TRANSFER => TxAction::Transfer { to: Address(r.fixed()?), amount: r.u64()?, memo: Vec::new() },
             ACTION_TRANSFER_WITH_MEMO => {
@@ -102,7 +116,7 @@ impl TxBody {
             ACTION_ROTATE_KEY => TxAction::RotateKey { new_key: AccountKey::decode(r)? },
             _ => return Err(DecodeError::Invalid("unknown transaction action")),
         };
-        Ok(TxBody { chain_id, from, nonce, fee, action })
+        Ok(TxBody { chain_id, from, nonce, fee, valid_until, action })
     }
 
     /// The canonical body encoding. This is what signatures cover.
@@ -150,10 +164,26 @@ impl Tx {
         memo: Vec<u8>,
         reveal_key: bool,
     ) -> Result<Tx, CryptoError> {
-        let body = TxBody { chain_id, from, nonce, fee, action: TxAction::Transfer { to, amount, memo } };
+        Tx::sign(TxBody { chain_id, from, nonce, fee, valid_until: None, action: TxAction::Transfer { to, amount, memo } }, key, reveal_key)
+    }
+
+    /// Signs a payment whose body the caller has filled in, `valid_until`
+    /// included. `reveal_key` as for [`Tx::transfer`]. Not for a change of
+    /// key, which the new key must sign as well: see [`Tx::sign_rotation`].
+    pub fn sign(body: TxBody, key: &SecretKey, reveal_key: bool) -> Result<Tx, CryptoError> {
         let signature = key.sign(Domain::Transaction, body.signing_bytes())?;
         let auth_key = if reveal_key { Some(key.public_key()?.into()) } else { None };
         Ok(Tx { body, auth_key, signature, rotation_proof: Vec::new() })
+    }
+
+    /// Signs a change of key whose body the caller has filled in: by the
+    /// current key, and by the new one to prove the sender holds it.
+    pub fn sign_rotation(body: TxBody, current: &SecretKey, new: &SecretKey, reveal_key: bool) -> Result<Tx, CryptoError> {
+        let bytes = body.signing_bytes();
+        let signature = current.sign(Domain::Transaction, &bytes)?;
+        let rotation_proof = new.sign(Domain::RotationProof, &bytes)?;
+        let auth_key = if reveal_key { Some(current.public_key()?.into()) } else { None };
+        Ok(Tx { body, auth_key, signature, rotation_proof })
     }
 
     /// Builds and signs a key rotation from `current` to `new`.
@@ -166,7 +196,7 @@ impl Tx {
         new: &SecretKey,
         reveal_key: bool,
     ) -> Result<Tx, CryptoError> {
-        let body = TxBody { chain_id, from, nonce, fee, action: TxAction::RotateKey { new_key: new.public_key()?.into() } };
+        let body = TxBody { chain_id, from, nonce, fee, valid_until: None, action: TxAction::RotateKey { new_key: new.public_key()?.into() } };
         let bytes = body.signing_bytes();
         let signature = current.sign(Domain::Transaction, &bytes)?;
         let rotation_proof = new.sign(Domain::RotationProof, &bytes)?;

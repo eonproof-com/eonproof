@@ -282,6 +282,8 @@ impl Shared {
             "final_after_blocks": self.params.max_reorg_depth,
             "reward_maturity_blocks": self.params.reward_maturity,
             "upgrade_height": self.params.upgrade_height,
+            "expiry_height": self.params.expiry_height,
+            "expiry_required": self.params.expiry_required,
         }))
     }
 
