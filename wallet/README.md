@@ -243,3 +243,13 @@ Mining waits until the node is connected and has caught up with the chain. It
 needs only the address, not the key, so it continues while the wallet is
 locked (the lock screen says so and offers to stop it) and ends when the
 wallet is closed.
+
+**With a pool.** The screen can mine for a pool instead: choose "With a
+pool" and give its address (a name and a port). Nothing is filled in: which
+pool to trust is the owner's choice, and the wallet names none. The pool
+hands out the work, so no built-in node is needed and this works in light
+mode too; the processor and the graphics card each ask for work of their
+own. The screen shows the shares the pool has accepted and the fee the pool
+says it keeps. What the pool pays arrives as ordinary payments. The pool
+learns the wallet's address and the computer's internet address. How a pool
+is spoken to is in [`../miner/README.md`](../miner/README.md).

@@ -7,7 +7,8 @@ const address = "ep7e247687124bcb5716653ecb3e9ebd309eca146fec7ab7ebab3775946d197
 const friend = "epa6e88fad1968dee8870a8a0d5629b0200c07ecaa5d15584fcde185d30bdfbbc5de7b30b0";
 let open = false;
 let replaced: "speed" | "cancel" | null = null;
-let mining: { cpu: boolean; gpu: boolean; threads: number; since: number } | null = null;
+let mining: { cpu: boolean; gpu: boolean; threads: number; pool: string; since: number } | null = null;
+let lastPool = "";
 const holder = (i: number, signed: number) => ({ position: i + 1, scheme: "hybrid-ed25519-ml-dsa-65", digest: `${"abcdef"[i] ?? "9"}4`.repeat(32), mine: i === 1, signed: i < signed });
 const sharedAccount = { name: "Treasury", address: "ep" + "5c".repeat(36), threshold: 2, holders: [0, 1, 2].map((i) => holder(i, 0)), keys: ["a", "b", "c"].map((k) => `hybrid-ed25519-ml-dsa-65:${k.repeat(40)}`), mine: true };
 let shared = [sharedAccount];
@@ -117,7 +118,8 @@ mockIPC(async (command, args) => {
     case "forget_network":
       return { node: "127.0.0.1:8645", explorer: "127.0.0.1:8646", builtin_node: true, light: false, light_servers: [], network: { genesis: "5e97806f55486abe09a441561d70948b4d818c7d4992ff619cb19057c32fea7e", chain_id: 2005440426 } };
     case "start_mining":
-      mining = { cpu: Boolean(args && (args as Record<string, unknown>).cpu), gpu: Boolean(args && (args as Record<string, unknown>).gpu), threads: Number((args as Record<string, unknown>).threads), since: Date.now() };
+      mining = { cpu: Boolean(args && (args as Record<string, unknown>).cpu), gpu: Boolean(args && (args as Record<string, unknown>).gpu), threads: Number((args as Record<string, unknown>).threads), pool: String((args as Record<string, unknown>).pool ?? "").trim(), since: Date.now() };
+      lastPool = mining.pool;
       return null;
     case "open_explorer":
       return null;
@@ -132,7 +134,10 @@ mockIPC(async (command, args) => {
         node: "running", node_problem: null, height: 48211, peers: 6, behind: false, mining: mining !== null, phase: mining && !warm ? "sync" : mining ? "mining" : "idle",
         cpu: mining?.cpu ?? true, gpu: mining?.gpu ?? false, threads: mining?.threads ?? 5, cores: 10, cpu_rate: cpuRate, gpu_rate: gpuRate,
         gpu_name: mining?.gpu && warm ? "Apple M4 (Metal)" : null, gpu_problem: null, gpu_found: mining?.gpu && warm ? 2 : 0, address: mining ? address : null,
-        block_secs: warm && cpuRate + gpuRate > 0 ? 21.6e9 / (cpuRate + gpuRate) : null,
+        block_secs: warm && !mining?.pool && cpuRate + gpuRate > 0 ? 21.6e9 / (cpuRate + gpuRate) : null,
+        pool: mining?.pool ?? lastPool, pool_name: mining?.pool && warm ? "Example Pool" : null, pool_fee_percent: mining?.pool && warm ? 1 : null,
+        pool_problem: mining?.pool.startsWith("down") ? `the pool at ${mining.pool} is not answering` : null,
+        shares: mining?.pool && warm ? Math.floor((Date.now() - mining.since) / 9000) : 0, pool_found: 0,
       };
     }
     case "check_address":

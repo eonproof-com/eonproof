@@ -91,6 +91,7 @@ pub fn call(app: &App, command: &str, args: &Value) -> Reply<Value> {
             args["cpu"].as_bool().unwrap_or(false),
             args["gpu"].as_bool().unwrap_or(false),
             args["threads"].as_u64().unwrap_or(0) as usize,
+            args["pool"].as_str().unwrap_or(""),
         )),
         "stop_mining" => answer(stop_mining_impl(app)),
         _ => Err(format!("There is no command '{command}'.")),

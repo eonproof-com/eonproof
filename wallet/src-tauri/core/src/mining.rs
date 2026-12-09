@@ -101,9 +101,29 @@ mod session {
         pub cpu: bool,
         pub gpu: bool,
         pub threads: usize,
+        pub pool: Option<String>,
+    }
+
+    #[derive(Clone, Default)]
+    pub struct PoolView {
+        pub name: Option<String>,
+        pub fee_percent: Option<f64>,
+        pub problem: Option<String>,
     }
 
     impl Mining {
+        pub fn start_for_pool(_: String, _: Address, _: bool, _: bool, _: usize) -> Result<Mining, String> {
+            Err("This wallet does not mine.".into())
+        }
+        pub fn pool_view(&self) -> PoolView {
+            PoolView::default()
+        }
+        pub fn shares(&self) -> u64 {
+            0
+        }
+        pub fn found_for_pool(&self) -> u64 {
+            0
+        }
         pub fn start(_: NodeClient, _: Address, _: bool, _: bool, _: usize) -> Result<Mining, String> {
             Err("This wallet does not mine.".into())
         }
@@ -126,4 +146,11 @@ mod session {
     }
 }
 
-pub use session::Mining;
+pub use session::{Mining, PoolView};
+
+/// True if `at` reads as a pool's address, HOST:PORT.
+pub fn pool_address_ok(at: &str) -> bool {
+    at.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty() && host.len() <= 253 && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':')) && port.parse::<u16>().is_ok_and(|p| p > 0)
+    })
+}

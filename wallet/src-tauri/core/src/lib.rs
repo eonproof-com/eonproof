@@ -94,6 +94,9 @@ pub struct Settings {
     mine_threads: usize,
     #[serde(default)]
     mine_gpu: bool,
+    /// The pool last mined for (HOST:PORT). Empty means mining alone.
+    #[serde(default)]
+    mine_pool: String,
 }
 
 pub fn yes() -> bool {
@@ -102,7 +105,7 @@ pub fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { node: DEFAULT_NODE.into(), explorer: String::new(), network: None, builtin_node: true, light: false, light_servers: Vec::new(), mine_cpu: true, mine_threads: 0, mine_gpu: false }
+        Settings { node: DEFAULT_NODE.into(), explorer: String::new(), network: None, builtin_node: true, light: false, light_servers: Vec::new(), mine_cpu: true, mine_threads: 0, mine_gpu: false, mine_pool: String::new() }
     }
 }
 
@@ -1093,6 +1096,16 @@ pub struct MiningView {
     address: Option<String>,
     /// Seconds a block is expected to take at the current speed, when that is known.
     block_secs: Option<f64>,
+    /// The pool in use while mining, otherwise the one last used (HOST:PORT). Empty: mining alone.
+    pool: String,
+    /// What the pool calls itself, and the part of each block it keeps, once it has answered.
+    pool_name: Option<String>,
+    pool_fee_percent: Option<f64>,
+    /// Why the pool is giving no work, while that is so.
+    pool_problem: Option<String>,
+    /// Shares the pool has accepted, and blocks found for it, since mining started.
+    shares: u64,
+    pool_found: u64,
 }
 
 pub fn cores() -> usize {
@@ -1126,34 +1139,57 @@ pub fn mining_status_impl(app: &App) -> Reply<MiningView> {
         gpu_found: 0,
         address: None,
         block_secs: None,
+        pool: settings.mine_pool.clone(),
+        pool_name: None,
+        pool_fee_percent: None,
+        pool_problem: None,
+        shares: 0,
+        pool_found: 0,
     };
+    // Mining for a pool needs no node: the pool hands out the work.
+    let for_pool = inner.mining.as_ref().is_some_and(|m| m.pool.is_some());
     let node = match &inner.builtin {
-        BuiltIn::Off => return Ok(view),
+        BuiltIn::Off => None,
         BuiltIn::Starting => {
             view.node = "starting";
-            return Ok(view);
+            None
         }
         BuiltIn::Failed(problem) => {
             (view.node, view.node_problem) = ("failed", Some(problem.clone()));
-            return Ok(view);
+            None
         }
-        // Mining needs the whole chain.
+        // Mining alone needs the whole chain.
         BuiltIn::Light(_) => {
             view.node = "light";
-            return Ok(view);
+            None
         }
-        BuiltIn::Running(node) => node,
+        BuiltIn::Running(node) => {
+            view.node = "running";
+            Some(node)
+        }
     };
-    view.node = "running";
-    let status = node.client().status()?;
-    (view.height, view.peers, view.behind) = (status.height, status.peers, status.behind);
-    if let Some(mining) = &inner.mining {
-        let phase = mining.phase();
-        (view.mining, view.phase) = (true, phase.name());
-        (view.cpu, view.gpu, view.threads) = (mining.cpu, mining.gpu, mining.threads);
-        (view.cpu_rate, view.gpu_rate) = mining.rates(status.mining_hashes);
-        (view.gpu_name, view.gpu_problem, view.gpu_found) = (mining.gpu_name(), mining.gpu_problem(), mining.gpu_found());
-        view.address = Some(mining.address.to_string());
+    let status = match node.map(|node| node.client().status()) {
+        Some(Ok(status)) => Some(status),
+        Some(Err(_)) if for_pool => None,
+        Some(Err(problem)) => return Err(problem),
+        None => None,
+    };
+    if let Some(status) = &status {
+        (view.height, view.peers, view.behind) = (status.height, status.peers, status.behind);
+    }
+    let Some(mining) = inner.mining.as_ref().filter(|m| m.pool.is_some() || status.is_some()) else { return Ok(view) };
+    let phase = mining.phase();
+    (view.mining, view.phase) = (true, phase.name());
+    (view.cpu, view.gpu, view.threads) = (mining.cpu, mining.gpu, mining.threads);
+    (view.cpu_rate, view.gpu_rate) = mining.rates(status.as_ref().map_or(0, |s| s.mining_hashes));
+    (view.gpu_name, view.gpu_problem, view.gpu_found) = (mining.gpu_name(), mining.gpu_problem(), mining.gpu_found());
+    view.address = Some(mining.address.to_string());
+    if let Some(pool) = &mining.pool {
+        let known = mining.pool_view();
+        view.pool = pool.clone();
+        (view.pool_name, view.pool_fee_percent, view.pool_problem) = (known.name, known.fee_percent, known.problem);
+        (view.shares, view.pool_found) = (mining.shares(), mining.found_for_pool());
+    } else if let Some(status) = &status {
         let rate = view.cpu_rate + view.gpu_rate;
         // A hash succeeds one time in `difficulty`.
         if phase == mining::Phase::Mining && rate > 0.0 {
@@ -1163,24 +1199,34 @@ pub fn mining_status_impl(app: &App) -> Reply<MiningView> {
     Ok(view)
 }
 
-/// Starts mining to the open wallet, or changes what an already running miner uses.
-pub fn start_mining_impl(app: &App, cpu: bool, gpu: bool, threads: usize) -> Reply<()> {
+/// Starts mining to the open wallet, or changes what an already running miner
+/// uses. With `pool` (HOST:PORT) it mines for that pool, which pays the
+/// wallet its part of the blocks the pool finds; with none, alone.
+pub fn start_mining_impl(app: &App, cpu: bool, gpu: bool, threads: usize, pool: &str) -> Reply<()> {
     if !cpu && !gpu {
         return Err("Choose the processor, the graphics card, or both.".into());
+    }
+    let pool = pool.trim();
+    if !pool.is_empty() && !mining::pool_address_ok(pool) {
+        return Err("A pool's address is a name and a port, like pool.example.com:8650.".into());
     }
     let threads = mining_threads(threads);
     let mut inner = app.lock()?;
     let address = inner.unlocked()?.address;
-    if !inner.settings.builtin_node {
-        return Err("Mining from the wallet uses the built-in node. Turn it on in Settings.".into());
-    }
-    let client = match &inner.builtin {
-        BuiltIn::Running(node) => node.client(),
-        BuiltIn::Light(_) => return Err("Mining needs the whole chain. Turn light mode off in Settings, under Connection.".into()),
-        BuiltIn::Failed(problem) => return Err(problem.clone()),
-        BuiltIn::Off | BuiltIn::Starting => return Err(NODE_STARTING.into()),
+    // Alone, the work comes from the built-in node, which must have the whole chain.
+    let client = if !pool.is_empty() {
+        None
+    } else if !inner.settings.builtin_node {
+        return Err("Mining alone from the wallet uses the built-in node. Turn it on in Settings, or mine with a pool.".into());
+    } else {
+        Some(match &inner.builtin {
+            BuiltIn::Running(node) => node.client(),
+            BuiltIn::Light(_) => return Err("Mining alone needs the whole chain. Turn light mode off in Settings, under Connection, or mine with a pool.".into()),
+            BuiltIn::Failed(problem) => return Err(problem.clone()),
+            BuiltIn::Off | BuiltIn::Starting => return Err(NODE_STARTING.into()),
+        })
     };
-    let settings = Settings { mine_cpu: cpu, mine_gpu: gpu, mine_threads: threads, ..inner.settings.clone() };
+    let settings = Settings { mine_cpu: cpu, mine_gpu: gpu, mine_threads: threads, mine_pool: pool.to_string(), ..inner.settings.clone() };
     app.save_settings(&settings)?;
     inner.settings = settings;
     // The old session must have let go of the processor and graphics card before the new one takes them.
@@ -1189,7 +1235,10 @@ pub fn start_mining_impl(app: &App, cpu: bool, gpu: bool, threads: usize) -> Rep
         previous.stop();
         inner = app.lock()?;
     }
-    inner.mining = Some(mining::Mining::start(client, address, cpu, gpu, threads)?);
+    inner.mining = Some(match client {
+        Some(client) => mining::Mining::start(client, address, cpu, gpu, threads)?,
+        None => mining::Mining::start_for_pool(pool.to_string(), address, cpu, gpu, threads)?,
+    });
     Ok(())
 }
 

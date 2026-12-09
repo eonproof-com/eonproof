@@ -555,10 +555,10 @@ fn mining_waits_for_another_node_and_needs_an_open_wallet() {
 
     // Through the wallet: no built-in node, or no open wallet, means no mining.
     let app = temp_app("mining-refused");
-    assert!(start_mining_impl(&app, true, false, 0).unwrap_err().contains("locked"));
+    assert!(start_mining_impl(&app, true, false, 0, "").unwrap_err().contains("locked"));
     create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
-    assert!(start_mining_impl(&app, false, false, 0).unwrap_err().contains("Choose"));
-    assert!(start_mining_impl(&app, true, false, 0).unwrap_err().contains("built-in node"));
+    assert!(start_mining_impl(&app, false, false, 0, "").unwrap_err().contains("Choose"));
+    assert!(start_mining_impl(&app, true, false, 0, "").unwrap_err().contains("built-in node"));
     let view = mining_status_impl(&app).unwrap();
     assert_eq!((view.node, view.mining), ("off", false));
     stop_mining_impl(&app).unwrap();
@@ -766,7 +766,7 @@ fn a_wallet_opened_for_light_mode_only_cannot_be_talked_out_of_it() {
     assert!(now.builtin_node && now.light);
     let after = set_settings_impl(&app, "127.0.0.1:8645".into(), String::new(), false, false).unwrap();
     assert!(after.builtin_node && after.light);
-    assert!(start_mining_impl(&app, true, false, 1).is_err());
+    assert!(start_mining_impl(&app, true, false, 1, "").is_err());
     stop_builtin(&app);
 }
 
@@ -1256,4 +1256,76 @@ fn a_waiting_payment_has_its_fee_raised_or_is_withdrawn() {
     lock_wallet_impl(&app).unwrap();
     assert!(waiting_impl(&app).is_err());
     handle.stop();
+}
+
+#[cfg(feature = "mining")]
+/// A pool that gives every asker the same easy work and takes whatever is
+/// handed back. Returns its address (HOST:PORT).
+fn pretend_pool() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let header = eonproof_core::codec::to_hex(&eonproof_miner::sample_header(u64::MAX).encode());
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let text = String::from_utf8_lossy(&request[..read]);
+            let reply = if text.starts_with("GET /status") {
+                r#"{"pool":"Pretend","network":"test","fee_percent":1.5}"#.to_string()
+            } else if text.starts_with("GET /work/") {
+                format!(r#"{{"header":"{header}","share_difficulty":1024,"nonce_prefix":"0"}}"#)
+            } else {
+                r#"{"accepted":true,"block":null}"#.to_string()
+            };
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}", reply.len());
+        }
+    });
+    at
+}
+
+#[cfg(feature = "mining")]
+#[test]
+fn mining_for_a_pool_needs_no_node_and_counts_shares() {
+    let app = temp_app("mining-pool");
+    create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    for bad in ["pool.example.com", "http://pool.example.com:8650", "pool example:1"] {
+        assert!(start_mining_impl(&app, true, false, 1, bad).unwrap_err().contains("name and a port"), "{bad}");
+    }
+
+    // No built-in node is running: for a pool, none is needed.
+    let pool = pretend_pool();
+    start_mining_impl(&app, true, false, 1, &format!("  {pool} ")).unwrap();
+    let began = std::time::Instant::now();
+    let view = loop {
+        let view = mining_status_impl(&app).unwrap();
+        if view.shares >= 3 {
+            break view;
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "the pool was sent no shares");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!((view.node, view.mining, view.phase), ("off", true, "mining"));
+    assert_eq!((view.pool.as_str(), view.pool_name.as_deref(), view.pool_fee_percent, view.pool_problem), (pool.as_str(), Some("Pretend"), Some(1.5), None));
+    assert_eq!((view.pool_found, view.block_secs), (0, None));
+    stop_mining_impl(&app).unwrap();
+    // The pool is remembered for next time; mining alone forgets it.
+    let view = mining_status_impl(&app).unwrap();
+    assert_eq!((view.mining, view.pool.as_str(), view.shares), (false, pool.as_str(), 0));
+
+    // A pool that is not there: mining waits, and says why.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    start_mining_impl(&app, true, false, 1, &gone).unwrap();
+    let began = std::time::Instant::now();
+    let problem = loop {
+        if let Some(problem) = mining_status_impl(&app).unwrap().pool_problem {
+            break problem;
+        }
+        assert!(began.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(problem.contains("is not answering"), "{problem}");
+    assert_eq!(mining_status_impl(&app).unwrap().phase, "peers");
+    stop_mining_impl(&app).unwrap();
 }

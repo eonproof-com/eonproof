@@ -194,8 +194,8 @@ fn mining_status(app: State<'_, App>) -> Reply<MiningView> {
 }
 
 #[tauri::command(async)]
-fn start_mining(app: State<'_, App>, cpu: bool, gpu: bool, threads: usize) -> Reply<()> {
-    start_mining_impl(&app, cpu, gpu, threads)
+fn start_mining(app: State<'_, App>, cpu: bool, gpu: bool, threads: usize, pool: Option<String>) -> Reply<()> {
+    start_mining_impl(&app, cpu, gpu, threads, pool.as_deref().unwrap_or(""))
 }
 
 #[tauri::command(async)]

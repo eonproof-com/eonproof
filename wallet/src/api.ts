@@ -44,6 +44,15 @@ export type MiningStatus = {
   gpu_problem: string | null;
   gpu_found: number;
   address: string | null;
+  /** The pool in use while mining, otherwise the one last used (HOST:PORT). Empty: mining alone. */
+  pool: string;
+  pool_name: string | null;
+  pool_fee_percent: number | null;
+  /** Why the pool is giving no work, while that is so. */
+  pool_problem: string | null;
+  /** Shares the pool has accepted, and blocks found for it, since mining started. */
+  shares: number;
+  pool_found: number;
   block_secs: number | null;
 };
 
@@ -214,7 +223,8 @@ export const api = {
   requestSend: (text: string) => invoke<Sent>("request_send", { text }),
   openExplorer: (what: "address" | "tx" | "block", id: string) => invoke<void>("open_explorer", { what, id }),
   miningStatus: () => invoke<MiningStatus>("mining_status"),
-  startMining: (cpu: boolean, gpu: boolean, threads: number) => invoke<void>("start_mining", { cpu, gpu, threads }),
+  /** `pool` is HOST:PORT, or empty to mine alone. */
+  startMining: (cpu: boolean, gpu: boolean, threads: number, pool: string) => invoke<void>("start_mining", { cpu, gpu, threads, pool }),
   stopMining: () => invoke<void>("stop_mining"),
   forgetNetwork: () => invoke<Settings>("forget_network"),
   listNetworks: () => invoke<NetworkChoice[]>("list_networks"),

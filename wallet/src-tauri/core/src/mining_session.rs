@@ -4,8 +4,10 @@ use super::Phase;
 use eonproof::node::NodeClient;
 use eonproof_core::block::BlockHeader;
 use eonproof_core::sig::Address;
+use eonproof_miner::cpu::Cpu;
 use eonproof_miner::gpu::Gpu;
-use eonproof_miner::{Counters, Node};
+use eonproof_miner::pool::Pool;
+use eonproof_miner::{Counters, Event, Node};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -26,9 +28,23 @@ struct Sample {
     gpu_rate: f64,
 }
 
+/// What is known of the pool being mined for.
+#[derive(Clone, Default)]
+pub struct PoolView {
+    /// What the pool calls itself.
+    pub name: Option<String>,
+    pub fee_percent: Option<f64>,
+    /// Why no work is coming from it, while that is so.
+    pub problem: Option<String>,
+}
+
 struct Shared {
     phase: Mutex<Phase>,
+    /// The graphics card's work; and the processor's, when mining for a pool
+    /// (alone, the node's own miner does the processor's and keeps count).
     counters: Counters,
+    cpu_counters: Counters,
+    pool: Mutex<PoolView>,
     gpu_name: Mutex<Option<String>>,
     gpu_problem: Mutex<Option<String>>,
     sample: Mutex<Option<Sample>>,
@@ -46,6 +62,8 @@ pub struct Mining {
     pub cpu: bool,
     pub gpu: bool,
     pub threads: usize,
+    /// The pool mined for (HOST:PORT), or none when mining alone.
+    pub pool: Option<String>,
     stop: Arc<AtomicBool>,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
@@ -68,23 +86,49 @@ impl Node for Local {
 }
 
 impl Mining {
-    pub fn start(client: NodeClient, address: Address, cpu: bool, gpu: bool, threads: usize) -> Result<Mining, String> {
+    fn begin(address: Address, cpu: bool, gpu: bool, threads: usize, pool: Option<String>, run: impl FnOnce(&AtomicBool, &Shared) + Send + 'static) -> Result<Mining, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Shared {
             phase: Mutex::new(Phase::Peers),
             counters: Counters::default(),
+            cpu_counters: Counters::default(),
+            pool: Mutex::new(PoolView::default()),
             gpu_name: Mutex::new(None),
             gpu_problem: Mutex::new(None),
             sample: Mutex::new(None),
         });
         let thread = {
             let (stop, shared) = (stop.clone(), shared.clone());
-            std::thread::Builder::new()
-                .name("mining".into())
-                .spawn(move || control(&client, address, cpu, gpu, threads, &stop, &shared))
-                .map_err(|e| format!("Mining could not start: {e}"))?
+            std::thread::Builder::new().name("mining".into()).spawn(move || run(&stop, &shared)).map_err(|e| format!("Mining could not start: {e}"))?
         };
-        Ok(Mining { address, cpu, gpu, threads, stop, shared, thread: Some(thread) })
+        Ok(Mining { address, cpu, gpu, threads, pool, stop, shared, thread: Some(thread) })
+    }
+
+    /// Mines alone, through the built-in node: a block found is this wallet's.
+    pub fn start(client: NodeClient, address: Address, cpu: bool, gpu: bool, threads: usize) -> Result<Mining, String> {
+        Mining::begin(address, cpu, gpu, threads, None, move |stop, shared| control(&client, address, cpu, gpu, threads, stop, shared))
+    }
+
+    /// Mines for the pool at `pool` (HOST:PORT), which pays `address` its part
+    /// of the blocks the pool finds. Needs no node: the pool hands out the work.
+    pub fn start_for_pool(pool: String, address: Address, cpu: bool, gpu: bool, threads: usize) -> Result<Mining, String> {
+        let at = pool.clone();
+        Mining::begin(address, cpu, gpu, threads, Some(pool), move |stop, shared| control_for_pool(&at, address, cpu, gpu, threads, stop, shared))
+    }
+
+    /// What is known of the pool, when mining for one.
+    pub fn pool_view(&self) -> PoolView {
+        self.shared.pool.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+
+    /// Shares the pool has accepted in this session.
+    pub fn shares(&self) -> u64 {
+        self.shared.counters.shares.load(Ordering::SeqCst) + self.shared.cpu_counters.shares.load(Ordering::SeqCst)
+    }
+
+    /// Blocks this computer has found for the pool in this session.
+    pub fn found_for_pool(&self) -> u64 {
+        self.shared.counters.found.load(Ordering::SeqCst) + self.shared.cpu_counters.found.load(Ordering::SeqCst)
     }
 
     pub fn stop(mut self) {
@@ -112,8 +156,10 @@ impl Mining {
     }
 
     /// Hashes per second on the processor and on the graphics card, measured
-    /// between calls. `cpu_hashes` is the node's running count.
+    /// between calls. `cpu_hashes` is the node's running count, which is
+    /// what counts when mining alone.
     pub fn rates(&self, cpu_hashes: u64) -> (f64, f64) {
+        let cpu_hashes = if self.pool.is_some() { self.shared.cpu_counters.hashes.load(Ordering::Relaxed) } else { cpu_hashes };
         let gpu_hashes = self.shared.counters.hashes.load(Ordering::Relaxed);
         let Ok(mut sample) = self.shared.sample.lock() else { return (0.0, 0.0) };
         match sample.as_mut() {
@@ -182,4 +228,73 @@ fn control(client: &NodeClient, address: Address, cpu: bool, gpu: bool, threads:
     if cpu {
         let _ = client.set_mining(None, 0);
     }
+}
+
+/// Mining for a pool: each of the processor and the graphics card asks the
+/// pool for work of its own and hands back what meets the pool's difficulty.
+fn control_for_pool(at: &str, address: Address, cpu: bool, gpu: bool, threads: usize, stop: &AtomicBool, shared: &Shared) {
+    let stopped = || stop.load(Ordering::SeqCst);
+    let problem = |text: Option<String>| {
+        if let Ok(mut pool) = shared.pool.lock() {
+            pool.problem = text;
+        }
+    };
+    // A name for this session's machines in the pool's figures, so that two
+    // wallets mining to one address are measured apart.
+    let session = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) & 0xffff;
+    let named = |device: &str| Pool::new(at, &address.to_string(), &format!("wallet-{device}-{session:04x}"));
+
+    // First the pool itself: who it is, and whether it takes this address.
+    let asking = named("cpu");
+    loop {
+        if stopped() {
+            return;
+        }
+        match asking.about().and_then(|about| asking.work().map(|_| about)) {
+            Ok(about) => {
+                if let Ok(mut pool) = shared.pool.lock() {
+                    *pool = PoolView { name: Some(about.name), fee_percent: about.fee_percent, problem: None };
+                }
+                break;
+            }
+            Err(why) => problem(Some(why.lines().next().unwrap_or("the pool is not answering").to_string())),
+        }
+        for _ in 0..30 {
+            if stopped() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    set(&shared.phase, Phase::Mining);
+    let note = |event: Event| match event {
+        Event::Waiting(why) | Event::NotAccepted(why) => problem(Some(why.to_string())),
+        Event::Mining { .. } | Event::Share { .. } | Event::Found { .. } => problem(None),
+        Event::WrongAnswer => {}
+    };
+    std::thread::scope(|scope| {
+        if cpu {
+            scope.spawn(|| {
+                let _ = eonproof_miner::mine(&Cpu::new(threads), &named("cpu"), stop, &shared.cpu_counters, &mut |event| note(event));
+            });
+        }
+        if gpu {
+            let outcome = Gpu::open(1 << 20).and_then(|mut card| {
+                eonproof_miner::self_test(&mut card)?;
+                card.tune(GPU_PASS)?;
+                set(&shared.gpu_name, Some(card.name.clone()));
+                eonproof_miner::mine(&card, &named("gpu"), stop, &shared.counters, &mut |event| note(event))
+            });
+            if let Err(why) = outcome {
+                set(&shared.gpu_problem, Some(why));
+                if !cpu {
+                    set(&shared.phase, Phase::Idle);
+                }
+            }
+        }
+        while !stopped() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
 }
