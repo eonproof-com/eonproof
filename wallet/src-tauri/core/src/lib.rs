@@ -17,9 +17,11 @@ pub mod light;
 pub mod mining;
 mod arrivals;
 mod contacts;
+mod waiting;
 mod shared;
 pub use arrivals::*;
 pub use contacts::*;
+pub use waiting::*;
 pub use shared::*;
 
 use eonproof::client::{self, CallError};
@@ -1630,12 +1632,17 @@ pub struct Sent {
 /// Sends a payment the user has reviewed. `fee` is the fee they were shown;
 /// if the fee would now be different, nothing is sent and they review again.
 pub fn send_payment_with(app: &App, to: &str, amount: &str, memo: &str, fee: &str) -> Reply<Sent> {
-    let (tx, _, node) = build_payment(app, to, amount, memo)?;
+    let (tx, ctx, node) = build_payment(app, to, amount, memo)?;
     if format_coins(tx.body.fee) != fee {
         return Err("The fee changed since you reviewed this payment. Review it again.".into());
     }
     let id = tx.id().to_string();
-    match client::submit(node, &tx) {
+    let outcome = client::submit(node, &tx);
+    if matches!(outcome, Ok(_) | Err(CallError::Unknown(_))) {
+        // Kept until a block takes it, so that its fee can be raised or the payment withdrawn.
+        note_sent(app, &ctx.genesis, &tx, false);
+    }
+    match outcome {
         Ok(_) => Ok(Sent { outcome: "sent", id, message: None }),
         Err(CallError::Unknown(_)) => Ok(Sent {
             outcome: "unknown",

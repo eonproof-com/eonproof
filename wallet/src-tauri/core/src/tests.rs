@@ -1178,3 +1178,82 @@ fn a_shared_account_pays_once_enough_of_its_holders_have_signed() {
         let _ = std::fs::remove_dir_all(&app.dir);
     }
 }
+
+/// What a node holds waiting, as (id, fee) by sender number.
+fn pool_of(node: &NodeHandle) -> Vec<(String, u64)> {
+    let waiting = node.client().waiting(100).unwrap();
+    let mut all: Vec<_> = waiting.next_block.iter().chain(&waiting.later).map(|tx| (tx.body.nonce, tx.id().to_string(), tx.body.fee)).collect();
+    all.sort();
+    all.into_iter().map(|(_, id, fee)| (id, fee)).collect()
+}
+
+#[test]
+fn a_waiting_payment_has_its_fee_raised_or_is_withdrawn() {
+    use crate::dispatch::call;
+    use serde_json::json;
+    let app = temp_app("waiting");
+    let me = create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    let my_address = Address::parse(&me.address).unwrap();
+    // A node that finds no blocks, so that what is sent stays waiting.
+    let mut params = ChainParams::dev(unix_now() - 1_000_000);
+    params.chain_id = 909_077;
+    params.alloc = vec![(my_address, 100 * COIN)];
+    let handle = node::start(NodeConfig::new(params)).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (rpc, _) = rpc::serve("127.0.0.1:0".parse().unwrap(), handle.client(), stop).unwrap();
+    set_settings_impl(&app, rpc.to_string(), String::new(), false, false).unwrap();
+    let friend = Address([0x42; 32]).to_string();
+
+    assert!(waiting_impl(&app).unwrap().is_empty());
+    let first = send_payment_impl(&app, friend.clone(), "10".into(), quote_payment_impl(&app, friend.clone(), "10".into()).unwrap().fee).unwrap();
+    let second = send_payment_impl(&app, friend.clone(), "5".into(), quote_payment_impl(&app, friend.clone(), "5".into()).unwrap().fee).unwrap();
+    let listed = waiting_impl(&app).unwrap();
+    assert_eq!(listed.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), vec![first.id.as_str(), second.id.as_str()]);
+    assert_eq!((listed[0].to.as_str(), listed[0].amount.as_str(), listed[0].cancels), (friend.as_str(), "10", false));
+    assert!(listed[0].blocks_left.is_some_and(|left| left > 0), "a payment sent now names its last block");
+    let old_fee = parse_coins(&listed[0].fee).unwrap();
+
+    // Raising the fee: the same payment, costing more. Quoting sends nothing.
+    let quote = replace_quote_impl(&app, first.id.clone(), false, String::new()).unwrap();
+    assert_eq!((quote.to.as_str(), quote.amount.as_str(), quote.old_fee.as_str()), (friend.as_str(), "10", listed[0].fee.as_str()));
+    assert!(parse_coins(&quote.fee).unwrap() > old_fee);
+    assert_eq!(quote.choices[0], quote.fee, "the first choice is the least that will do");
+    assert!(quote.choices.len() == 3 && parse_coins(&quote.choices[2]).unwrap() >= 10 * old_fee);
+    assert_eq!(pool_of(&handle)[0], (first.id.clone(), old_fee));
+
+    // Less than the least is refused before anything is signed; so is sending without a reviewed fee.
+    assert!(replace_quote_impl(&app, first.id.clone(), false, listed[0].fee.clone()).unwrap_err().contains("at least"));
+    assert!(replace_send_impl(&app, first.id.clone(), false, String::new()).is_err());
+    assert!(replace_quote_impl(&app, "00".repeat(32), false, String::new()).unwrap_err().contains("no longer waiting"));
+
+    let raised = replace_send_impl(&app, first.id.clone(), false, quote.choices[1].clone()).unwrap();
+    assert_eq!(raised.outcome, "sent");
+    let pool = pool_of(&handle);
+    assert_eq!(pool, vec![(raised.id.clone(), parse_coins(&quote.choices[1]).unwrap()), (second.id.clone(), parse_coins(&listed[1].fee).unwrap())], "the later payment stays");
+    let listed = waiting_impl(&app).unwrap();
+    assert_eq!(listed.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), vec![raised.id.as_str(), second.id.as_str()]);
+    // The one replaced is gone and cannot be acted on.
+    assert!(replace_quote_impl(&app, first.id.clone(), true, String::new()).unwrap_err().contains("no longer waiting"));
+
+    // Withdrawing the second: almost nothing, to this account itself, in its place.
+    let cancel = call(&app, "replace_quote", &json!({ "id": second.id, "cancel": true })).unwrap();
+    assert_eq!((cancel["to"].as_str().unwrap(), cancel["amount"].as_str().unwrap(), cancel["cancel"].as_bool().unwrap()), (me.address.as_str(), "0.00000001", true));
+    let withdrawn = call(&app, "replace_send", &json!({ "id": second.id, "cancel": true, "fee": cancel["fee"] })).unwrap();
+    let pool = pool_of(&handle);
+    assert_eq!(pool.len(), 2);
+    assert_eq!(pool[1].0, withdrawn["id"].as_str().unwrap());
+    let listed = call(&app, "waiting", &json!({})).unwrap();
+    assert_eq!(listed[1]["cancels"], true);
+    assert_eq!(listed[1]["to"], me.address);
+    // Of the 15 that were on their way, 10 still are.
+    let on_the_way: u64 = handle.client().waiting(100).unwrap().next_block.iter().filter_map(|tx| match &tx.body.action {
+        eonproof_core::tx::TxAction::Transfer { to, amount, .. } if *to == Address([0x42; 32]) => Some(*amount),
+        _ => None,
+    }).sum();
+    assert_eq!(on_the_way, 10 * COIN);
+
+    // The notes are for an open wallet only.
+    lock_wallet_impl(&app).unwrap();
+    assert!(waiting_impl(&app).is_err());
+    handle.stop();
+}

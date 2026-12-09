@@ -402,7 +402,10 @@ impl Shared {
             match status {
                 200 => {
                     let now = Instant::now();
-                    self.lock()?.pending.push(Pending { tx: tx.clone(), hex, first_sent: now, last_sent: now });
+                    let mut inner = self.lock()?;
+                    // One that takes another's place: the one replaced is not sent again.
+                    inner.pending.retain(|p| p.tx.body.from != tx.body.from || p.tx.body.nonce != tx.body.nonce);
+                    inner.pending.push(Pending { tx: tx.clone(), hex, first_sent: now, last_sent: now });
                     return Ok(json!({ "id": tx.id().to_hex() }));
                 }
                 // A refusal on the merits. Another node would say the same.

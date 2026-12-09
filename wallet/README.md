@@ -139,6 +139,28 @@ sets them up again from the keys. Moving an existing account to shared keys
 is done with the command-line tool for now; this screen will sign such a
 change if a holder is handed one.
 
+## A payment that is waiting
+
+A payment is final only when a block includes it. Until then the balance
+screen lists it under **Waiting for a block**, with two things that can
+still be done:
+
+- **Raise fee** sends the same payment again at a higher fee, so that miners
+  take it sooner. It is never paid twice: both carry the same number, and a
+  block can hold only one of them.
+- **Cancel payment** sends a payment of almost nothing to your own account
+  in its place. If a block takes that one first, the original never goes
+  through. Cancelling costs a fee, and it cannot be promised: a block may
+  already have picked up the original.
+
+Neither is possible once the payment is confirmed. A payment also names the
+last block that may include it, about a day ahead; after that it can never
+go through, and the list says how long is left.
+
+The wallet can replace only payments sent from this device, because it
+builds the replacement from a note it keeps of each one (`waiting.json`,
+next to the settings; it holds nothing that is not public on the chain).
+
 ## Address book
 
 The Send screen keeps names for addresses you pay: save one there or after

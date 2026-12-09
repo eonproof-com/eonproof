@@ -146,6 +146,33 @@ export type SigningRequest = {
   complete: boolean;
 };
 
+/** A payment this device sent that no block has taken yet. */
+export type WaitingPayment = {
+  id: string;
+  to: string;
+  amount: string;
+  memo: string;
+  fee: string;
+  /** The last block that can take it, and how many are left; null if it names none. */
+  valid_until: number | null;
+  blocks_left: number | null;
+  /** True if this is itself a cancellation of an earlier payment. */
+  cancels: boolean;
+};
+
+/** What putting another transaction in a waiting payment's place would cost. */
+export type ReplaceQuote = {
+  id: string;
+  cancel: boolean;
+  to: string;
+  amount: string;
+  memo: string;
+  old_fee: string;
+  fee: string;
+  /** The lowest fee that replaces it, then higher ones. */
+  choices: string[];
+};
+
 export type Sent = { outcome: "sent" | "unknown"; id: string; message: string | null };
 
 export const api = {
@@ -196,6 +223,9 @@ export const api = {
   overview: () => invoke<Overview>("overview"),
   quotePayment: (to: string, amount: string, memo: string) => invoke<Quote>("quote_payment", { to, amount, memo }),
   sendPayment: (to: string, amount: string, fee: string, memo: string) => invoke<Sent>("send_payment", { to, amount, fee, memo }),
+  waiting: () => invoke<WaitingPayment[]>("waiting"),
+  replaceQuote: (id: string, cancel: boolean, fee = "") => invoke<ReplaceQuote>("replace_quote", { id, cancel, fee }),
+  replaceSend: (id: string, cancel: boolean, fee: string) => invoke<Sent>("replace_send", { id, cancel, fee }),
   recoveryCandidates: (phrase: string) => invoke<Candidate[]>("recovery_candidates", { phrase }),
   recoverWallet: (name: string, phrase: string, password: string, scheme: string) =>
     invoke<Session>("recover_wallet", { name, phrase, password, scheme }),

@@ -3,6 +3,7 @@ import { api, coins, group, shorten, TICKER, when, type HistoryTx, type Overview
 import { useEffect, useState } from "react";
 import { AddressBlock, Alert, Button, Card, CopyButton, SchemeBadge } from "../ui";
 import { useNames, type Names } from "./Contacts";
+import { Waiting } from "./Waiting";
 
 export function Home({ session, overview, go }: { session: Session; overview: Overview | null; go: (tab: Tab) => void }) {
   const offline = overview !== null && !overview.connected;
@@ -82,6 +83,8 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
           <SchemeBadge name={session.scheme} />
         </div>
       </Card>
+
+      <Waiting overview={overview} names={names} me={session.address} />
 
       <section>
         <h2 className="mb-3 font-display text-lg font-bold">Activity</h2>

@@ -234,6 +234,21 @@ fn send_payment(app: State<'_, App>, to: String, amount: String, fee: String, me
 }
 
 #[tauri::command(async)]
+fn waiting(app: State<'_, App>) -> Reply<Vec<WaitingPayment>> {
+    waiting_impl(&app)
+}
+
+#[tauri::command(async)]
+fn replace_quote(app: State<'_, App>, id: String, cancel: bool, fee: Option<String>) -> Reply<ReplaceQuote> {
+    replace_quote_impl(&app, id, cancel, fee.unwrap_or_default())
+}
+
+#[tauri::command(async)]
+fn replace_send(app: State<'_, App>, id: String, cancel: bool, fee: String) -> Reply<Sent> {
+    replace_send_impl(&app, id, cancel, fee)
+}
+
+#[tauri::command(async)]
 fn recovery_candidates(app: State<'_, App>, phrase: String) -> Reply<Vec<Candidate>> {
     recovery_candidates_impl(&app, phrase)
 }
@@ -306,6 +321,9 @@ pub fn run() {
             overview,
             quote_payment,
             send_payment,
+            waiting,
+            replace_quote,
+            replace_send,
             quote_key_change,
             change_key,
             recovery_candidates,

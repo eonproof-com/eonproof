@@ -6,6 +6,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 const address = "ep7e247687124bcb5716653ecb3e9ebd309eca146fec7ab7ebab3775946d197b35deeb3fc9";
 const friend = "epa6e88fad1968dee8870a8a0d5629b0200c07ecaa5d15584fcde185d30bdfbbc5de7b30b0";
 let open = false;
+let replaced: "speed" | "cancel" | null = null;
 let mining: { cpu: boolean; gpu: boolean; threads: number; since: number } | null = null;
 const holder = (i: number, signed: number) => ({ position: i + 1, scheme: "hybrid-ed25519-ml-dsa-65", digest: `${"abcdef"[i] ?? "9"}4`.repeat(32), mine: i === 1, signed: i < signed });
 const sharedAccount = { name: "Treasury", address: "ep" + "5c".repeat(36), threshold: 2, holders: [0, 1, 2].map((i) => holder(i, 0)), keys: ["a", "b", "c"].map((k) => `hybrid-ed25519-ml-dsa-65:${k.repeat(40)}`), mine: true };
@@ -168,6 +169,18 @@ mockIPC(async (command, args) => {
       return { outcome: "sent", id: "e5".repeat(32), message: null };
     case "send_payment":
       return { outcome: "sent", id: "d4".repeat(32), message: null };
+    case "waiting":
+      return replaced === "cancel"
+        ? [{ id: "f7".repeat(32), to: address, amount: "0.00000001", memo: "", fee: "0.00007082", valid_until: 48931, blocks_left: 720, cancels: true }]
+        : [{ id: (replaced ? "f6" : "d4").repeat(32), to: friend, amount: "40", memo: "order 1042", fee: replaced ? "0.00017705" : "0.00003541", valid_until: 48931, blocks_left: 720, cancels: false }];
+    case "replace_quote":
+      return {
+        id: a.id, cancel: a.cancel, to: a.cancel ? address : friend, amount: a.cancel ? "0.00000001" : "40", memo: a.cancel ? "" : "order 1042",
+        old_fee: "0.00003541", fee: a.fee || "0.00007082", choices: ["0.00007082", "0.00017705", "0.0003541"],
+      };
+    case "replace_send":
+      replaced = a.cancel ? "cancel" : "speed";
+      return { outcome: "sent", id: (a.cancel ? "f7" : "f6").repeat(32), message: null };
   }
   throw `unknown command ${command}`;
 });

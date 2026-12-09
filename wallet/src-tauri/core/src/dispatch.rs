@@ -79,6 +79,9 @@ pub fn call(app: &App, command: &str, args: &Value) -> Reply<Value> {
         "send_payment" => {
             answer(send_payment_with(app, &text(args, "to")?, &text(args, "amount")?, &optional(args, "memo"), &text(args, "fee")?))
         }
+        "waiting" => answer(waiting_impl(app)),
+        "replace_quote" => answer(replace_quote_impl(app, text(args, "id")?, args["cancel"].as_bool().unwrap_or(false), optional(args, "fee"))),
+        "replace_send" => answer(replace_send_impl(app, text(args, "id")?, args["cancel"].as_bool().unwrap_or(false), text(args, "fee")?)),
         "quote_key_change" => answer(quote_key_change_impl(app, text(args, "scheme")?)),
         "change_key" => answer(change_key_impl(app, text(args, "scheme")?, text(args, "password")?, text(args, "fee")?)),
         "explorer_page" => answer(explorer_page(app, &text(args, "what")?, &text(args, "id")?)),
