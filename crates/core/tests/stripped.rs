@@ -130,7 +130,15 @@ fn a_stripped_block_that_was_altered_is_refused() {
 
     // Proof of work is still required of the header.
     let mut unworked = blocks[3].strip();
-    unworked.header.nonce ^= 0xffff;
+    // Any other nonce will do, as long as it is one that does not happen to solve the block too.
+    unworked.header.nonce = (1..u64::MAX)
+        .map(|n| unworked.header.nonce ^ n)
+        .find(|nonce| {
+            let mut tried = unworked.header.clone();
+            tried.nonce = *nonce;
+            !eonproof_core::block::pow_ok(&tried.hash(), tried.difficulty)
+        })
+        .unwrap();
     assert!(ready(3).add_stripped_block(&unworked, now).is_err());
 }
 
