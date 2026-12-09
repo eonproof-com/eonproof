@@ -31,7 +31,7 @@ USAGE
   eonproof <command> [options]
 
 NETWORK SETUP
-  init --out FILE [--name NAME] [--chain-id N]
+  init --out FILE [--name NAME] [--chain-id N] [--message TEXT]
        [--dev [--alloc ADDRESS=COINS]... [--reward-maturity BLOCKS]]
       Create a chain specification for a new network. Every node on the
       network must use an identical copy of this file. The default economics
@@ -41,6 +41,9 @@ NETWORK SETUP
       test network instead (a block every 10 seconds, rewards spendable at
       once), where --alloc may create test balances at genesis and
       --reward-maturity sets a waiting period to test with.
+      --message puts up to 256 bytes of text into the first block. Something
+      nobody could have known earlier, such as the day's headline or the hash
+      of the newest Bitcoin block, shows that no block was mined before then.
 
 RUNNING A NODE
   node --network testnet | --chain FILE
@@ -224,7 +227,7 @@ fn scheme_arg(args: &Args) -> Result<Scheme, String> {
 }
 
 fn cmd_init(args: &Args) -> Result<(), String> {
-    args.allow(&["out", "name", "chain-id", "alloc", "dev", "reward-maturity"])?;
+    args.allow(&["out", "name", "chain-id", "alloc", "dev", "reward-maturity", "message"])?;
     let out = PathBuf::from(args.require("out")?);
     if out.exists() {
         return Err(format!("{} already exists", out.display()));
@@ -258,6 +261,10 @@ fn cmd_init(args: &Args) -> Result<(), String> {
         let (address, coins) = entry.split_once('=').ok_or("--alloc expects ADDRESS=COINS")?;
         let address = Address::parse(address).map_err(|e| format!("--alloc address: {e}"))?;
         params.alloc.push((address, parse_coins(coins)?));
+    }
+    // Text for the first block, which every later block then rests on.
+    if let Some(message) = args.get("message") {
+        params.genesis_message = message.to_string();
     }
     params.validate().map_err(|e| e.to_string())?;
     ChainSpec::from_params(args.get("name").unwrap_or("devnet"), &params).save(&out)?;

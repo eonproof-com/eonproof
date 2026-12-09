@@ -78,6 +78,8 @@ export type Block = {
   height: number;
   hash: string;
   prev_hash: string | null;
+  /** The text the first block was made with; only the genesis block has one. */
+  message?: string | null;
   timestamp: number;
   miner: string | null;
   difficulty: string;

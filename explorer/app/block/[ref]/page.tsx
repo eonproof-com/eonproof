@@ -25,6 +25,15 @@ export default async function BlockPage({ params }: PageProps<"/block/[ref]">) {
           transactions listed here may not count.
         </p>
       )}
+      {block.message && (
+        <figure className="mb-6 rounded-lg border border-line bg-card px-5 py-4">
+          <blockquote className="selectable font-mono text-base break-words">{block.message}</blockquote>
+          <figcaption className="mt-2 text-sm text-slate">
+            Written into this block when the network started. Every later block rests on it, so none can be older
+            than this text.
+          </figcaption>
+        </figure>
+      )}
       <Facts>
         <Fact label="Hash">
           <WorkHash hash={block.hash} />
@@ -97,7 +106,11 @@ export default async function BlockPage({ params }: PageProps<"/block/[ref]">) {
         {block.transactions.length === 1 ? "1 transaction" : `${group(block.transactions.length)} transactions`}
       </h2>
       {block.transactions.length === 0 ? (
-        <p className="text-slate">Nobody sent a payment in time for this block. The miner still earned the block reward.</p>
+        <p className="text-slate">
+          {block.height === 0
+            ? "The first block carries no payments and pays no reward: every coin is mined after it."
+            : "Nobody sent a payment in time for this block. The miner still earned the block reward."}
+        </p>
       ) : (
         <TxTable txs={block.transactions} />
       )}

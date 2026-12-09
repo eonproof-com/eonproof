@@ -438,6 +438,8 @@ impl Explorer {
             "reward_coins": format_coins(subsidy.saturating_add(fees)),
             // The height at which the miner can spend this block's reward.
             "reward_spendable_height": h.height.saturating_add(self.client.params.reward_maturity),
+            // The text the network's first block was made with, if any.
+            "message": if h.height == 0 && !self.client.params.genesis_message.is_empty() { json!(self.client.params.genesis_message) } else { Value::Null },
             "transactions": block.txs.iter().map(|tx| tx_summary(tx, h.height, h.timestamp)).collect::<Vec<_>>(),
         }))
     }
