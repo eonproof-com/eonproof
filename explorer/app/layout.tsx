@@ -56,6 +56,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <Link href="/network" className="text-sm font-semibold text-verdigris hover:underline">
               Network
             </Link>
+            <Link href="/stamp" className="text-sm font-semibold text-verdigris hover:underline">
+              Timestamps
+            </Link>
             {faucetEnabled && (
               <Link href="/faucet" className="text-sm font-semibold text-verdigris hover:underline">
                 Faucet

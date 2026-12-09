@@ -83,6 +83,12 @@ USING THE CHAIN  (these talk to a running node; --rpc ADDR to choose which)
       Send coins. The fee defaults to the network minimum. A memo is up to
       80 bytes of text the receiver sees, such as an order number or the
       tag an exchange asks for; anyone can read it.
+  stamp --wallet FILE --file DOCUMENT [--fee COINS]
+      Put a document's SHA-256 fingerprint on the chain, to show later that
+      it existed by now. Costs a fee; the document itself goes nowhere.
+  check-stamp --file DOCUMENT [--explorer ADDR]
+      Say whether, when and by which address a document was stamped. Asks a
+      node's --explorer interface (default 127.0.0.1:8646).
   rotate --wallet FILE --out NEWFILE [--scheme NAME] [--fee COINS]
       Move the account to a new key (optionally a different signature
       scheme) without changing its address. Writes the new wallet file first.
@@ -523,6 +529,58 @@ fn with_fee(args: &Args, ctx: &Context, build: impl Fn(u64) -> Result<Tx, String
     client::choose_fee(ctx, ceiling, explicit, build)
 }
 
+/// Stamps a file: sends the smallest payment to the wallet's own address with the file's fingerprint as its memo.
+fn cmd_stamp(args: &Args) -> Result<(), String> {
+    args.allow(&["wallet", "file", "fee", "max-fee", "chain", "network", "rpc"])?;
+    let rpc = online_network(args)?;
+    let file = PathBuf::from(args.require("file")?);
+    let fingerprint = eonproof::stamp::fingerprint_of(&file)?;
+    let memo = eonproof::stamp::memo_for(&fingerprint).into_bytes();
+    let path = PathBuf::from(args.require("wallet")?);
+    Wallet::info(&path)?;
+    println!("file         {}", file.display());
+    println!("fingerprint  {} (SHA-256)", &eonproof::stamp::memo_for(&fingerprint)[6..]);
+    println!("Only the fingerprint is published. The file stays here: keep it unchanged, or the stamp no longer matches it.");
+    let wallet = Wallet::load(&path, &read_password("Wallet password: ")?)?;
+    let ctx = fetch_context(args, rpc, &wallet)?;
+    // The payment goes back to the sender, so a stamp costs the fee and one base unit moves nowhere.
+    let tx = with_fee(args, &ctx, |fee| ctx.pay(&wallet.key, wallet.address, fee, wallet.address, 1, memo.clone()).map_err(|e| e.to_string()))?;
+    if u128::from(tx.body.fee) + 1 > u128::from(ctx.balance) {
+        return Err(format!("insufficient funds: a stamp costs its fee, {} EPROOF, and the balance is {} EPROOF", format_coins(tx.body.fee), format_coins(ctx.balance)));
+    }
+    let id = submit(rpc, &tx).map_err(|e| match e {
+        CallError::Unknown(m) => format!("{m}\nIt is not known whether the stamp was accepted. Check with `eonproof check-stamp` before trying again. Transaction id: {}", tx.id()),
+        other => other.message(),
+    })?;
+    println!("stamped by   {}", wallet.address);
+    println!("fee          {} EPROOF", format_coins(tx.body.fee));
+    println!("transaction  {id}");
+    println!("It counts from the block that takes it, usually within a few minutes. Check with:  eonproof check-stamp --file {}", file.display());
+    Ok(())
+}
+
+/// Looks a file's fingerprint up on a node's explorer interface.
+fn cmd_check_stamp(args: &Args) -> Result<(), String> {
+    args.allow(&["file", "explorer"])?;
+    let file = PathBuf::from(args.require("file")?);
+    let explorer: SocketAddr = args.get("explorer").unwrap_or("127.0.0.1:8646").parse().map_err(|_| "--explorer takes the address of a node's explorer interface, such as 127.0.0.1:8646")?;
+    let hex = eonproof::stamp::memo_for(&eonproof::stamp::fingerprint_of(&file)?)[6..].to_string();
+    println!("file         {}", file.display());
+    println!("fingerprint  {hex} (SHA-256)");
+    let found = match call(explorer, "GET", &format!("/api/stamp/{hex}"), "") {
+        Ok(found) => found,
+        Err(e) if e.contains("no confirmed payment") => return Err("NOT STAMPED: no confirmed payment on this network stamps this exact file. One changed byte makes a different fingerprint.".into()),
+        Err(e) => return Err(e),
+    };
+    let stamps = found["stamps"].as_array().cloned().unwrap_or_default();
+    for (i, stamp) in stamps.iter().enumerate() {
+        println!("{}  {}, block {}, by {}", if i == 0 { "first stamp " } else { "also        " }, explorer::utc(stamp["timestamp"].as_u64().unwrap_or(0)), stamp["block_height"], stamp["by"].as_str().unwrap_or("?"));
+        println!("             transaction {}, {} confirmations", stamp["id"].as_str().unwrap_or("?"), stamp["confirmations"]);
+    }
+    println!("STAMPED: this exact file existed when the first block above was made.");
+    Ok(())
+}
+
 fn cmd_send(args: &Args) -> Result<(), String> {
     args.allow(&["wallet", "to", "amount", "memo", "fee", "max-fee", "chain", "network", "rpc"])?;
     let rpc = online_network(args)?;
@@ -957,6 +1015,8 @@ fn run() -> Result<(), String> {
         Some("multisig") => cmd_multisig(&args),
         Some("prepare") => cmd_prepare(&args),
         Some("sign") => cmd_sign(&args),
+        Some("stamp") => cmd_stamp(&args),
+        Some("check-stamp") => cmd_check_stamp(&args),
         Some("sign-message") => cmd_sign_message(&args),
         Some("verify-message") => cmd_verify_message(&args),
         Some("submit") => cmd_submit(&args),

@@ -15,6 +15,7 @@ pub mod protocol;
 pub mod rpc;
 pub mod seed;
 pub mod spec;
+pub mod stamp;
 pub mod store;
 pub mod transport;
 pub mod wallet;

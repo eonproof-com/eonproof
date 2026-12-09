@@ -233,6 +233,24 @@ else. A signed message is made under its own purpose and can never be
 turned into a payment. It works for accounts with one key; an account
 needing several keys cannot sign a message yet.
 
+## Timestamping a document
+
+A payment whose memo is `stamp:` followed by a file's SHA-256 fingerprint
+(64 hex digits, lower case) is a timestamp: once it is in a block, the chain
+shows that the file existed by that block's time, and the payment's
+signature shows which address said so. Only the fingerprint is published.
+
+```
+eonproof stamp --wallet my.json --file contract.pdf
+eonproof check-stamp --file contract.pdf --explorer 127.0.0.1:8646
+```
+
+`stamp` pays one base unit from the wallet to itself, so it costs the fee
+alone. The explorer interface answers `GET /api/stamp/FINGERPRINT` with the
+confirmed payments that stamp it, oldest first (`id`, `by`, `block_height`,
+`timestamp`, `confirmations`), or 404. The explorer's Timestamps page does
+the same for a file chosen in the browser, without uploading it.
+
 ## Addresses
 
 `ep` followed by 72 hexadecimal characters on the main network, `tep` on

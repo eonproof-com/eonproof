@@ -55,6 +55,8 @@ use std::time::{Duration, Instant};
 const BLOCKS_PER_PAGE: u64 = 25;
 /// Most transactions listed on an address page.
 const ADDRESS_TXS_SHOWN: usize = 50;
+/// Most stamps of one document listed; the first is the one that matters.
+const STAMPS_SHOWN: usize = 20;
 /// Blocks indexed per pass, so that a long catch-up never holds the index lock
 /// or monopolises the node for long.
 const INDEX_BATCH: u64 = 200;
@@ -105,6 +107,8 @@ struct Index {
     by_tx: HashMap<Hash32, TxPos>,
     /// Transactions an address sent or received, oldest first.
     by_address: HashMap<Address, Vec<TxPos>>,
+    /// Payments that stamp a document (see `stamp`), by its fingerprint, oldest first.
+    by_stamp: HashMap<[u8; 32], Vec<TxPos>>,
 }
 
 impl Index {
@@ -120,8 +124,14 @@ impl Index {
                 }
             };
             note(tx.body.from);
-            if let TxAction::Transfer { to, .. } = &tx.body.action {
+            if let TxAction::Transfer { to, memo, .. } = &tx.body.action {
                 note(*to);
+                if let Some(fingerprint) = crate::stamp::fingerprint_in(memo) {
+                    let list = self.by_stamp.entry(fingerprint).or_default();
+                    if list.last() != Some(&pos) {
+                        list.push(pos);
+                    }
+                }
             }
         }
         self.blocks.push(BlockRow {
@@ -269,6 +279,7 @@ impl Explorer {
             ["api", "block", which] => self.api_block(which),
             ["api", "tx", id] => self.api_tx(id),
             ["api", "mempool"] => self.api_mempool(),
+            ["api", "stamp", fingerprint] => self.api_stamp(fingerprint),
             ["api", "address", addr] => self.api_address(addr),
             ["api", "search"] => self.api_search(query),
             ["api", "light", "headers"] => self.light_headers(query),
@@ -442,6 +453,41 @@ impl Explorer {
             "message": if h.height == 0 && !self.client.params.genesis_message.is_empty() { json!(self.client.params.genesis_message) } else { Value::Null },
             "transactions": block.txs.iter().map(|tx| tx_summary(tx, h.height, h.timestamp)).collect::<Vec<_>>(),
         }))
+    }
+
+    /// Every confirmed payment that stamps the document with this SHA-256 fingerprint, oldest first.
+    fn api_stamp(&self, text: &str) -> Page {
+        let Some(fingerprint) = crate::stamp::parse_fingerprint(text) else {
+            return Page::BadRequest("expected a SHA-256 fingerprint: 64 hex digits, lower case".into());
+        };
+        let positions: Vec<TxPos> = {
+            let Ok(index) = self.index.lock() else { return Page::Unavailable };
+            index.by_stamp.get(&fingerprint).map(|list| list.iter().take(STAMPS_SHOWN).copied().collect()).unwrap_or_default()
+        };
+        let Ok(status) = self.client.status() else { return Page::Unavailable };
+        let mut stamps = Vec::new();
+        for (height, i) in positions {
+            let Ok(block) = self.client.block(BlockRef::Height(height)) else { return Page::Unavailable };
+            // A position left behind by a reorganisation no longer holds this stamp.
+            let Some(tx) = block.as_ref().and_then(|b| b.txs.get(i as usize)) else { continue };
+            let TxAction::Transfer { memo, .. } = &tx.body.action else { continue };
+            if crate::stamp::fingerprint_in(memo) != Some(fingerprint) {
+                continue;
+            }
+            let block = block.as_ref().expect("checked above");
+            stamps.push(json!({
+                "id": tx.id().to_hex(),
+                "by": tx.body.from.to_string(),
+                "block_height": height,
+                "block_hash": block.hash().to_hex(),
+                "timestamp": block.header.timestamp,
+                "confirmations": status.height.saturating_sub(height) + 1,
+            }));
+        }
+        if stamps.is_empty() {
+            return Page::NotFound("no confirmed payment stamps a document with this fingerprint".into());
+        }
+        Page::Json(json!({ "fingerprint": text, "stamps": stamps }))
     }
 
     fn api_tx(&self, id: &str) -> Page {
@@ -1186,7 +1232,7 @@ fn age(now: u64, then: u64) -> String {
 }
 
 /// Formats seconds since the Unix epoch as `YYYY-MM-DD HH:MM:SS UTC`.
-fn utc(timestamp: u64) -> String {
+pub fn utc(timestamp: u64) -> String {
     let days = timestamp / 86_400;
     let secs = timestamp % 86_400;
     // Civil-from-days (Howard Hinnant's algorithm), for dates from 1970 on.
