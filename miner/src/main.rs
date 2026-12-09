@@ -9,22 +9,25 @@ use eonproof_core::block::BlockHeader;
 use eonproof_core::codec::{from_hex, to_hex};
 use eonproof_miner::gpu::Gpu;
 use eonproof_miner::work::Job;
-use eonproof_miner::{Counters, Event, Node, Terms, sample_header, self_test};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::Mutex;
+use eonproof_miner::cpu::Cpu;
+use eonproof_miner::pool::{Pool, worker_ok};
+use eonproof_miner::{Counters, Device, Event, Node, sample_header, self_test};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-eonproof-miner: GPU miner for Eonproof
+eonproof-miner: miner for Eonproof, on the graphics card
 
 USAGE
   eonproof-miner --mine ADDRESS [--rpc ADDR] [--batch N]
       Mine to ADDRESS through the node at ADDR (default 127.0.0.1:8645).
       Start that node first: eonproof node --network testnet
-  eonproof-miner --mine ADDRESS --pool HOST:PORT [--worker NAME] [--batch N]
+  eonproof-miner --mine ADDRESS --pool HOST:PORT [--worker NAME] [--batch N] [--cpu THREADS]
       Mine for a pool, which pays ADDRESS its part of every block the pool
       finds. Needs no node. NAME tells your machines apart in the pool's figures.
+      With --cpu, on that many processor threads and not on the graphics card:
+      much slower, and it works on a computer without a capable card.
   eonproof-miner --benchmark [--batch N]
       Measure this GPU's hash rate without a node.
 
@@ -51,6 +54,19 @@ fn run() -> Result<(), String> {
         None => 1 << 24,
         Some(text) => text.parse::<u64>().ok().filter(|n| *n >= 256).ok_or("--batch must be a number, at least 256")?,
     };
+    // For a pool, the processor can stand in for the graphics card.
+    if let Some(threads) = value("--cpu") {
+        let threads = threads.parse::<usize>().ok().filter(|n| (1..=1024).contains(n)).ok_or("--cpu takes a number of processor threads, like --cpu 4")?;
+        let (Some(address), Some(pool)) = (value("--mine"), value("--pool")) else {
+            return Err("--cpu is for mining for a pool: --mine ADDRESS --pool HOST:PORT --cpu THREADS. To mine alone on the processor: eonproof node --mine ADDRESS".into());
+        };
+        let worker = value("--worker").unwrap_or_default();
+        if !worker_ok(&worker) {
+            return Err("--worker is up to 32 letters, digits, - and _".into());
+        }
+        eprintln!("cpu      {threads} {}", if threads == 1 { "thread" } else { "threads" });
+        return mine_for_pool(&Cpu::new(threads), &pool, &address, &worker);
+    }
     let mut gpu = Gpu::open(batch)?;
     eprintln!("gpu      {}", gpu.name);
     eprintln!("batch    {} nonces per pass", gpu.batch());
@@ -66,7 +82,7 @@ fn run() -> Result<(), String> {
             return Err("give --pool or --rpc, not both: a pool has its own node".into());
         }
         let worker = value("--worker").unwrap_or_default();
-        if worker.len() > 32 || !worker.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        if !worker_ok(&worker) {
             return Err("--worker is up to 32 letters, digits, - and _".into());
         }
         return mine_for_pool(&gpu, &pool, &address, &worker);
@@ -136,58 +152,11 @@ impl Node for Remote {
     }
 }
 
-/// A pool, reached over HTTP. It gives out block headers that pay the pool,
-/// and counts the hashes handed back that meet the difficulty it set.
-struct Pool {
-    name: String,
-    address: String,
-    worker: String,
-    terms: Mutex<Option<Terms>>,
-}
-
-impl Pool {
-    /// Where the pool is now; looked up each time, so a pool that moves is
-    /// followed. A name may have several addresses: the first that answers.
-    fn at(&self) -> Result<SocketAddr, String> {
-        let found: Vec<SocketAddr> = self.name.to_socket_addrs().map_err(|_| format!("cannot find the pool at {}", self.name))?.collect();
-        found
-            .iter()
-            .find(|at| found.len() == 1 || TcpStream::connect_timeout(at, Duration::from_secs(5)).is_ok())
-            .copied()
-            .ok_or_else(|| format!("the pool at {} is not answering", self.name))
-    }
-}
-
-impl Node for Pool {
-    fn work(&self) -> Result<BlockHeader, String> {
-        let reply = call(self.at()?, "GET", &format!("/work/{}?worker={}", self.address, self.worker), "")?;
-        let bytes = reply["header"].as_str().and_then(|hex| from_hex(hex).ok()).ok_or("the pool's reply has no block header")?;
-        let header = BlockHeader::decode(&bytes).map_err(|e| format!("the pool sent a header that cannot be read: {e}"))?;
-        let share_difficulty = reply["share_difficulty"].as_u64().filter(|d| *d > 0).ok_or("the pool did not say what counts as a share")?;
-        let nonce_prefix = reply["nonce_prefix"].as_str().and_then(|text| text.parse::<u64>().ok()).ok_or("the pool did not say where to search")?;
-        *self.terms.lock().unwrap_or_else(|e| e.into_inner()) = Some(Terms { share_difficulty, nonce_prefix });
-        Ok(header)
-    }
-
-    fn submit(&self, header: &BlockHeader) -> Result<String, String> {
-        self.share(header).map(|block| block.unwrap_or_default())
-    }
-
-    fn terms(&self) -> Option<Terms> {
-        *self.terms.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn share(&self, header: &BlockHeader) -> Result<Option<String>, String> {
-        let reply = call(self.at()?, "POST", "/share", &to_hex(&header.encode()))?;
-        Ok(reply["block"].as_str().map(str::to_string))
-    }
-}
-
-fn mine_for_pool(gpu: &Gpu, name: &str, address: &str, worker: &str) -> Result<(), String> {
-    let pool = Pool { name: name.to_string(), address: address.to_string(), worker: worker.to_string(), terms: Mutex::new(None) };
-    let status = call(pool.at()?, "GET", "/status", "")?;
-    eprintln!("pool     {} ({})", status["pool"].as_str().unwrap_or(name), status["network"].as_str().unwrap_or("?"));
-    if let Some(fee) = status["fee_percent"].as_f64() {
+fn mine_for_pool(gpu: &dyn Device, name: &str, address: &str, worker: &str) -> Result<(), String> {
+    let pool = Pool::new(name, address, worker);
+    let about = pool.about()?;
+    eprintln!("pool     {} ({})", about.name, about.network);
+    if let Some(fee) = about.fee_percent {
         eprintln!("fee      {fee}% of what the pool's blocks pay");
     }
     eprintln!("paying   {address}");
@@ -206,7 +175,7 @@ fn mine(gpu: &Gpu, rpc: SocketAddr, address: &str) -> Result<(), String> {
     run_miner(gpu, &node)
 }
 
-fn run_miner(gpu: &Gpu, node: &dyn Node) -> Result<(), String> {
+fn run_miner(gpu: &dyn Device, node: &dyn Node) -> Result<(), String> {
     let counters = Counters::default();
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -226,7 +195,7 @@ fn run_miner(gpu: &Gpu, node: &dyn Node) -> Result<(), String> {
             Event::Found { height, hash } => eprintln!("FOUND    block {height} ({}); {} so far", &hash[..16.min(hash.len())], counters.found.load(Ordering::SeqCst)),
             Event::NotAccepted(why) => eprintln!("not accepted: {why}"),
             Event::Waiting(why) => eprintln!("waiting  {why}"),
-            Event::WrongAnswer => eprintln!("warning  the GPU reported an answer that does not hold; ignoring it"),
+            Event::WrongAnswer => eprintln!("warning  the miner reported an answer that does not hold; ignoring it"),
         });
         // Mining only returns if the GPU failed; the rate thread never ends, so leave from here.
         if let Err(problem) = &outcome {

@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 eonproof = { path = "../crates/node" }
 eonproof-core = { path = "../crates/core" }
+serde_json = "1"
 wgpu = "31"
 pollster = "1"
 bytemuck = "1"

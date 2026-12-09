@@ -5,7 +5,9 @@
 //! hands the answer back. The node does everything else: it builds the block,
 //! checks the answer and sends the block to the network.
 
+pub mod cpu;
 pub mod gpu;
+pub mod pool;
 pub mod work;
 
 use eonproof_core::block::BlockHeader;
@@ -92,6 +94,23 @@ pub trait Node {
     }
 }
 
+/// Something that can search for a nonce: a graphics card, or the processor.
+pub trait Device {
+    /// Tries `batch()` nonces from `first` on. Returns one whose hash meets the job's target, if any did.
+    fn search(&self, job: &Job, first: u64) -> Result<Option<u64>, String>;
+    /// Nonces tried in one pass.
+    fn batch(&self) -> u64;
+}
+
+impl Device for Gpu {
+    fn search(&self, job: &Job, first: u64) -> Result<Option<u64>, String> {
+        Gpu::search(self, job, first)
+    }
+    fn batch(&self) -> u64 {
+        Gpu::batch(self)
+    }
+}
+
 /// What a pool asks of one miner for a piece of work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Terms {
@@ -129,8 +148,8 @@ pub enum Event<'a> {
     WrongAnswer,
 }
 
-/// Mines until `stop` is set. Returns early only if the GPU fails.
-pub fn mine(gpu: &Gpu, node: &dyn Node, stop: &AtomicBool, counters: &Counters, report: &mut dyn FnMut(Event)) -> Result<(), String> {
+/// Mines until `stop` is set. Returns early only if the device fails.
+pub fn mine(gpu: &dyn Device, node: &dyn Node, stop: &AtomicBool, counters: &Counters, report: &mut dyn FnMut(Event)) -> Result<(), String> {
     let stopped = || stop.load(Ordering::SeqCst);
     // Sleeps in short steps so that stopping is prompt.
     let pause = |for_how_long: Duration| {

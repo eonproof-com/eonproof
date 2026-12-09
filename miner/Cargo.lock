@@ -322,6 +322,7 @@ dependencies = [
  "eonproof-core",
  "naga",
  "pollster",
+ "serde_json",
  "wgpu",
 ]
 

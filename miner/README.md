@@ -33,6 +33,15 @@ name of your choosing that tells your machines apart in the pool's figures.
 The pool's terms (its fee, when it pays) are the pool's own: read them
 before you point a machine at it.
 
+A computer without a capable graphics card can mine for a pool on its
+processor, much more slowly:
+
+```
+eonproof-miner --mine tep... --pool HOST:PORT --cpu 4
+```
+
+The desktop wallet's Mine screen does both without a command line.
+
 What passes between the miner and a pool, over HTTP with JSON replies:
 
 | Request | Reply |
