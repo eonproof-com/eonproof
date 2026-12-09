@@ -197,6 +197,8 @@ impl Request {
         if let Some(last) = body.valid_until {
             out += &format!("valid until  block {last}; after it this can no longer be sent\n");
         }
+        // Known before anything is signed or sent: it depends only on what the transaction says.
+        out += &format!("id           {}\n", body.id());
         out += &format!("signed by    {} ({} of {} so far)", key.describe(), self.signatures.len().min(needed(&key)), needed(&key));
         if let TxAction::RotateKey { new_key } = &body.action {
             out += &format!("\nnew key      {} of {} holders have shown they hold it", self.proofs.len().min(needed(new_key)), needed(new_key));

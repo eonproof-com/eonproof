@@ -1,10 +1,28 @@
 # Integrating Eonproof: exchanges, custodians, merchants
 
 How to accept deposits, send withdrawals and keep keys safe, using a node you
-run yourself. Everything here works on the testnet today; memos and
-multi-signature accounts become valid there at block 5,000.
+run yourself. Everything here works on the testnet today.
 
 Eonproof is experimental software. Test on the testnet first.
+
+A working example of both halves, with tests, is in
+[examples/exchange](../examples/exchange): a deposit watcher and a
+withdrawal sender that never pays twice.
+
+## At a glance
+
+| | |
+| --- | --- |
+| Ticker, decimals | EPROOF, 8 (1 EPROOF = 100,000,000 units) |
+| Model | Accounts with a nonce; no smart contracts or tokens |
+| Block time | 2 minutes on average |
+| Supply | At most 21 million, all mined; none created at the start |
+| Mining reward | 10 EPROOF, halving every 1,050,000 blocks, spendable after 500 blocks |
+| Addresses | `ep` + 72 hex characters (testnet `tep`), with a checksum |
+| Deposit tags | A memo of up to 80 bytes on each payment |
+| Cannot be reorganised | Anything 1,000 blocks deep |
+| Signatures | Ed25519 together with ML-DSA-65; both must verify |
+| Cold storage | Offline signing, and accounts needing several keys (up to 8) |
 
 ## The model in one paragraph
 
@@ -139,6 +157,8 @@ online$   eonproof submit --file pay.json
 
 `sign` shows the network, sender, recipient, amount, memo and fee, read out
 of the very bytes it is about to sign, and asks for the wallet password.
+`prepare` and `sign` also show the transaction's `id`, so it can be recorded
+before anything is sent.
 The file is small JSON; carry it on removable media or as a QR code. For an
 account that has never sent anything, `prepare` also needs
 `--signer cold.pub`, the public key written by
