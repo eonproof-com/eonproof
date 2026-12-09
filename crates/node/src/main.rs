@@ -32,6 +32,7 @@ USAGE
 
 NETWORK SETUP
   init --out FILE [--name NAME] [--chain-id N] [--message TEXT]
+       [--initial-difficulty HASHES]
        [--dev [--alloc ADDRESS=COINS]... [--reward-maturity BLOCKS]]
       Create a chain specification for a new network. Every node on the
       network must use an identical copy of this file. The default economics
@@ -44,6 +45,8 @@ NETWORK SETUP
       --message puts up to 256 bytes of text into the first block. Something
       nobody could have known earlier, such as the day's headline or the hash
       of the newest Bitcoin block, shows that no block was mined before then.
+      --initial-difficulty is the hashes the first blocks take on average:
+      the hash rate expected at the start, times the seconds between blocks.
 
 RUNNING A NODE
   node --network testnet | --chain FILE
@@ -227,7 +230,7 @@ fn scheme_arg(args: &Args) -> Result<Scheme, String> {
 }
 
 fn cmd_init(args: &Args) -> Result<(), String> {
-    args.allow(&["out", "name", "chain-id", "alloc", "dev", "reward-maturity", "message"])?;
+    args.allow(&["out", "name", "chain-id", "alloc", "dev", "reward-maturity", "message", "initial-difficulty"])?;
     let out = PathBuf::from(args.require("out")?);
     if out.exists() {
         return Err(format!("{} already exists", out.display()));
@@ -261,6 +264,11 @@ fn cmd_init(args: &Args) -> Result<(), String> {
         let (address, coins) = entry.split_once('=').ok_or("--alloc expects ADDRESS=COINS")?;
         let address = Address::parse(address).map_err(|e| format!("--alloc address: {e}"))?;
         params.alloc.push((address, parse_coins(coins)?));
+    }
+    // How hard the first blocks are: the hashes a block takes on average. Set from the
+    // hash power there at the start, or the first blocks come in a rush.
+    if let Some(text) = args.get("initial-difficulty") {
+        params.initial_difficulty = text.parse().map_err(|_| "--initial-difficulty must be a whole number of hashes".to_string())?;
     }
     // Text for the first block, which every later block then rests on.
     if let Some(message) = args.get("message") {
