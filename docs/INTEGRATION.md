@@ -216,6 +216,23 @@ What a multi-signature payment costs: each signature is about 3,300 bytes,
 so a 2-of-3 payment is about 6,700 bytes (0.00013 EPROOF), and the first one
 about 12,600 because it carries the three public keys.
 
+## Showing that an address is yours
+
+To show customers or an auditor that you hold an address, without moving
+anything, sign a message with its key:
+
+```
+eonproof sign-message --wallet cold.json --message "Reserves of Example Exchange, 2027-01-31" --out proof.json
+eonproof verify-message --file proof.json --rpc 127.0.0.1:8645
+```
+
+Anyone can run the second command. It checks the signature and, with
+`--rpc`, that the account still answers to the key that signed. Put a date
+and your name in the message so that it cannot be reused for something
+else. A signed message is made under its own purpose and can never be
+turned into a payment. It works for accounts with one key; an account
+needing several keys cannot sign a message yet.
+
 ## Addresses
 
 `ep` followed by 72 hexadecimal characters on the main network, `tep` on

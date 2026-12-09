@@ -6,6 +6,7 @@ pub mod client;
 pub mod explorer;
 pub mod faucet;
 pub mod light;
+pub mod message;
 pub mod lightnode;
 pub mod networks;
 pub mod node;

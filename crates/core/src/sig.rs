@@ -167,6 +167,9 @@ pub enum Domain {
     RotationProof = 2,
     /// Authenticates a peer-to-peer handshake transcript.
     PeerAuth = 3,
+    /// Signs text a person chose, to show they hold an address. The payload
+    /// is the address and the text. Never accepted as anything else.
+    Message = 4,
 }
 
 const SIG_PREFIX: &[u8; 15] = b"eonproof-sig-v1";

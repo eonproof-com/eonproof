@@ -4,6 +4,7 @@ use eonproof::client::{self, CallError, Context, call, submit};
 use eonproof::explorer;
 use eonproof::networks;
 use eonproof::node::{self, NodeConfig, PeerAddr, unix_now};
+use eonproof::message::{SignedMessage, Standing};
 use eonproof::offline::{self, Request};
 use eonproof::rpc::{self, format_coins, parse_coins};
 use eonproof::spec::ChainSpec;
@@ -101,6 +102,13 @@ SIGNING AWAY FROM THE NETWORK, AND ACCOUNTS WITH SEVERAL KEYS
       node and no connection: run it on the machine where the key is kept.
   submit --file FILE
       Send a prepared transaction once it has the signatures it needs.
+  sign-message --wallet FILE --message TEXT [--out FILE] [--network NAME]
+      Sign TEXT to show that the wallet's address is held, as an exchange
+      does to show its reserves. Moves nothing and needs no node. For an
+      account moved to this wallet's key from another, add --address.
+  verify-message --file FILE [--address ADDRESS] [--message TEXT] [--rpc ADDR]
+      Check a signed message. With --rpc a node is asked which key the
+      account answers to now, which matters if it ever changed its key.
   pubkey --wallet FILE [--out FILE]
       Show a wallet's public key, to give to the others in a shared account.
   multisig --threshold N --signer KEY --signer KEY [--signer KEY]...
@@ -743,6 +751,76 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// Signs text with a wallet's key, to show its address is held. Needs no node.
+fn cmd_sign_message(args: &Args) -> Result<(), String> {
+    args.allow(&["wallet", "message", "address", "out", "network"])?;
+    offline_network(args)?;
+    let wallet_path = PathBuf::from(args.require("wallet")?);
+    let message = args.require("message")?;
+    let info = Wallet::info(&wallet_path)?;
+    // The wallet's own address, unless it now holds the key of an account that was moved to it.
+    let address = match args.get("address") {
+        Some(text) => Address::parse(text).map_err(|e| format!("--address: {e}"))?,
+        None => info.public_key.address(),
+    };
+    eprintln!("address   {address}");
+    eprintln!("message   {}", message.replace('\n', "\n          "));
+    eprintln!("Signing says that the holder of this address wrote this message. It moves no coins and cannot be made to.");
+    let wallet = Wallet::load(&wallet_path, &read_password("Wallet password (leave empty to cancel): ")?)?;
+    let signed = SignedMessage::sign(&wallet.key, address, &eonproof_core::sig::address_prefix(), message)?;
+    match args.get("out") {
+        Some(out) => {
+            signed.save(&PathBuf::from(out))?;
+            println!("wrote {out}. Anyone can check it with:  eonproof verify-message --file {out}");
+        }
+        None => println!("{}", serde_json::to_string_pretty(&signed).map_err(|e| e.to_string())?),
+    }
+    Ok(())
+}
+
+/// Checks a signed message. With --rpc it also asks a node which key the account answers to now.
+fn cmd_verify_message(args: &Args) -> Result<(), String> {
+    args.allow(&["file", "address", "message", "rpc", "chain", "network"])?;
+    let signed = SignedMessage::load(&PathBuf::from(args.require("file")?))?;
+    if !eonproof_core::sig::valid_address_prefix(&signed.address_prefix) {
+        return Err("this file names an address prefix that cannot be used".into());
+    }
+    let standing = signed.verify()?;
+    if let Some(expected) = args.get("address")
+        && expected != signed.address
+    {
+        return Err(format!("the message is signed for {}, not for the address you gave", signed.address));
+    }
+    if let Some(expected) = args.get("message")
+        && expected != signed.message
+    {
+        return Err("the signed message is not the message you gave".into());
+    }
+    let key = signed.public_key()?;
+    // What the chain says, if asked: an account that changed its key no longer answers to the old one.
+    let on_chain = match args.get("rpc") {
+        None => None,
+        Some(_) => {
+            let rpc = online_network(args)?;
+            let account = call(rpc, "GET", &format!("/account/{}", signed.address), "")?;
+            Some(account["key_digest"].as_str().map(str::to_string))
+        }
+    };
+    let mine = key.digest().to_string();
+    let verdict = match (&standing, &on_chain) {
+        (_, Some(Some(now))) if *now == mine => "the key that signed is the key this account answers to now (checked with the node)",
+        (_, Some(Some(_))) => return Err("the signature is sound, but this account now answers to a different key: whoever signed no longer controls it".into()),
+        (Standing::FirstKey, Some(None)) => "the key that signed is the one this address was made from; the account has never sent anything (checked with the node)",
+        (Standing::FirstKey, None) => "the key that signed is the one this address was made from. If the account has changed its key since, this no longer shows control: add --rpc to ask a node",
+        (Standing::OtherKey, _) => return Err("the signature is sound, but the key is not this address's own, and nothing shows the account was moved to it. Add --rpc to ask a node".into()),
+    };
+    println!("address   {}", signed.address);
+    println!("message   {}", signed.message.replace('\n', "\n          "));
+    println!("signed    {} ({})", key.scheme().name(), mine);
+    println!("GOOD: {verdict}.");
+    Ok(())
+}
+
 fn cmd_submit(args: &Args) -> Result<(), String> {
     args.allow(&["file", "rpc"])?;
     let rpc = online_network(args)?;
@@ -879,6 +957,8 @@ fn run() -> Result<(), String> {
         Some("multisig") => cmd_multisig(&args),
         Some("prepare") => cmd_prepare(&args),
         Some("sign") => cmd_sign(&args),
+        Some("sign-message") => cmd_sign_message(&args),
+        Some("verify-message") => cmd_verify_message(&args),
         Some("submit") => cmd_submit(&args),
         Some(other) => Err(format!("unknown command '{other}'; run `eonproof help`")),
     }
