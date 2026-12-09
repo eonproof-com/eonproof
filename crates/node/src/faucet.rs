@@ -175,6 +175,8 @@ fn drip(config: &FaucetConfig, ledger: &Mutex<Ledger>, body: &[u8]) -> (u16, Val
     }
     match sent {
         Ok(id) => (200, json!({ "id": id, "amount_coins": format_coins(config.amount), "to": to.to_string() })),
+        // The balance read above does not count the faucet's own payments still waiting for a block; the node's does.
+        Err(CallError::Rejected(reason)) if reason.contains("is less than") => error(503, "The faucet is empty right now. It refills as its mining rewards mature."),
         Err(_) => error(503, "The payment could not be sent. Try again in a few minutes."),
     }
 }
