@@ -21,7 +21,7 @@ withdrawal sender that never pays twice.
 | Addresses | `ep` + 72 hex characters (testnet `tep`), with a checksum |
 | Deposit tags | A memo of up to 80 bytes on each payment |
 | Cannot be reorganised | Anything 1,000 blocks deep |
-| Signatures | Ed25519 together with ML-DSA-65; both must verify |
+| Signatures | Post-quantum (NIST standards); by default Ed25519 together with ML-DSA-65, and both must verify |
 | Cold storage | Offline signing, and accounts needing several keys (up to 8) |
 
 ## The model in one paragraph
