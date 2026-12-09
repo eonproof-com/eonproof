@@ -7,6 +7,8 @@ import { getMempool, getStatus } from "@/lib/api";
 import { bytes, group } from "@/lib/format";
 
 export const metadata: Metadata = { title: "Waiting transactions" };
+// What is waiting changes by the second; never rendered ahead of a request.
+export const dynamic = "force-dynamic";
 
 export default async function PendingPage() {
   const [status, pool] = await Promise.all([getStatus(), getMempool()]);
