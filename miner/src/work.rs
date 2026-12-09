@@ -95,6 +95,22 @@ impl Job {
         (u128::from(a[0].swap_bytes()) << 64) | u128::from(a[1].swap_bytes())
     }
 
+    /// Searches for a hash that meets `difficulty` in place of the block's
+    /// own: what a pool asks for, so that it hears from a miner often enough
+    /// to measure its work. Such a hash is a block too whenever it also
+    /// meets the block's difficulty.
+    pub fn for_share(mut self, difficulty: u64) -> Job {
+        self.target = if difficulty == 0 { 0 } else { u128::MAX / u128::from(difficulty) };
+        self
+    }
+
+    /// The header with `nonce`, if its hash really meets `difficulty`, checked with the consensus code.
+    pub fn meets(&self, nonce: u64, difficulty: u64) -> Option<BlockHeader> {
+        let mut header = self.header.clone();
+        header.nonce = nonce;
+        pow_ok(&header.hash(), difficulty).then_some(header)
+    }
+
     /// The header with `nonce`, if it really satisfies the difficulty. This
     /// uses the consensus code, not this crate's arithmetic, so nothing the
     /// GPU or this file gets wrong can produce a block that is submitted.
@@ -148,6 +164,20 @@ mod tests {
         if let Err(e) = naga::front::wgsl::parse_str(source) {
             panic!("{}", e.emit_to_string(source));
         }
+    }
+
+    /// A pool's easier difficulty changes what is searched for, not the block.
+    #[test]
+    fn a_share_meets_the_pools_difficulty_and_is_a_block_only_at_the_blocks_own() {
+        let job = Job::new(header(5, 1 << 16)).for_share(1 << 6);
+        assert_eq!(job.header.difficulty, 1 << 16, "the header is untouched");
+        let share = (0..).find(|n| job.top_of_hash(*n) <= job.target && job.solved(*n).is_none()).unwrap();
+        assert!(job.meets(share, 1 << 6).is_some());
+        assert!(job.meets(share, 1 << 16).is_none());
+        let block = (0..).find(|n| job.solved(*n).is_some()).unwrap();
+        assert!(job.top_of_hash(block) <= job.target, "a block is a share too");
+        let miss = (0..).find(|n| job.top_of_hash(*n) > job.target).unwrap();
+        assert!(job.meets(miss, 1 << 6).is_none());
     }
 
     #[test]

@@ -18,6 +18,35 @@ eonproof-miner --mine tep...                               # in another
 `eonproof-miner --benchmark` measures a GPU without a node. On an Apple M4 it
 reports about 180 MH/s, roughly the work of 60 processor cores.
 
+## Mining for a pool
+
+Alone, a miner is paid only when it finds a whole block, which for one
+graphics card can be a long wait. A pool has many miners look for the same
+blocks and shares each one out by the work every miner did.
+
+```
+eonproof-miner --mine tep... --pool HOST:PORT --worker rig-1
+```
+
+No node is needed. The address is where the pool pays you; `--worker` is a
+name of your choosing that tells your machines apart in the pool's figures.
+The pool's terms (its fee, when it pays) are the pool's own: read them
+before you point a machine at it.
+
+What passes between the miner and a pool, over HTTP with JSON replies:
+
+| Request | Reply |
+|---|---|
+| `GET /status` | `pool`, `network`, `fee_percent` |
+| `GET /work/ADDRESS?worker=NAME` | `header` (hexadecimal, paying the pool), `share_difficulty`, `nonce_prefix` (a number, as text) |
+| `POST /share` with the header in hexadecimal, its nonce filled in | `block`: the block's hash if the share was a block, otherwise null |
+
+The miner tries only nonces whose top 24 bits are `nonce_prefix`, so no two
+of a pool's miners search the same ground, and hands back every header whose
+hash meets `share_difficulty`. The pool cannot be given work it did not ask
+for: the header pays the pool's address, so a miner that finds a block has
+nothing to gain by keeping it.
+
 ## How it works
 
 The block hash is SHA3-256 over 183 bytes: two blocks of the sponge, with the

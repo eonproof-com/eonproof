@@ -80,19 +80,47 @@ pub trait Node {
     fn work(&self) -> Result<BlockHeader, String>;
     /// Hands back a solved header. Returns the new block's hash.
     fn submit(&self, header: &BlockHeader) -> Result<String, String>;
+    /// For a pool: what it asked for with the work it last gave out. `None`
+    /// when mining for oneself, where only a whole block counts.
+    fn terms(&self) -> Option<Terms> {
+        None
+    }
+    /// For a pool: hands back a header that meets the share difficulty.
+    /// Returns the block's hash if it was a block as well.
+    fn share(&self, header: &BlockHeader) -> Result<Option<String>, String> {
+        self.submit(header).map(Some)
+    }
 }
+
+/// What a pool asks of one miner for a piece of work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Terms {
+    /// The difficulty a hash must meet to count as a share.
+    pub share_difficulty: u64,
+    /// The top bits of every nonce this miner tries, so that no two of the
+    /// pool's miners search the same ground. The low [`NONCE_BITS`] are the miner's own.
+    pub nonce_prefix: u64,
+}
+
+/// How many of a nonce's low bits a pool leaves to each miner: about a
+/// million million tries for each piece of work, hours at a gigahash a second.
+pub const NONCE_BITS: u32 = 40;
 
 /// What a running miner has done, readable from another thread.
 #[derive(Default)]
 pub struct Counters {
     pub hashes: AtomicU64,
     pub found: AtomicU64,
+    /// Shares a pool has accepted.
+    pub shares: AtomicU64,
 }
 
 pub enum Event<'a> {
     /// Now working on the block at this height.
     Mining { height: u64, difficulty: u64 },
     Found { height: u64, hash: &'a str },
+    /// The pool accepted a share (a block, if there was one, is reported as `Found` too).
+    Share { difficulty: u64 },
     /// The node did not take a solved block (usually: someone else was first).
     NotAccepted(&'a str),
     /// The node is not answering; trying again.
@@ -125,6 +153,12 @@ pub fn mine(gpu: &Gpu, node: &dyn Node, stop: &AtomicBool, counters: &Counters, 
     };
     let mut fetched = Instant::now();
     let mut asked = Instant::now();
+    // A pool says what counts and where to search; it may change either with any work it gives.
+    let mut terms = node.terms();
+    if let Some(terms) = terms {
+        job = job.for_share(terms.share_difficulty);
+    }
+    let own = (1u64 << NONCE_BITS) - 1;
     // Start somewhere of our own, so two miners on one address do not repeat each other's work.
     let mut nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64) << 20;
     report(Event::Mining { height: job.header.height, difficulty: job.header.difficulty });
@@ -137,8 +171,15 @@ pub fn mine(gpu: &Gpu, node: &dyn Node, stop: &AtomicBool, counters: &Counters, 
                     if newer.header.prev_hash != job.header.prev_hash {
                         report(Event::Mining { height: newer.header.height, difficulty: newer.header.difficulty });
                     }
-                    if newer.header.prev_hash != job.header.prev_hash || fetched.elapsed() >= WORK_MAX_AGE {
-                        job = newer;
+                    let asks = node.terms();
+                    // A pool's work is replaced whenever the pool replaces it: it takes shares only for work it still holds.
+                    let replaced = asks.is_some() && (newer.header != job.header || asks != terms);
+                    if newer.header.prev_hash != job.header.prev_hash || fetched.elapsed() >= WORK_MAX_AGE || replaced {
+                        job = match asks {
+                            Some(asks) => newer.for_share(asks.share_difficulty),
+                            None => newer,
+                        };
+                        terms = asks;
                         fetched = Instant::now();
                     }
                 }
@@ -149,10 +190,33 @@ pub fn mine(gpu: &Gpu, node: &dyn Node, stop: &AtomicBool, counters: &Counters, 
                 }
             }
         }
+        if let Some(terms) = terms {
+            nonce = terms.nonce_prefix | (nonce & own);
+        }
         let candidate = gpu.search(&job, nonce)?;
         counters.hashes.fetch_add(gpu.batch(), Ordering::Relaxed);
         nonce = nonce.wrapping_add(gpu.batch());
-        if let Some(candidate) = candidate {
+        if let (Some(candidate), Some(terms)) = (candidate, terms) {
+            match job.meets(candidate, terms.share_difficulty) {
+                None => report(Event::WrongAnswer),
+                Some(header) => match node.share(&header) {
+                    Ok(block) => {
+                        counters.shares.fetch_add(1, Ordering::SeqCst);
+                        report(Event::Share { difficulty: terms.share_difficulty });
+                        if let Some(hash) = block {
+                            counters.found.fetch_add(1, Ordering::SeqCst);
+                            report(Event::Found { height: header.height, hash: &hash });
+                            asked = Instant::now().checked_sub(WORK_INTERVAL).unwrap_or(asked);
+                        }
+                    }
+                    Err(problem) => {
+                        report(Event::NotAccepted(problem.lines().next().unwrap_or("?")));
+                        // Most often the work is stale; ask for what the pool has now.
+                        asked = Instant::now().checked_sub(WORK_INTERVAL).unwrap_or(asked);
+                    }
+                },
+            }
+        } else if let Some(candidate) = candidate {
             match job.solved(candidate) {
                 None => report(Event::WrongAnswer),
                 Some(header) => match node.submit(&header) {
