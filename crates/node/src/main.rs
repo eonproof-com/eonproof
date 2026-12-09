@@ -85,8 +85,11 @@ USING THE CHAIN  (these talk to a running node; --rpc ADDR to choose which)
 SIGNING AWAY FROM THE NETWORK, AND ACCOUNTS WITH SEVERAL KEYS
   prepare --from ADDRESS --to ADDRESS --amount COINS [--memo TEXT] --out FILE
           [--signer KEY]... [--threshold N] [--fee COINS] [--max-fee COINS]
+          [--valid-for BLOCKS]
       Write a payment to FILE for signing elsewhere. Needs a node, and no
       wallet. --signer is only needed for an account's first transaction.
+      The payment can go through for about a week of blocks and then no
+      longer; --valid-for sets another number of blocks.
   sign --wallet FILE --file FILE [--network NAME]
       Show what FILE would do and add this wallet's signature to it. Needs no
       node and no connection: run it on the machine where the key is kept.
@@ -607,7 +610,7 @@ fn cmd_multisig(args: &Args) -> Result<(), String> {
 /// Prepares a transaction for signing elsewhere. Needs a node, holds no keys.
 fn cmd_prepare(args: &Args) -> Result<(), String> {
     args.allow(&[
-        "from", "to", "amount", "memo", "signer", "threshold", "new-signer", "new-threshold", "fee", "max-fee", "out", "chain", "network", "rpc",
+        "from", "to", "amount", "memo", "signer", "threshold", "new-signer", "new-threshold", "fee", "max-fee", "valid-for", "out", "chain", "network", "rpc",
     ])?;
     let rpc = online_network(args)?;
     let out = PathBuf::from(args.require("out")?);
@@ -654,7 +657,18 @@ fn cmd_prepare(args: &Args) -> Result<(), String> {
         (None, Some(new_key)) => TxAction::RotateKey { new_key },
         _ => return Err("give either --to and --amount for a payment, or --new-signer for a change of key".into()),
     };
-    let mut body = TxBody { chain_id, from, nonce: client::field_u64(&account, "next_nonce")?, fee: 0, valid_until: client::valid_until_after(&status, client::VALID_FOR_SECS_PREPARED), action };
+    let usual = client::valid_until_after(&status, client::VALID_FOR_SECS_PREPARED);
+    let valid_until = match args.get("valid-for") {
+        None => usual,
+        Some(text) => {
+            let blocks = text.parse::<u64>().ok().filter(|n| *n >= 1).ok_or("--valid-for takes a number of blocks, at least 1")?;
+            if usual.is_none() {
+                return Err("this network does not take payments that expire yet, so --valid-for cannot be kept".into());
+            }
+            Some(client::field_u64(&status, "height")?.saturating_add(blocks))
+        }
+    };
+    let mut body = TxBody { chain_id, from, nonce: client::field_u64(&account, "next_nonce")?, fee: 0, valid_until, action };
     let minimum = min_fee_per_byte.saturating_mul(offline::signed_len(&body, &key, reveal) as u64);
     let ceiling = args.get("max-fee").map_or(Ok(COIN), parse_coins)?;
     if minimum > ceiling {
