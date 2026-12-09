@@ -3,7 +3,7 @@ Eonproof node and GPU miner
 Experimental software. Not independently audited. Use at your own risk.
 
   eonproof         the node and command-line wallet
-  eonproof-miner   mines on a graphics card, through a running node
+  eonproof-miner   mines on a graphics card, through a running node or for a pool
 
 Join the testnet:
 
@@ -13,6 +13,10 @@ Mine on the processor: add  --mine YOUR_ADDRESS  to that command.
 Mine on a graphics card: leave the node running and, in another terminal,
 
   ./eonproof-miner --mine YOUR_ADDRESS
+
+Mine for a pool instead, which needs no node of your own:
+
+  ./eonproof-miner --mine YOUR_ADDRESS --pool HOST:PORT
 
 A testnet address starts with "tep". Make one with
 
