@@ -70,6 +70,8 @@ pub fn call(app: &App, command: &str, args: &Value) -> Reply<Value> {
         "shared_prepare" => answer(shared_prepare_impl(app, text(args, "name")?, text(args, "to")?, text(args, "amount")?, optional(args, "memo"))),
         "request_view" => answer(request_view_impl(app, text(args, "text")?)),
         "request_sign" => answer(request_sign_impl(app, text(args, "text")?, text(args, "password")?)),
+        "sign_message" => answer(sign_message_impl(app, text(args, "message")?, text(args, "password")?)),
+        "verify_message" => answer(verify_message_impl(app, text(args, "text")?)),
         "request_send" => answer(request_send_impl(app, text(args, "text")?)),
         "list_networks" => answer(networks_impl(app)),
         "switch_network" => answer(switch_network(app, &text(args, "name")?)),

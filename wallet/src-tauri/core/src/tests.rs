@@ -1329,3 +1329,29 @@ fn mining_for_a_pool_needs_no_node_and_counts_shares() {
     assert_eq!(mining_status_impl(&app).unwrap().phase, "peers");
     stop_mining_impl(&app).unwrap();
 }
+
+#[test]
+fn a_message_is_signed_by_one_wallet_and_checked_by_another() {
+    let scheme = "hybrid-ed25519-ml-dsa-65";
+    let (signer, checker) = (temp_app("message-signer"), temp_app("message-checker"));
+    let mine = create_wallet_impl(&signer, "Main".into(), PASSWORD.into(), scheme.into()).unwrap().address;
+
+    assert!(sign_message_impl(&signer, "I hold this address.".into(), "not the password".into()).unwrap_err().contains("Nothing was signed"));
+    assert!(sign_message_impl(&signer, "".into(), PASSWORD.into()).is_err());
+    let proof = sign_message_impl(&signer, "I hold this address.\n9 December 2026".into(), PASSWORD.into()).unwrap();
+
+    // Another wallet, locked and with no node, can still check it.
+    let check = verify_message_impl(&checker, proof.clone()).unwrap();
+    assert!(check.good && !check.checked_chain);
+    assert_eq!((check.address.as_str(), check.message.as_str()), (mine.as_str(), "I hold this address.\n9 December 2026"));
+
+    // A changed message, and text that is no signed message at all.
+    assert!(verify_message_impl(&checker, proof.replace("9 December", "8 December")).unwrap_err().contains("does not match"));
+    assert!(verify_message_impl(&checker, "hello".into()).unwrap_err().contains("not a signed message"));
+
+    // Somebody else's address under this wallet's signature shows nothing.
+    create_wallet_impl(&checker, "Main".into(), PASSWORD.into(), scheme.into()).unwrap();
+    let theirs = sign_message_impl(&checker, "x".into(), PASSWORD.into()).unwrap();
+    let their_address = serde_json::from_str::<serde_json::Value>(&theirs).unwrap()["address"].as_str().unwrap().to_string();
+    assert!(verify_message_impl(&checker, proof.replace(&mine, &their_address)).is_err());
+}

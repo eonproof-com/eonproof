@@ -61,7 +61,52 @@ pub enum Standing {
     OtherKey,
 }
 
+/// What a sound signature shows about who controls the account, once the
+/// chain has been asked (or could not be).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The chain says the account answers to the key that signed.
+    HoldsItNow,
+    /// The key is the address's own and the chain says the account never sent anything.
+    HoldsItUnused,
+    /// The key is the address's own; nobody asked the chain whether it was changed since.
+    HeldItAtFirst,
+    /// The chain says the account answers to another key now.
+    NoLongerHolds,
+    /// The key is not the address's own and nothing shows the account moved to it.
+    NotItsKey,
+}
+
+impl Verdict {
+    pub fn good(&self) -> bool {
+        matches!(self, Verdict::HoldsItNow | Verdict::HoldsItUnused | Verdict::HeldItAtFirst)
+    }
+}
+
 impl SignedMessage {
+    /// Reads a signed message from its text.
+    pub fn parse(text: &str) -> Result<SignedMessage, String> {
+        let signed: SignedMessage = serde_json::from_str(text.trim()).map_err(|_| "This is not a signed message. It starts with { and ends with }; paste all of it.".to_string())?;
+        if signed.format != FORMAT {
+            return Err(format!("This signed message is in a format this version does not know ({}).", signed.format));
+        }
+        Ok(signed)
+    }
+
+    /// Weighs a sound signature against what the chain says. `on_chain` is
+    /// `None` if nobody asked, `Some(None)` if the account has no key
+    /// registered, and otherwise the digest of the key it answers to.
+    pub fn judge(&self, standing: &Standing, on_chain: Option<Option<&str>>) -> Result<Verdict, String> {
+        let mine = self.public_key()?.digest().to_string();
+        Ok(match (standing, on_chain) {
+            (_, Some(Some(now))) if now == mine => Verdict::HoldsItNow,
+            (_, Some(Some(_))) => Verdict::NoLongerHolds,
+            (Standing::FirstKey, Some(None)) => Verdict::HoldsItUnused,
+            (Standing::FirstKey, None) => Verdict::HeldItAtFirst,
+            (Standing::OtherKey, _) => Verdict::NotItsKey,
+        })
+    }
+
     /// Signs `message` as the holder of `address`. `prefix` is how the network writes addresses.
     pub fn sign(key: &SecretKey, address: Address, prefix: &str, message: &str) -> Result<SignedMessage, String> {
         check_text(message)?;

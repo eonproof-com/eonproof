@@ -219,6 +219,8 @@ export const api = {
   sharedStatus: (name: string) => invoke<SharedStatus>("shared_status", { name }),
   sharedPrepare: (name: string, to: string, amount: string, memo: string) => invoke<SigningRequest>("shared_prepare", { name, to, amount, memo }),
   requestView: (text: string) => invoke<SigningRequest>("request_view", { text }),
+  signMessage: (message: string, password: string) => invoke<string>("sign_message", { message, password }),
+  verifyMessage: (text: string) => invoke<MessageCheck>("verify_message", { text }),
   requestSign: (text: string, password: string) => invoke<SigningRequest>("request_sign", { text, password }),
   requestSend: (text: string) => invoke<Sent>("request_send", { text }),
   openExplorer: (what: "address" | "tx" | "block", id: string) => invoke<void>("open_explorer", { what, id }),
@@ -298,4 +300,16 @@ export async function copyText(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** What checking a signed message found. */
+export interface MessageCheck {
+  address: string;
+  message: string;
+  scheme: string;
+  /** Whether the message shows that its signer holds the address. */
+  good: boolean;
+  /** Whether the chain was asked which key the address answers to now. */
+  checked_chain: boolean;
+  verdict: string;
 }

@@ -8,15 +8,17 @@ import { Receive } from "./views/Receive";
 import { Send } from "./views/Send";
 import { Mine, MiningNote } from "./views/Mine";
 import { SettingsView } from "./views/Settings";
+import { Messages } from "./views/Messages";
 import { Shared } from "./views/Shared";
 
-type Tab = "home" | "send" | "receive" | "shared" | "mine" | "settings";
+type Tab = "home" | "send" | "receive" | "shared" | "messages" | "mine" | "settings";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "home", label: "Balance" },
   { id: "send", label: "Send" },
   { id: "receive", label: "Receive" },
   { id: "shared", label: "Shared" },
+  { id: "messages", label: "Messages" },
   { id: "mine", label: "Mine" },
   { id: "settings", label: "Settings" },
 ];
@@ -163,6 +165,7 @@ export default function App() {
           {tab === "send" && <Send key={session.address} me={session.address} overview={overview} onSent={refresh} go={setTab} />}
           {tab === "receive" && <Receive session={session} />}
           {tab === "shared" && <Shared key={session.address} overview={overview} />}
+          {tab === "messages" && <Messages key={session.address} me={session.address} />}
           {tab === "mine" && <Mine overview={overview} />}
           {tab === "settings" && <SettingsView session={session} overview={overview} onChanged={refresh} />}
         </div>

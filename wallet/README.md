@@ -139,6 +139,17 @@ sets them up again from the keys. Moving an existing account to shared keys
 is done with the command-line tool for now; this screen will sign such a
 change if a holder is handed one.
 
+## Signed messages
+
+The Messages screen signs a piece of text with the account's key, to show
+that the address is yours without sending anything: for a proof of reserves,
+or to someone who asks "is this address really you?". Signing asks for the
+password. The result is a block of text to copy to whoever asked; they paste
+it into the same screen of their own wallet (or `eonproof verify-message`),
+which checks the signature and asks the network which key the address
+answers to now. A signed message is made under its own purpose and can
+never be turned into a payment. Shared accounts cannot sign messages yet.
+
 ## A payment that is waiting
 
 A payment is final only when a block includes it. Until then the balance

@@ -4,7 +4,7 @@ use eonproof::client::{self, CallError, Context, call, submit};
 use eonproof::explorer;
 use eonproof::networks;
 use eonproof::node::{self, NodeConfig, PeerAddr, unix_now};
-use eonproof::message::{SignedMessage, Standing};
+use eonproof::message::{SignedMessage, Verdict};
 use eonproof::offline::{self, Request};
 use eonproof::rpc::{self, format_coins, parse_coins};
 use eonproof::spec::ChainSpec;
@@ -807,12 +807,12 @@ fn cmd_verify_message(args: &Args) -> Result<(), String> {
         }
     };
     let mine = key.digest().to_string();
-    let verdict = match (&standing, &on_chain) {
-        (_, Some(Some(now))) if *now == mine => "the key that signed is the key this account answers to now (checked with the node)",
-        (_, Some(Some(_))) => return Err("the signature is sound, but this account now answers to a different key: whoever signed no longer controls it".into()),
-        (Standing::FirstKey, Some(None)) => "the key that signed is the one this address was made from; the account has never sent anything (checked with the node)",
-        (Standing::FirstKey, None) => "the key that signed is the one this address was made from. If the account has changed its key since, this no longer shows control: add --rpc to ask a node",
-        (Standing::OtherKey, _) => return Err("the signature is sound, but the key is not this address's own, and nothing shows the account was moved to it. Add --rpc to ask a node".into()),
+    let verdict = match signed.judge(&standing, on_chain.as_ref().map(|digest| digest.as_deref()))? {
+        Verdict::HoldsItNow => "the key that signed is the key this account answers to now (checked with the node)",
+        Verdict::NoLongerHolds => return Err("the signature is sound, but this account now answers to a different key: whoever signed no longer controls it".into()),
+        Verdict::HoldsItUnused => "the key that signed is the one this address was made from; the account has never sent anything (checked with the node)",
+        Verdict::HeldItAtFirst => "the key that signed is the one this address was made from. If the account has changed its key since, this no longer shows control: add --rpc to ask a node",
+        Verdict::NotItsKey => return Err("the signature is sound, but the key is not this address's own, and nothing shows the account was moved to it. Add --rpc to ask a node".into()),
     };
     println!("address   {}", signed.address);
     println!("message   {}", signed.message.replace('\n', "\n          "));

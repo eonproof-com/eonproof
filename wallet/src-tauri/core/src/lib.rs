@@ -19,10 +19,12 @@ mod arrivals;
 mod contacts;
 mod waiting;
 mod shared;
+mod messages;
 pub use arrivals::*;
 pub use contacts::*;
 pub use waiting::*;
 pub use shared::*;
+pub use messages::*;
 
 use eonproof::client::{self, CallError};
 use eonproof::networks;

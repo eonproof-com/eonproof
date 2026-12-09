@@ -99,6 +99,14 @@ mockIPC(async (command, args) => {
     case "request_view":
       if (!a.text.trim().startsWith("{")) throw "This is not a transaction to sign. Paste the whole text, from the first { to the last }.";
       return request(1, friend, "25", "rent");
+    case "sign_message":
+      if (a.password !== "demo") throw "That password does not open this wallet. Nothing was signed.";
+      return JSON.stringify({ format: "eonproof-signed-message-1", address_prefix: "tep", address: "tep5aa1d2b9e1f8fc01c6f1a1ada7af4ccb88dafa90172d840a06c6780ba03293daaf748512", message: a.message, key: "hybrid-ed25519-ml-dsa-65:" + "ab".repeat(120) + "…", signature: "cd".repeat(160) + "…" }, null, 2);
+    case "verify_message": {
+      if (!a.text.trim().startsWith("{")) throw "This is not a signed message. It starts with { and ends with }; paste all of it.";
+      const signed = JSON.parse(a.text) as { address: string; message: string };
+      return { address: signed.address, message: signed.message, scheme: "hybrid-ed25519-ml-dsa-65", good: true, checked_chain: true, verdict: "Signed by the key this address answers to now." };
+    }
     case "request_sign": {
       if (a.password !== "demo") throw "That password does not open this wallet. Nothing was signed.";
       const before = JSON.parse(a.text) as { signed: number; to: string; amount: string; memo: string };

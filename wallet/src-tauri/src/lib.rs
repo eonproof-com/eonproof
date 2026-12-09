@@ -163,6 +163,16 @@ fn request_view(app: State<'_, App>, text: String) -> Reply<RequestView> {
 }
 
 #[tauri::command(async)]
+fn sign_message(app: State<'_, App>, message: String, password: String) -> Reply<String> {
+    sign_message_impl(&app, message, password)
+}
+
+#[tauri::command(async)]
+fn verify_message(app: State<'_, App>, text: String) -> Reply<MessageCheck> {
+    verify_message_impl(&app, text)
+}
+
+#[tauri::command(async)]
 fn request_sign(app: State<'_, App>, text: String, password: String) -> Reply<RequestView> {
     request_sign_impl(&app, text, password)
 }
@@ -309,6 +319,8 @@ pub fn run() {
             shared_prepare,
             request_view,
             request_sign,
+            sign_message,
+            verify_message,
             request_send,
             open_explorer,
             mining_status,
