@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { Messages } from "./Messages";
 import {
   api,
   message,
@@ -30,6 +31,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
   const [moveTo, setMoveTo] = useState<NetworkChoice | null>(null);
   const [moving, setMoving] = useState(false);
   const [networkError, setNetworkError] = useState<string | null>(null);
+  const [messages, setMessages] = useState(false);
 
   const load = (s: Settings) => {
     setSettings(s);
@@ -84,6 +86,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
   };
 
   if (!settings) return null;
+  if (messages) return <Messages me={session.address} onBack={() => setMessages(false)} />;
 
   return (
     <div className="space-y-8">
@@ -98,6 +101,15 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
           </div>
           <KeyChange session={session} overview={overview} onChanged={onChanged} />
           <RecoveryPhrase session={session} />
+          <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
+            <div>
+              <p className="font-medium">Signed messages</p>
+              <p className="text-slate">Show that this address is yours without sending anything, or check someone else&apos;s claim.</p>
+            </div>
+            <Button variant="quiet" onClick={() => setMessages(true)}>
+              Open
+            </Button>
+          </div>
           <div className="border-t border-line pt-4">
             <p className="text-slate">Wallet files are kept in</p>
             <p className="selectable font-mono text-xs break-all">{folder}</p>

@@ -3,11 +3,14 @@ import { api, message as problemText, type MessageCheck } from "../api";
 import { AddressBlock, Alert, Button, Card, CopyButton, Field } from "../ui";
 
 /** Signing a message to show this address is yours, and checking someone else's. */
-export function Messages({ me }: { me: string }) {
+export function Messages({ me, onBack }: { me: string; onBack: () => void }) {
   return (
     <div className="space-y-10">
       <div>
-        <h1 className="font-display text-2xl font-bold">Signed messages</h1>
+        <Button variant="quiet" onClick={onBack}>
+          Back to settings
+        </Button>
+        <h1 className="mt-4 font-display text-2xl font-bold">Signed messages</h1>
         <p className="mt-1 text-slate">
           Show that an address is yours without sending anything, or check someone else&apos;s claim. A signed message moves no
           coins and can never be turned into a payment.

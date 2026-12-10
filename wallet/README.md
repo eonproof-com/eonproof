@@ -141,7 +141,7 @@ change if a holder is handed one.
 
 ## Signed messages
 
-The Messages screen signs a piece of text with the account's key, to show
+Signed messages, under Settings, sign a piece of text with the account's key, to show
 that the address is yours without sending anything: for a proof of reserves,
 or to someone who asks "is this address really you?". Signing asks for the
 password. The result is a block of text to copy to whoever asked; they paste
