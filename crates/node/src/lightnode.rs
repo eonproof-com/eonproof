@@ -284,7 +284,66 @@ impl Shared {
             "upgrade_height": self.params.upgrade_height,
             "expiry_height": self.params.expiry_height,
             "expiry_required": self.params.expiry_required,
+            "names_height": self.params.names_height,
+            "name_reserve_blocks": eonproof_core::names::COMMIT_MIN_AGE,
         }))
+    }
+
+    /// The registration of a name as the newest header commits to it, proved by whichever source will.
+    fn prove_name(&self, name: &str) -> Result<(u64, Option<eonproof_core::state::NameRecord>), Failure> {
+        let (height, tip) = {
+            let inner = self.lock()?;
+            (inner.chain.height(), inner.chain.tip_hash())
+        };
+        if height == 0 {
+            return Err(fail(503, "The wallet is still fetching block headers."));
+        }
+        for source in &self.sources {
+            let Ok((200, body)) = source.request("GET", &format!("/api/light/name/{name}?height={height}"), "") else { continue };
+            let Ok(value) = serde_json::from_str::<Value>(&body) else { continue };
+            let Some(account) = value["account_proof"].as_str().and_then(light::account_proof_from_hex) else { continue };
+            let Some(entry) = value["name_proof"].as_str().and_then(light::name_proof_from_hex) else { continue };
+            let inner = self.lock()?;
+            // Checked against the header held here, whatever header the source had in mind.
+            let Ok(found) = inner.chain.name(height, name, &account, &entry) else { continue };
+            if inner.chain.header(height).map(BlockHeader::hash) != Some(tip) {
+                continue; // the chain moved while we asked
+            }
+            return Ok((height, found));
+        }
+        Err(fail(503, "No node gave a valid proof of who holds this name."))
+    }
+
+    fn name(&self, name: &str) -> Result<Value, Failure> {
+        if !eonproof_core::names::valid_name(name) {
+            return Err(fail(400, "a name is 3 to 32 lowercase letters, digits and hyphens, with no hyphen first, last or doubled"));
+        }
+        let (height, found) = self.prove_name(name)?;
+        Ok(crate::rpc::name_json(&self.params, name, found.as_ref(), height))
+    }
+
+    /// The names an address holds. A source says which; each is then proved,
+    /// and one that is not this address's is left out. A source can hide a
+    /// name this way, but cannot invent one.
+    fn names(&self, text: &str) -> Result<Value, Failure> {
+        let addr = Address::parse(text).map_err(|_| fail(400, "invalid address"))?;
+        let mut names = Vec::new();
+        for source in &self.sources {
+            let Ok((200, body)) = source.request("GET", &format!("/api/address/{addr}"), "") else { continue };
+            let Ok(value) = serde_json::from_str::<Value>(&body) else { continue };
+            for claimed in value["names"].as_array().into_iter().flatten().filter_map(|n| n["name"].as_str()).take(50) {
+                if !eonproof_core::names::valid_name(claimed) {
+                    continue;
+                }
+                if let Ok((height, Some(record))) = self.prove_name(claimed) {
+                    if record.owner == addr {
+                        names.push(crate::rpc::name_json(&self.params, claimed, Some(&record), height));
+                    }
+                }
+            }
+            break;
+        }
+        Ok(json!({ "address": addr.to_string(), "names": names }))
     }
 
     /// The account as the newest header commits to it, proved by whichever source will.
@@ -426,6 +485,8 @@ impl Shared {
         let outcome = match (request.method.as_str(), segments.as_slice()) {
             ("GET", ["status"]) => self.status(),
             ("GET", ["account", addr]) => self.account(addr),
+            ("GET", ["name", name]) => self.name(name),
+            ("GET", ["names", addr]) => self.names(addr),
             ("GET", ["api", "address", addr]) => self.history(addr),
             ("POST", ["tx"]) => self.submit(&request.body),
             _ => Err(fail(404, "A wallet that keeps only headers does not answer this.")),

@@ -28,7 +28,8 @@ use eonproof_core::codec::{Reader, from_hex};
 use eonproof_core::hash::{Hash32, MerkleProof};
 use eonproof_core::params::{ChainParams, ParamsError};
 use eonproof_core::sig::Address;
-use eonproof_core::state::{AccountProof, ProvenAccount};
+use eonproof_core::names::{NameEntry, name_key, names_account};
+use eonproof_core::state::{AccountProof, NameProof, NameRecord, ProvenAccount};
 use eonproof_core::tx::Tx;
 
 /// Most headers a node gives in one answer.
@@ -133,6 +134,21 @@ impl LightChain {
         proof.verify(&header.state_root, addr).map_err(|_| LightError::BadProof)
     }
 
+    /// The registration of `name` in the state after the block at `height`, if
+    /// the two proofs prove it: `account` shows what the names account's leaf
+    /// carries under the header's state root, which is the root of the names,
+    /// and `entry` shows the name under that. `None` if nobody has registered it.
+    pub fn name(&self, height: u64, name: &str, account: &AccountProof, entry: &NameProof) -> Result<Option<NameRecord>, LightError> {
+        let holder = self.account(height, &names_account(), account)?;
+        // An account that carries no root: nothing has ever been registered.
+        let Some(names_root) = holder.key_digest else { return Ok(None) };
+        match entry.verify(&names_root, &name_key(name)).map_err(|_| LightError::BadProof)? {
+            Some(NameEntry::Name { name: found, owner, expires }) if found == name => Ok(Some(NameRecord { name: found, owner, expires })),
+            Some(NameEntry::Name { .. }) => Err(LightError::BadProof),
+            Some(NameEntry::Commitment { .. }) | None => Ok(None),
+        }
+    }
+
     /// True if `proof` proves that `tx`, signatures and all, is in the block at `height`.
     pub fn contains_tx(&self, height: u64, tx: &Tx, proof: &MerkleProof) -> Result<(), LightError> {
         let header = self.header(height).ok_or(LightError::NoHeader)?;
@@ -154,6 +170,10 @@ fn whole<T>(text: &str, decode: impl FnOnce(&mut Reader<'_>) -> Result<T, eonpro
 
 pub fn account_proof_from_hex(text: &str) -> Option<AccountProof> {
     whole(text, AccountProof::decode)
+}
+
+pub fn name_proof_from_hex(text: &str) -> Option<NameProof> {
+    whole(text, NameProof::decode)
 }
 
 pub fn merkle_proof_from_hex(text: &str) -> Option<MerkleProof> {

@@ -61,8 +61,7 @@ pub fn parse_coins(text: &str) -> Result<u64, String> {
 
 /// A name as interfaces report it. `height` is the tip's; what is said about
 /// the name is what holds for a transaction in the next block.
-pub(crate) fn name_json(client: &NodeClient, name: &str, record: Option<&NameRecord>, height: u64) -> Value {
-    let params = &client.params;
+pub(crate) fn name_json(params: &eonproof_core::params::ChainParams, name: &str, record: Option<&NameRecord>, height: u64) -> Value {
     let next = height + 1;
     // `held`: its owner's to use. `lapsed`: run out, but only renewable, not yet anyone's. `free`: anyone may register it.
     let state = match record {
@@ -229,7 +228,7 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                 return error(400, "a name is 3 to 32 lowercase letters, digits and hyphens, with no hyphen first, last or doubled".into());
             }
             match (client.names(NameQuery::Named(name.to_string())), client.status()) {
-                (Ok(found), Ok(status)) => (200, name_json(client, name, found.first(), status.height)),
+                (Ok(found), Ok(status)) => (200, name_json(&client.params, name, found.first(), status.height)),
                 (Err(e), _) | (_, Err(e)) => unavailable(e),
             }
         }
@@ -243,7 +242,7 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                     200,
                     json!({
                         "address": addr.to_string(),
-                        "names": found.iter().map(|record| name_json(client, &record.name, Some(record), status.height)).collect::<Vec<_>>(),
+                        "names": found.iter().map(|record| name_json(&client.params, &record.name, Some(record), status.height)).collect::<Vec<_>>(),
                     }),
                 ),
                 (Err(e), _) | (_, Err(e)) => unavailable(e),

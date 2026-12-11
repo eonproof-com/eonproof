@@ -290,6 +290,7 @@ impl Explorer {
             ["api", "search"] => self.api_search(query),
             ["api", "light", "headers"] => self.light_headers(query),
             ["api", "light", "account", addr] => self.light_account(addr, query),
+            ["api", "light", "name", name] => self.light_name(name, query),
             ["api", "light", "tx", id] => self.light_tx(id),
             ["api", "light", "history", addr] => self.light_history(addr),
             _ => Page::NotFound("unknown endpoint".into()),
@@ -623,6 +624,39 @@ impl Explorer {
         }
     }
 
+    /// What the state after a block holds for a name, with the two proofs a
+    /// wallet that keeps only headers needs: of the names account under the
+    /// header's state root, and of the name under the root that account carries.
+    fn light_name(&self, name: &str, query: &str) -> Page {
+        if !eonproof_core::names::valid_name(name) {
+            return Page::BadRequest("not a name that can be registered".into());
+        }
+        let height = match query_value(query, "height") {
+            None => None,
+            Some(text) => match text.parse::<u64>() {
+                Ok(height) => Some(height),
+                Err(_) => return Page::BadRequest("height must be a number".into()),
+            },
+        };
+        match self.client.name_proof(name.to_string(), height) {
+            Err(_) => Page::Unavailable,
+            Ok(None) => Page::NotFound("this node keeps names only for recent blocks; ask for a height nearer the tip".into()),
+            Ok(Some((header, account_proof, name_proof))) => {
+                let hex = |encode: &dyn Fn(&mut eonproof_core::codec::Writer)| {
+                    let mut w = eonproof_core::codec::Writer::new();
+                    encode(&mut w);
+                    to_hex(&w.finish())
+                };
+                Page::Json(json!({
+                    "height": header.height,
+                    "header": to_hex(&header.encode()),
+                    "account_proof": hex(&|w| account_proof.encode(w)),
+                    "name_proof": hex(&|w| name_proof.encode(w)),
+                }))
+            }
+        }
+    }
+
     fn light_tx(&self, id: &str) -> Page {
         let Ok(id) = Hash32::from_hex(id) else {
             return Page::BadRequest("expected a 64-digit transaction id".into());
@@ -736,7 +770,7 @@ impl Explorer {
     fn names_of(&self, addr: &Address) -> Result<Vec<Value>, String> {
         let height = self.client.status()?.height;
         let found = self.client.names(crate::node::NameQuery::OwnedBy(*addr))?;
-        Ok(found.iter().map(|record| crate::rpc::name_json(&self.client, &record.name, Some(record), height)).collect())
+        Ok(found.iter().map(|record| crate::rpc::name_json(&self.client.params, &record.name, Some(record), height)).collect())
     }
 
     /// Who holds a name and until when, or that it is free and what a year of it costs.
@@ -745,7 +779,7 @@ impl Explorer {
             return Page::BadRequest("a name is 3 to 32 lowercase letters, digits and hyphens, with no hyphen first, last or doubled".into());
         }
         match (self.client.names(crate::node::NameQuery::Named(name.to_string())), self.client.status()) {
-            (Ok(found), Ok(status)) => Page::Json(crate::rpc::name_json(&self.client, name, found.first(), status.height)),
+            (Ok(found), Ok(status)) => Page::Json(crate::rpc::name_json(&self.client.params, name, found.first(), status.height)),
             _ => Page::Unavailable,
         }
     }

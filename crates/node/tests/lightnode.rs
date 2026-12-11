@@ -232,3 +232,97 @@ fn it_moves_to_a_branch_with_more_work_and_to_no_other() {
     assert_eq!(status["peers"], 0, "a source offering a forbidden rewrite still counted as answering");
     light.stop();
 }
+
+/// Passes requests on to a real node, but says every address holds the name
+/// `glibx`, and, if told to, alters the proofs about names.
+struct NameLiar {
+    node: PlainHttp,
+    alter_proofs: AtomicBool,
+}
+
+impl Source for NameLiar {
+    fn request(&self, method: &str, path: &str, body: &str) -> Result<(u16, String), String> {
+        let (status, answer) = self.node.request(method, path, body)?;
+        if status != 200 {
+            return Ok((status, answer));
+        }
+        let mut value: Value = serde_json::from_str(&answer).unwrap();
+        if path.starts_with("/api/address/") {
+            value["names"] = json!([{ "name": "glibx" }]);
+        }
+        if path.starts_with("/api/light/name/") && self.alter_proofs.load(Ordering::SeqCst) {
+            // The end of the proof is the block the name runs out at.
+            let proof = value["name_proof"].as_str().unwrap().to_string();
+            let flipped = if proof.ends_with('0') { "1" } else { "0" };
+            value["name_proof"] = json!(format!("{}{flipped}", &proof[..proof.len() - 1]));
+        }
+        Ok((200, value.to_string()))
+    }
+}
+
+#[test]
+fn a_wallet_with_only_headers_registers_a_name_and_believes_only_what_is_proved() {
+    use eonproof_core::names::{COMMIT_MIN_AGE, NameAction, commitment};
+    let key = SecretKey::generate(Scheme::MlDsa65).unwrap();
+    let alice = Wallet { address: key.public_key().unwrap().address(), key };
+    let bob = Address([0x22; 32]);
+    let mut params = ChainParams::dev(unix_now() - 1_000_000);
+    params.chain_id = 626263;
+    params.initial_difficulty = 64;
+    params.min_difficulty = 64;
+    params.alloc = vec![(alice.address, 100 * COIN)];
+    let mut config = NodeConfig::new(params.clone());
+    config.listen = None;
+    config.mine_to = Some(Address([0x11; 32]));
+    let full = node::start(config).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (public, _) = explorer::serve("127.0.0.1:0".parse().unwrap(), full.client(), "light-names".into(), stop.clone()).unwrap();
+    let source = Arc::new(NameLiar { node: PlainHttp(public), alter_proofs: AtomicBool::new(false) });
+    let light = lightnode::start(LightConfig { params: params.clone(), network: "light-names".into(), sources: vec![source.clone()], data_dir: None, poll: Duration::from_millis(100) }).unwrap();
+    let rpc = light.local;
+    wait_for("the headers to arrive", || light.height() >= 3);
+
+    let status = client::call(rpc, "GET", "/status", "").unwrap();
+    assert_eq!((status["names_height"].as_u64(), status["name_reserve_blocks"].as_u64()), (Some(0), Some(COMMIT_MIN_AGE)));
+    let genesis = status["genesis"].as_str().unwrap().to_string();
+    // Nothing registered yet: proved free, and priced.
+    let free = client::call(rpc, "GET", "/name/glibx", "").unwrap();
+    assert_eq!((free["state"].as_str(), free["owner"].as_str(), free["names_open"].as_bool()), (Some("free"), None, Some(true)));
+    assert_eq!(free["price_per_year"].as_u64(), Some(params.initial_subsidy / 10));
+    assert!(client::call(rpc, "GET", "/name/Glibx", "").is_err());
+
+    // Register through it, as a wallet does: reserve, wait, register.
+    let send = |action: NameAction| {
+        let ctx = client::fetch_context(rpc, &alice, Some((&genesis, 626263))).unwrap();
+        let tx = client::choose_fee(&ctx, COIN, None, |fee| ctx.name(&alice.key, alice.address, fee, action.clone()).map_err(|e| e.to_string())).unwrap();
+        client::submit(rpc, &tx).unwrap()
+    };
+    let nonce = || client::call(rpc, "GET", &format!("/account/{}", alice.address), "").ok().and_then(|a| a["nonce"].as_u64());
+    let salt = [9u8; 32];
+    send(NameAction::Commit { commitment: commitment("glibx", &alice.address, &salt) });
+    wait_for("the reservation to be in a block", || nonce() == Some(1));
+    let seen = light.height();
+    wait_for("the reservation to be deep enough", || light.height() + 1 >= seen + COMMIT_MIN_AGE);
+    send(NameAction::Register { name: "glibx".into(), salt });
+    wait_for("the name to be registered and proved", || client::call(rpc, "GET", "/name/glibx", "").is_ok_and(|n| n["state"] == "held"));
+
+    let held = client::call(rpc, "GET", "/name/glibx", "").unwrap();
+    assert_eq!(held["owner"].as_str(), Some(alice.address.to_string().as_str()));
+    assert!(held["expires_height"].as_u64().unwrap() > light.height());
+    let paid = client::call(rpc, "GET", &format!("/account/{}", alice.address), "").unwrap()["balance"].as_u64().unwrap();
+    assert!(paid < 100 * COIN - params.initial_subsidy / 10 && paid > 100 * COIN - params.initial_subsidy / 10 - COIN);
+
+    // The source says everyone holds it. Only the address the proof names is believed.
+    let names = |who: Address| client::call(rpc, "GET", &format!("/names/{who}"), "").unwrap()["names"].as_array().unwrap().clone();
+    assert_eq!(names(alice.address).iter().map(|n| n["name"].as_str().unwrap()).collect::<Vec<_>>(), ["glibx"]);
+    assert!(names(bob).is_empty());
+
+    // With its proofs altered, nothing about the name is believed at all.
+    source.alter_proofs.store(true, Ordering::SeqCst);
+    assert!(client::call(rpc, "GET", "/name/glibx", "").is_err());
+    assert!(names(alice.address).is_empty());
+
+    light.stop();
+    stop.store(true, Ordering::SeqCst);
+    full.stop();
+}
