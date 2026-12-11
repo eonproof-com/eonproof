@@ -279,6 +279,8 @@ fn describe(app: &App, request: &Request, mine: &[String]) -> Reply<RequestView>
             let waiting = self::holders(new_key, mine, &proved).iter().any(|h| h.mine && !h.signed);
             ("key_change", None, None, None, Some(new_key.describe()), wanted.saturating_sub(proved.len()), waiting)
         }
+        // Not something this wallet prepares for a shared account; shown for what it is if one arrives.
+        TxAction::Name(action) => ("name", action.to().map(|to| to.to_string()), None, Some(action.describe()), None, 0, false),
     };
     let address = body.from.to_string();
     let from_name = load(app)?.into_iter().find(|saved| key_of(saved.threshold, &saved.keys).is_ok_and(|k| k.address().to_string() == address)).map(|saved| saved.name);

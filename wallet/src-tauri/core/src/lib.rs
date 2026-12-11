@@ -1639,7 +1639,7 @@ pub fn build_payment(app: &App, to: &str, amount: &str, memo: &str) -> Reply<(Tx
 pub fn quote_of(tx: &Tx, ctx: &client::Context) -> Quote {
     let (to, amount, memo) = match &tx.body.action {
         eonproof_core::tx::TxAction::Transfer { to, amount, memo } => (to.to_string(), *amount, String::from_utf8_lossy(memo).into_owned()),
-        eonproof_core::tx::TxAction::RotateKey { .. } => (String::new(), 0, String::new()),
+        eonproof_core::tx::TxAction::RotateKey { .. } | eonproof_core::tx::TxAction::Name(_) => (String::new(), 0, String::new()),
     };
     let total = amount.saturating_add(tx.body.fee);
     Quote {

@@ -216,7 +216,7 @@ fn build(app: &App, inner: &mut Inner, id: &str, cancel: bool, fee: &str) -> Rep
     let tx = sign(fee)?;
     let (to, amount, memo) = match &tx.body.action {
         TxAction::Transfer { to, amount, memo } => (to.to_string(), format_coins(*amount), String::from_utf8_lossy(memo).into_owned()),
-        TxAction::RotateKey { .. } => (String::new(), String::new(), String::new()),
+        TxAction::RotateKey { .. } | TxAction::Name(_) => (String::new(), String::new(), String::new()),
     };
     let quote = ReplaceQuote {
         id: note.id.clone(),
