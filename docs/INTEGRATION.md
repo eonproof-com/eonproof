@@ -233,6 +233,18 @@ else. A signed message is made under its own purpose and can never be
 turned into a payment. It works for accounts with one key; an account
 needing several keys cannot sign a message yet.
 
+## Checking a signed message
+
+`eonproof sign-message` and the wallet's Signed messages screen produce a
+block of JSON that shows its signer holds an address. To check one, send it
+as the body of `POST /api/verify-message` on the explorer interface. The
+answer has `good` (whether it shows control of the address), `verdict`
+(`holds_it_now`, `holds_it_unused`, `no_longer_holds` or `not_its_key`), a
+one-line `summary`, the `address`, the `message`, the `scheme` and, when
+good, the `names` the address holds. A signature that does not match is
+answered with 422. The explorer's Messages page does the same for a message
+pasted into the browser.
+
 ## Timestamping a document
 
 A payment whose memo is `stamp:` followed by a file's SHA-256 fingerprint

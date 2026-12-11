@@ -3,7 +3,8 @@
 //! It is a separate listener from the wallet interface (`rpc`), because the two
 //! have opposite audiences: the wallet interface accepts transactions and must
 //! stay private, while the explorer only shows public chain data and is meant
-//! to be opened in a browser. It accepts nothing but `GET`, never changes node
+//! to be opened in a browser. Apart from a light wallet's transaction and a
+//! signed message to check, it accepts nothing but `GET`, never changes node
 //! state, and its pages contain no scripts.
 //!
 //! ```text
@@ -24,6 +25,7 @@
 //! GET /api/tx/<id>                   a confirmed transaction
 //! GET /api/address/<address>         balance, key scheme, recent transactions
 //! GET /api/search?q=...              {"type": "block"|"tx"|"address", "value": ...}
+//! POST /api/verify-message           checks a signed message given as the body
 //! ```
 //!
 //! Amounts are given as decimal strings (`*_coins`), because base units can
@@ -35,6 +37,7 @@
 //! and checks that they still say what the index claimed, so a reorganisation
 //! can make an entry disappear but cannot make a page show stale data.
 
+use crate::message::{SignedMessage, Verdict};
 use crate::node::{BlockRef, NodeClient, SubmitError, unix_now};
 use crate::rpc::{Handler, HttpRequest, Reply, format_coins, serve_http};
 use eonproof_core::block::Block;
@@ -252,6 +255,7 @@ impl Explorer {
         let page = match request {
             Err(status) => return self.render(status, "Bad request", &notice("The request could not be read.")),
             Ok(r) if r.method == "POST" && r.path == "/api/light/submit" => return self.light_submit(&r.body),
+            Ok(r) if r.method == "POST" && r.path == "/api/verify-message" => return self.verify_message(&r.body),
             Ok(r) if r.method != "GET" => {
                 return self.render(405, "Not allowed", &notice("The explorer is read-only."));
             }
@@ -738,13 +742,7 @@ impl Explorer {
             reply
         };
         let error = |status: u16, message: &str| answer(status, json!({ "error": message }));
-        let allowed = self.submissions.lock().is_ok_and(|mut bucket| {
-            let (tokens, since) = *bucket;
-            let tokens = (tokens + since.elapsed().as_secs_f64() * SUBMIT_PER_SECOND).min(SUBMIT_BURST);
-            *bucket = (if tokens >= 1.0 { tokens - 1.0 } else { tokens }, Instant::now());
-            tokens >= 1.0
-        });
-        if !allowed {
+        if !self.may_check_a_signature() {
             return error(429, "too many transactions are being submitted; try again in a moment");
         }
         let Some(bytes) = std::str::from_utf8(body).ok().and_then(|text| eonproof_core::codec::from_hex(text.trim()).ok()) else {
@@ -758,6 +756,70 @@ impl Explorer {
             Err(SubmitError::Rejected(e)) => error(422, &e),
             Err(SubmitError::NoAnswer(_)) => error(503, "the node did not answer"),
         }
+    }
+
+    /// Takes one from the allowance for work that checks a signature.
+    fn may_check_a_signature(&self) -> bool {
+        self.submissions.lock().is_ok_and(|mut bucket| {
+            let (tokens, since) = *bucket;
+            let tokens = (tokens + since.elapsed().as_secs_f64() * SUBMIT_PER_SECOND).min(SUBMIT_BURST);
+            *bucket = (if tokens >= 1.0 { tokens - 1.0 } else { tokens }, Instant::now());
+            tokens >= 1.0
+        })
+    }
+
+    /// Checks a signed message (see `message`) and says how it stands with
+    /// the account it speaks for: the signature, then which key the chain
+    /// says the account answers to now, then the names the account holds.
+    /// Nothing is kept, and the node's state does not change.
+    fn verify_message(&self, body: &[u8]) -> Reply {
+        let answer = |status: u16, value: Value| {
+            let mut reply = Reply::json(status, &value);
+            reply.extra_headers = "X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n".to_string();
+            reply
+        };
+        let error = |status: u16, message: &str| answer(status, json!({ "error": message }));
+        if !self.may_check_a_signature() {
+            return error(429, "too many signatures are being checked; try again in a moment");
+        }
+        let signed = match std::str::from_utf8(body).map_err(|_| "the body must be a signed message".to_string()).and_then(SignedMessage::parse) {
+            Ok(signed) => signed,
+            Err(e) => return error(400, &e),
+        };
+        if signed.address_prefix != eonproof_core::sig::address_prefix() {
+            return error(400, "This message was signed for an address on a different Eonproof network.");
+        }
+        let Ok(standing) = signed.verify() else {
+            return error(422, "The signature does not match. The message, the address or the signature was changed, or it was never signed by this address.");
+        };
+        let (Ok(addr), Ok(key)) = (signed.signer(), signed.public_key()) else {
+            return error(400, "This is not a signed message.");
+        };
+        let Ok(info) = self.client.account(addr) else { return error(503, "the node did not answer") };
+        let on_chain = info.key_digest.map(|digest| digest.to_string());
+        let Ok(verdict) = signed.judge(&standing, Some(on_chain.as_deref())) else {
+            return error(400, "This is not a signed message.");
+        };
+        let (code, words) = match verdict {
+            Verdict::HoldsItNow => ("holds_it_now", "Signed by the key this address answers to now."),
+            Verdict::HoldsItUnused | Verdict::HeldItAtFirst => ("holds_it_unused", "Signed by this address's own key. The address has never sent a payment."),
+            // A key that was never this address's own and is not its key now: a stranger's.
+            Verdict::NoLongerHolds if standing == crate::message::Standing::OtherKey => ("not_its_key", "The signature is sound, but it was not made with the key this address answers to. Whoever signed does not control it."),
+            Verdict::NoLongerHolds => ("no_longer_holds", "The signature is sound, but this address now answers to a different key. Whoever signed no longer controls it."),
+            Verdict::NotItsKey => ("not_its_key", "The signature is sound, but it was not made with this address's key, and nothing shows the address was moved to it."),
+        };
+        answer(
+            200,
+            json!({
+                "good": verdict.good(),
+                "verdict": code,
+                "summary": words,
+                "address": addr.to_string(),
+                "message": signed.message,
+                "scheme": key.scheme().name(),
+                "names": if verdict.good() { self.names_of(&addr).unwrap_or_default() } else { Vec::new() },
+            }),
+        )
     }
 
     fn api_address(&self, text: &str) -> Page {

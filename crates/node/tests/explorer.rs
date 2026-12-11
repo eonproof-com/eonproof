@@ -1,6 +1,7 @@
 //! The block explorer, exercised over real HTTP against a mining node.
 
 use eonproof::explorer;
+use eonproof::message::SignedMessage;
 use eonproof::node::{self, NodeConfig, unix_now};
 use eonproof_core::params::{COIN, ChainParams};
 use eonproof_core::sig::{Address, Scheme, SecretKey};
@@ -21,6 +22,17 @@ fn request(addr: SocketAddr, method: &str, path: &str) -> (u16, String, String) 
     let (head, body) = reply.split_once("\r\n\r\n").unwrap();
     let status = head.split(' ').nth(1).unwrap().parse().unwrap();
     (status, head.to_string(), body.to_string())
+}
+
+/// Sends a body and returns (status, the reply as JSON).
+fn post(addr: SocketAddr, path: &str, body: &str) -> (u16, serde_json::Value) {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(stream, "POST {path} HTTP/1.1\r\nHost: explorer.example\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    (head.split(' ').nth(1).unwrap().parse().unwrap(), serde_json::from_str(body).unwrap())
 }
 
 fn get(addr: SocketAddr, path: &str) -> (u16, String, String) {
@@ -168,6 +180,32 @@ fn explorer_shows_blocks_transactions_and_addresses() {
         assert!(v["error"].is_string());
     }
     assert_eq!(request(addr, "POST", "/api/status").0, 405);
+
+    // A signed message: the signature is checked, then the chain is asked which key the account answers to.
+    let text = |signed: &SignedMessage| serde_json::to_string(signed).unwrap();
+    let prefix = eonproof_core::sig::address_prefix();
+    let good = SignedMessage::sign(&alice, alice_addr, &prefix, "I hold this address.").unwrap();
+    let (status, v) = post(addr, "/api/verify-message", &text(&good));
+    assert_eq!((status, v["good"].as_bool(), v["verdict"].as_str()), (200, Some(true), Some("holds_it_now")), "{v}");
+    assert_eq!((v["address"].as_str(), v["message"].as_str()), (Some(&*alice_addr.to_string()), Some("I hold this address.")));
+    // An address that never sent anything still answers to its own key.
+    let carol = SecretKey::generate(Scheme::MlDsa87).unwrap();
+    let carol_addr = carol.public_key().unwrap().address();
+    let (_, v) = post(addr, "/api/verify-message", &text(&SignedMessage::sign(&carol, carol_addr, &prefix, "new here").unwrap()));
+    assert_eq!((v["good"].as_bool(), v["verdict"].as_str()), (Some(true), Some("holds_it_unused")));
+    // Someone else's key signing for alice's address shows nothing.
+    let (_, v) = post(addr, "/api/verify-message", &text(&SignedMessage::sign(&carol, alice_addr, &prefix, "I am alice").unwrap()));
+    assert_eq!((v["good"].as_bool(), v["verdict"].as_str()), (Some(false), Some("not_its_key")));
+    // A changed message, another network's address, or anything else is refused.
+    let mut changed = good.clone();
+    changed.message.push('!');
+    assert_eq!(post(addr, "/api/verify-message", &text(&changed)).0, 422);
+    let mut elsewhere = good.clone();
+    elsewhere.address_prefix = format!("x{prefix}");
+    elsewhere.address = format!("x{}", good.address);
+    assert_eq!(post(addr, "/api/verify-message", &text(&elsewhere)).0, 400);
+    let (status, v) = post(addr, "/api/verify-message", "hello");
+    assert!(status == 400 && v["error"].is_string());
 
     assert_eq!(request(addr, "POST", "/").0, 405);
     assert_eq!(request(addr, "DELETE", "/block/1").0, 405);
