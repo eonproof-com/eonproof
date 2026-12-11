@@ -326,7 +326,8 @@ export type NameView = {
 
 export type Names = {
   names: NameView[];
-  registering: { name: string; step: "reserved" | "registering"; blocks_left: number } | null;
+  /** Registrations under way, in the order they were started. */
+  registering: { name: string; step: "reserved" | "registering"; blocks_left: number }[];
   note: string | null;
   open: boolean;
   opens_at: number | null;

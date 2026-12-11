@@ -21,13 +21,14 @@ export function Names({ me, onBack }: { me: string; onBack: () => void }) {
   useEffect(() => {
     refresh();
   }, [refresh]);
-  // A registration under way moves on each time the wallet looks.
-  const registering = state?.registering ?? null;
+  // Registrations under way move on each time the wallet looks.
+  const registering = state?.registering ?? [];
+  const underWay = registering.length > 0;
   useEffect(() => {
-    if (!registering) return;
+    if (!underWay) return;
     const timer = setInterval(refresh, 5000);
     return () => clearInterval(timer);
-  }, [registering, refresh]);
+  }, [underWay, refresh]);
 
   return (
     <div className="space-y-10">
@@ -49,19 +50,27 @@ export function Names({ me, onBack }: { me: string; onBack: () => void }) {
         </Alert>
       )}
       {state?.note && <Alert tone="caution">{state.note}</Alert>}
-      {registering && (
-        <Card className="space-y-2 p-6">
-          <h2 className="font-display text-lg font-bold">Registering {registering.name}</h2>
+      {underWay && (
+        <Card className="space-y-3 p-6">
+          <h2 className="font-display text-lg font-bold">Being registered</h2>
+          <ul className="divide-y divide-line text-sm">
+            {registering.map((one) => (
+              <li key={one.name} className="flex flex-wrap items-baseline justify-between gap-3 py-2">
+                <span className="font-mono font-semibold">{one.name}</span>
+                <span className="text-slate">
+                  {one.step === "reserved"
+                    ? one.blocks_left > 0
+                      ? `Reserved. Registered in about ${one.blocks_left} more block${one.blocks_left === 1 ? "" : "s"}.`
+                      : "Reserved. Registering it now."
+                    : "Registration sent, waiting for a block."}
+                </span>
+              </li>
+            ))}
+          </ul>
           <p className="text-sm text-slate">
-            {registering.step === "reserved"
-              ? registering.blocks_left > 0
-                ? `Reserved, without showing the name to anyone. It is registered in about ${registering.blocks_left} more block${registering.blocks_left === 1 ? "" : "s"}, so that nobody can take it on seeing it.`
-                : "Reserved. Registering it now."
-              : "The registration is sent and waiting for a block."}
-          </p>
-          <p className="text-sm text-slate">
-            Keep the wallet open. If you close it, open it and come back here within a day to finish; otherwise only the small
-            fee is lost.
+            A name is first reserved without showing it to anyone, then registered a few blocks later, so that nobody can take
+            it on seeing it. Keep the wallet open. If you close it, open it and come back here within a day to finish; otherwise
+            only the small fee is lost.
           </p>
         </Card>
       )}
@@ -73,7 +82,7 @@ export function Names({ me, onBack }: { me: string; onBack: () => void }) {
           ))}
         </section>
       )}
-      {state?.open && !registering && <Register onStarted={setState} />}
+      {state?.open && <Register onStarted={setState} />}
     </div>
   );
 }
@@ -105,6 +114,8 @@ function Register({ onStarted }: { onStarted: (state: NamesState) => void }) {
     setProblem(null);
     try {
       onStarted(await api.registerName(found.name, found.price));
+      setText("");
+      setFound(null);
     } catch (e) {
       setProblem(problemText(e));
     } finally {

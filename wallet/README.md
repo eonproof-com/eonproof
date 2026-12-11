@@ -150,7 +150,8 @@ says so.
 Names, under Settings, registers one for the open account. The wallet first
 reserves the name without showing it, then registers it a few blocks later,
 so nobody who sees the request can take the name first; the page follows
-this through, and picks it up again if the wallet was closed in between. A
+this through, and picks it up again if the wallet was closed in between.
+Several names can be on their way at once. A
 name lasts a year and costs a price that follows the block reward and is
 destroyed. The same page adds a year to a name or hands it to another
 address, which asks for the password.

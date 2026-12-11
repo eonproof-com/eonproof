@@ -55,8 +55,9 @@ pub struct Registering {
 #[derive(Serialize, Clone, Debug)]
 pub struct Names {
     pub names: Vec<NameView>,
-    pub registering: Option<Registering>,
-    /// How a registration that is no longer under way ended, if it did not end with the name.
+    /// Registrations under way, in the order they were started.
+    pub registering: Vec<Registering>,
+    /// How registrations that are no longer under way ended, if not with the name.
     pub note: Option<String>,
     /// Whether this network registers names yet, and from which block if it will.
     pub open: bool,
@@ -75,18 +76,26 @@ fn file(app: &App) -> PathBuf {
     app.dir.join("name-registration.json")
 }
 
-fn load(app: &App) -> Option<Pending> {
-    serde_json::from_str(&std::fs::read_to_string(file(app)).ok()?).ok()
+/// Every registration under way, of any account and network. A file from a
+/// version that kept one at a time is read as a list of one.
+fn load(app: &App) -> Vec<Pending> {
+    let Ok(text) = std::fs::read_to_string(file(app)) else { return Vec::new() };
+    serde_json::from_str::<Vec<Pending>>(&text).ok().or_else(|| serde_json::from_str::<Pending>(&text).ok().map(|one| vec![one])).unwrap_or_default()
 }
 
-fn store(app: &App, pending: &Pending) -> Reply<()> {
+fn store(app: &App, pending: &[Pending]) -> Reply<()> {
+    if pending.is_empty() {
+        let _ = std::fs::remove_file(file(app));
+        return Ok(());
+    }
     let text = serde_json::to_string_pretty(pending).map_err(|e| e.to_string())?;
     let tmp = app.dir.join("name-registration.json.tmp");
     std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, file(app))).map_err(|e| format!("The registration could not be saved, so it was not started: {e}"))
 }
 
-fn clear(app: &App) {
-    let _ = std::fs::remove_file(file(app));
+/// Whether a saved registration is the open account's on this network.
+fn ours(pending: &Pending, genesis: Option<&str>, me: &Address) -> bool {
+    genesis == Some(pending.genesis.as_str()) && pending.address == me.stored()
 }
 
 fn typed_name(text: &str) -> Reply<String> {
@@ -176,64 +185,96 @@ fn send(app: &App, inner: &mut Inner, action: NameAction, price: u64) -> Reply<(
     Ok((ctx.next_nonce, ctx.genesis, sent))
 }
 
-/// Moves a registration under way one step on, if it is time, and says where it stands.
-fn progress(app: &App, inner: &mut Inner, node: SocketAddr, status: &Value) -> (Option<Registering>, Option<String>) {
-    let Some(mut pending) = load(app) else { return (None, None) };
-    let Ok(me) = inner.unlocked().map(|unlocked| unlocked.address) else { return (None, None) };
-    if status["genesis"].as_str() != Some(pending.genesis.as_str()) || pending.address != me.stored() {
-        return (None, None); // another account's, or another network's: left for when that one is open
-    }
-    let waiting = |step: &str, blocks_left: u64| (Some(Registering { name: pending.name.clone(), step: step.to_string(), blocks_left }), None);
-    let (Some(height), Ok(account), Ok(found)) = (status["height"].as_u64(), client::call(node, "GET", &format!("/account/{me}"), ""), find(node, &pending.name)) else {
-        return waiting("reserved", COMMIT_MIN_AGE);
+/// Where one registration stands after a look: still under way (kept), or over.
+enum Step {
+    Waiting(Pending, Registering, Option<String>),
+    Over(Option<String>),
+}
+
+/// Moves one registration a step on, if it is time, and says where it stands.
+fn step(app: &App, inner: &mut Inner, node: SocketAddr, status: &Value, me: &Address, nonce: Option<u64>, mut pending: Pending) -> Step {
+    let shown = |pending: &Pending, step: &str, blocks_left: u64| Registering { name: pending.name.clone(), step: step.to_string(), blocks_left };
+    let (Some(height), Some(nonce), Ok(found)) = (status["height"].as_u64(), nonce, find(node, &pending.name)) else {
+        let now = shown(&pending, "reserved", COMMIT_MIN_AGE);
+        return Step::Waiting(pending, now, None);
     };
-    let nonce = account["nonce"].as_u64().unwrap_or(0);
-    let state = view(&found, &me);
+    let state = view(&found, me);
     if state.mine {
-        clear(app);
-        return (None, None);
+        return Step::Over(None);
     }
-    let gave_up = |why: String| {
-        clear(app);
-        (None, Some(why))
-    };
     if state.state != "free" {
-        return gave_up(format!("Someone else registered {} first. What was paid was only the small fee for reserving it.", pending.name));
+        return Step::Over(Some(format!("Someone else registered {} first. What was paid was only the small fee for reserving it.", pending.name)));
     }
     let day = 86_400 / status["block_time_secs"].as_u64().unwrap_or(120).max(1);
     if height > pending.seen_at.unwrap_or(pending.started_at).saturating_add(day) {
-        return gave_up(format!("Registering {} took longer than a day, so its reservation ran out. Start again; only the small fee was spent.", pending.name));
+        return Step::Over(Some(format!("Registering {} took longer than a day, so its reservation ran out. Start again; only the small fee was spent.", pending.name)));
     }
     if let Some(sent_as) = pending.registered_nonce {
         if nonce > sent_as {
             // Its number has been used and the name is not ours: the registration did not go through as sent.
-            return gave_up(format!("The registration of {} did not go through. Start again; only small fees were spent.", pending.name));
+            return Step::Over(Some(format!("The registration of {} did not go through. Start again; only small fees were spent.", pending.name)));
         }
-        return waiting("registering", 1);
+        let now = shown(&pending, "registering", 1);
+        return Step::Waiting(pending, now, None);
     }
     if pending.seen_at.is_none() && nonce > pending.reserved_nonce {
         pending.seen_at = Some(height);
-        let _ = store(app, &pending);
     }
-    let Some(seen_at) = pending.seen_at else { return waiting("reserved", COMMIT_MIN_AGE) };
+    let Some(seen_at) = pending.seen_at else {
+        let now = shown(&pending, "reserved", COMMIT_MIN_AGE);
+        return Step::Waiting(pending, now, None);
+    };
     // The registration goes in the block after the tip, which must be deep enough over the reservation.
     let ready_at = seen_at + COMMIT_MIN_AGE;
     if height + 1 < ready_at {
-        return waiting("reserved", ready_at - (height + 1));
+        let now = shown(&pending, "reserved", ready_at - (height + 1));
+        return Step::Waiting(pending, now, None);
     }
     let Some(salt) = eonproof_core::codec::from_hex(&pending.salt).ok().and_then(|bytes| <[u8; 32]>::try_from(bytes).ok()) else {
-        return gave_up(format!("The saved registration of {} could not be read. Start again.", pending.name));
+        return Step::Over(Some(format!("The saved registration of {} could not be read. Start again.", pending.name)));
     };
     let price = found["price_per_year"].as_u64().unwrap_or(u64::MAX);
     match send(app, inner, NameAction::Register { name: pending.name.clone(), salt }, price) {
         Ok((sent_as, _, _)) => {
             pending.registered_nonce = Some(sent_as);
-            let _ = store(app, &pending);
-            waiting("registering", 1)
+            let now = shown(&pending, "registering", 1);
+            Step::Waiting(pending, now, None)
         }
         // Not sent: say why, and try again on the next look while the reservation lasts.
-        Err(why) => (Some(Registering { name: pending.name.clone(), step: "reserved".into(), blocks_left: 0 }), Some(why)),
+        Err(why) => {
+            let now = shown(&pending, "reserved", 0);
+            let why = format!("{}: {why}", pending.name);
+            Step::Waiting(pending, now, Some(why))
+        }
     }
+}
+
+/// Moves every registration of the open account one step on, if it is time, and says where each stands.
+fn progress(app: &App, inner: &mut Inner, node: SocketAddr, status: &Value) -> (Vec<Registering>, Option<String>) {
+    let Ok(me) = inner.unlocked().map(|unlocked| unlocked.address) else { return (Vec::new(), None) };
+    let all = load(app);
+    if all.is_empty() {
+        return (Vec::new(), None);
+    }
+    let nonce = client::call(node, "GET", &format!("/account/{me}"), "").ok().map(|account| account["nonce"].as_u64().unwrap_or(0));
+    let (mut kept, mut under_way, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+    for pending in all {
+        // Another account's, or another network's: left for when that one is open.
+        if !ours(&pending, status["genesis"].as_str(), &me) {
+            kept.push(pending);
+            continue;
+        }
+        match step(app, inner, node, status, &me, nonce, pending) {
+            Step::Waiting(pending, now, note) => {
+                kept.push(pending);
+                under_way.push(now);
+                notes.extend(note);
+            }
+            Step::Over(note) => notes.extend(note),
+        }
+    }
+    let _ = store(app, &kept);
+    (under_way, (!notes.is_empty()).then(|| notes.join(" ")))
 }
 
 /// The names the open account holds, and any registration under way, which
@@ -245,7 +286,7 @@ pub fn names_impl(app: &App) -> Reply<Names> {
     let status = client::call(node, "GET", "/status", "")?;
     let opens_at = status["names_height"].as_u64();
     let open = opens_at.is_some_and(|from| status["height"].as_u64().unwrap_or(0) + 1 >= from);
-    let (registering, note) = if open { progress(app, &mut inner, node, &status) } else { (None, None) };
+    let (registering, note) = if open { progress(app, &mut inner, node, &status) } else { (Vec::new(), None) };
     drop(inner);
     let held = client::call(node, "GET", &format!("/names/{me}"), "").ok();
     let names = held.iter().flat_map(|held| held["names"].as_array().into_iter().flatten()).map(|found| view(found, &me)).collect();
@@ -263,8 +304,10 @@ pub fn register_name_impl(app: &App, name: String, price: String) -> Reply<Names
     if !status["names_height"].as_u64().is_some_and(|from| status["height"].as_u64().unwrap_or(0) + 1 >= from) {
         return Err("This network does not register names yet.".into());
     }
-    if let Some(pending) = load(app).filter(|p| status["genesis"].as_str() == Some(p.genesis.as_str()) && p.address == me.stored()) {
-        return Err(format!("{} is still being registered. One name at a time.", pending.name));
+    let genesis = status["genesis"].as_str().unwrap_or_default().to_string();
+    let mut all = load(app);
+    if all.iter().any(|p| ours(p, Some(&genesis), &me) && p.name == name) {
+        return Err(format!("{name} is already being registered."));
     }
     let found = find(node, &name)?;
     if found["state"] != "free" {
@@ -282,7 +325,7 @@ pub fn register_name_impl(app: &App, name: String, price: String) -> Reply<Names
     let started_at = status["height"].as_u64().unwrap_or(0);
     // Saved before anything is sent: a reservation whose secret is lost is a fee wasted.
     let mut pending = Pending {
-        genesis: status["genesis"].as_str().unwrap_or_default().to_string(),
+        genesis,
         address: me.stored(),
         name: name.clone(),
         salt: eonproof_core::codec::to_hex(&salt),
@@ -291,14 +334,18 @@ pub fn register_name_impl(app: &App, name: String, price: String) -> Reply<Names
         seen_at: None,
         registered_nonce: None,
     };
-    store(app, &pending)?;
-    match send(app, &mut inner, NameAction::Commit { commitment: commitment(&name, &me, &salt) }, 0) {
+    all.push(pending.clone());
+    store(app, &all)?;
+    let sent = send(app, &mut inner, NameAction::Commit { commitment: commitment(&name, &me, &salt) }, 0);
+    all.pop();
+    match sent {
         Ok((sent_as, _, _)) => {
             pending.reserved_nonce = sent_as;
-            store(app, &pending)?;
+            all.push(pending);
+            store(app, &all)?;
         }
         Err(why) => {
-            clear(app);
+            store(app, &all)?;
             return Err(why);
         }
     }
@@ -306,10 +353,15 @@ pub fn register_name_impl(app: &App, name: String, price: String) -> Reply<Names
     names_impl(app)
 }
 
-/// Stops following a registration under way. What was reserved simply runs out.
+/// Stops following the open account's registrations under way. What was reserved simply runs out.
 pub fn cancel_name_registration_impl(app: &App) -> Reply<Names> {
-    app.lock()?.unlocked()?;
-    clear(app);
+    let mut inner = app.lock()?;
+    let node = inner.node()?;
+    let me = inner.unlocked()?.address;
+    drop(inner);
+    let genesis = client::call(node, "GET", "/status", "")?["genesis"].as_str().map(str::to_string);
+    let others: Vec<Pending> = load(app).into_iter().filter(|p| !ours(p, genesis.as_deref(), &me)).collect();
+    store(app, &others)?;
     names_impl(app)
 }
 
