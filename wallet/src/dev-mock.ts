@@ -201,7 +201,7 @@ mockIPC(async (command, args) => {
         ],
       };
     case "quote_payment":
-      return { to: a.to.trim(), amount: a.amount, fee: "0.00003541", total: (Number(a.amount) + 0.00003541).toFixed(8), balance: "1284.49994543", balance_after: (1284.49994543 - Number(a.amount) - 0.00003541).toFixed(8), size_bytes: 3541, first_payment: false };
+      return { to: a.to.trim(), memo: a.memo ?? "", amount: a.amount, fee: "0.00003541", total: (Number(a.amount) + 0.00003541).toFixed(8), balance: "1284.49994543", balance_after: (1284.49994543 - Number(a.amount) - 0.00003541).toFixed(8), size_bytes: 3541, first_payment: false };
     case "reveal_phrase":
       if (a.password !== "demo" && a.password.length < 10) throw "That password does not open this wallet.";
       return phrase;

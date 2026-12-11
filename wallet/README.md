@@ -171,6 +171,18 @@ which checks the signature and asks the network which key the address
 answers to now. A signed message is made under its own purpose and can
 never be turned into a payment. Shared accounts cannot sign messages yet.
 
+## Stamp a file
+
+Stamp a file, under Settings, timestamps a document. Choose the file; the
+wallet works out its SHA-256 fingerprint on this computer and shows the fee.
+Stamping sends the smallest payment from the address to itself with the memo
+`stamp:` and the fingerprint, exactly as `eonproof stamp` does. Once a block
+takes it, the chain shows that the file existed by then and that this
+address said so; anyone holding the same file can check it on the explorer's
+Timestamps page or with `eonproof check-stamp`. The file is never sent
+anywhere, and it must be kept unchanged: an edited copy has a different
+fingerprint. A stamp shows who had the file and when, not who made it.
+
 ## A payment that is waiting
 
 A payment is final only when a block includes it. Until then the balance

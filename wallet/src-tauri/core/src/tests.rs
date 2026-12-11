@@ -1426,3 +1426,31 @@ fn a_name_is_registered_paid_to_renewed_and_handed_on() {
     assert_eq!(dispatch::call(&owner, "resolve_recipient", &serde_json::json!({ "text": "glibx" })).unwrap()["address"], theirs.as_str());
     node.handle.stop();
 }
+
+/// What the Stamp a file screen sends: the smallest payment from the address
+/// to itself, with the memo that stamps a fingerprint. The explorer must then
+/// report the file as stamped by this address.
+#[test]
+fn a_file_is_stamped_by_paying_yourself_its_fingerprint() {
+    let app = temp_app("stamp");
+    let created = create_wallet_impl(&app, "main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    let me = Address::parse(&created.address).unwrap();
+    let node = start_node(909_031, vec![(me, 100 * COIN)]);
+    app.lock().unwrap().settings.node = node.rpc.to_string();
+    let fingerprint = "ab".repeat(32);
+    let memo = format!("stamp:{fingerprint}");
+
+    let quote = quote_payment_with(&app, &created.address, "0.00000001", &memo).unwrap();
+    assert_eq!((quote.to.as_str(), quote.memo.as_str()), (created.address.as_str(), memo.as_str()));
+    let sent = send_payment_with(&app, &quote.to, &quote.amount, &quote.memo, &quote.fee).unwrap();
+    assert_eq!(sent.outcome, "sent");
+
+    let path = format!("/api/stamp/{fingerprint}");
+    wait_for("the stamp to be mined", || client::call(node.explorer, "GET", &path, "").is_ok());
+    let stamps = client::call(node.explorer, "GET", &path, "").unwrap();
+    assert_eq!((stamps["stamps"][0]["id"].as_str(), stamps["stamps"][0]["by"].as_str()), (Some(sent.id.as_str()), Some(created.address.as_str())));
+    // Only the fee was spent.
+    let fee = eonproof::rpc::parse_coins(&quote.fee).unwrap();
+    assert_eq!(node.handle.account(me).unwrap().balance, 100 * COIN - fee);
+    node.handle.stop();
+}

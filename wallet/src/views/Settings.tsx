@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Messages } from "./Messages";
 import { Names } from "./Names";
+import { Stamp } from "./Stamp";
 import {
   api,
   message,
@@ -34,6 +35,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
   const [networkError, setNetworkError] = useState<string | null>(null);
   const [messages, setMessages] = useState(false);
   const [namesOpen, setNamesOpen] = useState(false);
+  const [stampOpen, setStampOpen] = useState(false);
 
   const load = (s: Settings) => {
     setSettings(s);
@@ -90,6 +92,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
   if (!settings) return null;
   if (messages) return <Messages me={session.address} onBack={() => setMessages(false)} />;
   if (namesOpen) return <Names me={session.address} onBack={() => setNamesOpen(false)} />;
+  if (stampOpen) return <Stamp me={session.address} onBack={() => setStampOpen(false)} onSent={onChanged} />;
 
   return (
     <div className="space-y-8">
@@ -119,6 +122,15 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
               <p className="text-slate">Show that this address is yours without sending anything, or check someone else&apos;s claim.</p>
             </div>
             <Button variant="quiet" onClick={() => setMessages(true)}>
+              Open
+            </Button>
+          </div>
+          <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
+            <div>
+              <p className="font-medium">Stamp a file</p>
+              <p className="text-slate">Put a file&apos;s fingerprint on the chain, to show later that it existed by now and that this address said so.</p>
+            </div>
+            <Button variant="quiet" onClick={() => setStampOpen(true)}>
               Open
             </Button>
           </div>
