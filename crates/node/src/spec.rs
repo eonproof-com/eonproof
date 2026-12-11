@@ -68,6 +68,10 @@ pub struct ChainSpec {
     pub retarget_height: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retarget_half_life_secs: Option<u64>,
+    /// First block in which names may be registered; see `ChainParams::names_height`.
+    /// Left out for a network that has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names_height: Option<u64>,
     /// Text fixed into the genesis block; see `ChainParams::genesis_message`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub genesis_message: String,
@@ -110,6 +114,7 @@ impl ChainSpec {
             expiry_required: p.expiry_required,
             retarget_height: p.retarget.map(|r| r.height),
             retarget_half_life_secs: p.retarget.map(|r| r.half_life),
+            names_height: p.names_height,
             genesis_message: p.genesis_message.clone(),
             alloc: p.alloc.iter().map(|(a, b)| AllocEntry { address: a.stored(), balance: *b }).collect(),
             checkpoints: p
@@ -160,6 +165,7 @@ impl ChainSpec {
             expiry_height: self.expiry_height,
             expiry_required: self.expiry_required,
             retarget,
+            names_height: self.names_height,
             alloc,
             checkpoints,
             genesis_message: self.genesis_message.clone(),

@@ -119,6 +119,11 @@ impl Context {
         Tx::sign(TxBody { chain_id: self.chain_id, from, nonce: self.next_nonce, fee, valid_until: self.valid_until, action }, key, self.reveal_key)
     }
 
+    /// A signed transaction about a name: reserving, registering, renewing or handing one on.
+    pub fn name(&self, key: &SecretKey, from: Address, fee: u64, action: eonproof_core::names::NameAction) -> Result<Tx, CryptoError> {
+        Tx::sign(TxBody { chain_id: self.chain_id, from, nonce: self.next_nonce, fee, valid_until: self.valid_until, action: TxAction::Name(action) }, key, self.reveal_key)
+    }
+
     /// A signed change of the account's key to `new`.
     pub fn change_key(&self, current: &SecretKey, from: Address, fee: u64, new: &SecretKey) -> Result<Tx, CryptoError> {
         let action = TxAction::RotateKey { new_key: new.public_key()?.into() };

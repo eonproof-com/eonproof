@@ -89,6 +89,18 @@ USING THE CHAIN  (these talk to a running node; --rpc ADDR to choose which)
   check-stamp --file DOCUMENT [--explorer ADDR]
       Say whether, when and by which address a document was stamped. Asks a
       node's --explorer interface (default 127.0.0.1:8646).
+  name NAME                           Who holds a name, or what it costs.
+  names ADDRESS                       The names an address holds.
+  register-name --wallet FILE --name NAME [--fee COINS]
+      Register a name to the wallet's address for a year. A name is 3 to 32
+      lowercase letters, digits and hyphens. Its price follows the block
+      reward (a tenth of it for 5 characters or more, all of it for 4, ten
+      times it for 3) and is destroyed. Takes a few blocks: the name is
+      reserved first, unseen, so that nobody can take it on seeing it.
+  renew-name --wallet FILE --name NAME [--fee COINS]
+      Add a year to a name, your own or anyone's, at the same price.
+  give-name --wallet FILE --name NAME --to ADDRESS [--fee COINS]
+      Hand a name you hold to another address.
   rotate --wallet FILE --out NEWFILE [--scheme NAME] [--fee COINS]
       Move the account to a new key (optionally a different signature
       scheme) without changing its address. Writes the new wallet file first.
@@ -581,6 +593,178 @@ fn cmd_check_stamp(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// How long a name's time is, in words, from a number of seconds.
+fn span(secs: u64) -> String {
+    match secs {
+        s if s >= 2 * 86_400 => format!("about {} days", s / 86_400),
+        s if s >= 2 * 3_600 => format!("about {} hours", s / 3_600),
+        s => format!("about {} minutes", (s / 60).max(1)),
+    }
+}
+
+fn name_arg(text: &str) -> Result<String, String> {
+    if !eonproof_core::names::valid_name(text) {
+        return Err(format!("'{text}' cannot be a name: a name is 3 to 32 lowercase letters, digits and hyphens, with no hyphen first, last or doubled"));
+    }
+    Ok(text.to_string())
+}
+
+/// Says who holds a name, or that it is free and what it costs.
+fn cmd_name(args: &Args) -> Result<(), String> {
+    args.allow(&["rpc"])?;
+    let name = name_arg(args.positional.get(1).ok_or("usage: eonproof name NAME")?)?;
+    let rpc = online_network(args)?;
+    let found = call(rpc, "GET", &format!("/name/{name}"), "")?;
+    let price = found["price_per_year_coins"].as_str().unwrap_or("?");
+    match found["state"].as_str() {
+        Some("held") => {
+            println!("{name} belongs to {}", found["owner"].as_str().unwrap_or("?"));
+            println!("until block {} ({} from now); a year more costs {price} EPROOF", found["expires_height"], span(found["expires_in_secs"].as_u64().unwrap_or(0)));
+        }
+        Some("lapsed") => {
+            println!("{name} ran out at block {}. It was {}'s.", found["expires_height"], found["owner"].as_str().unwrap_or("?"));
+            println!("It can still be renewed, for {price} EPROOF. After block {} anyone may register it.", found["free_after_height"]);
+        }
+        _ => {
+            println!("{name} is free. A year of it costs {price} EPROOF.");
+            if found["names_open"] != true {
+                println!("This network does not register names yet.");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Lists the names an address holds.
+fn cmd_names(args: &Args) -> Result<(), String> {
+    args.allow(&["rpc"])?;
+    let address = args.positional.get(1).ok_or("usage: eonproof names ADDRESS")?;
+    let rpc = online_network(args)?;
+    Address::parse(address).map_err(|e| e.to_string())?;
+    let found = call(rpc, "GET", &format!("/names/{address}"), "")?;
+    let names = found["names"].as_array().cloned().unwrap_or_default();
+    if names.is_empty() {
+        println!("no names");
+    }
+    for name in names {
+        let state = if name["state"] == "lapsed" { "  RAN OUT, can still be renewed" } else { "" };
+        println!("{:<32}  until block {}{state}", name["name"].as_str().unwrap_or("?"), name["expires_height"]);
+    }
+    Ok(())
+}
+
+/// Sends one transaction about a name and returns its id.
+fn send_name(args: &Args, rpc: SocketAddr, wallet: &Wallet, action: eonproof_core::names::NameAction, price: u64) -> Result<(String, u64), String> {
+    let ctx = fetch_context(args, rpc, wallet)?;
+    let tx = with_fee(args, &ctx, |fee| ctx.name(&wallet.key, wallet.address, fee, action.clone()).map_err(|e| e.to_string()))?;
+    let needed = u128::from(price) + u128::from(tx.body.fee);
+    if needed > u128::from(ctx.balance) {
+        return Err(format!("insufficient funds: balance is {} EPROOF, this needs {} EPROOF with the fee", format_coins(ctx.balance), format_coins(needed as u64)));
+    }
+    let id = submit(rpc, &tx).map_err(|e| match e {
+        CallError::Unknown(m) => format!("{m}\nIt is not known whether this was accepted. Check with `eonproof name` before trying again. Transaction id: {}", tx.id()),
+        other => other.message(),
+    })?;
+    Ok((id, tx.body.fee))
+}
+
+/// Registers a name to the wallet's address. Two transactions, some blocks
+/// apart: the first reserves the name without saying what it is, so that
+/// nobody who sees the second can take the name first.
+fn cmd_register_name(args: &Args) -> Result<(), String> {
+    use eonproof_core::names::{NameAction, commitment};
+    args.allow(&["wallet", "name", "fee", "max-fee", "chain", "network", "rpc"])?;
+    let rpc = online_network(args)?;
+    let name = name_arg(args.require("name")?)?;
+    let path = PathBuf::from(args.require("wallet")?);
+    Wallet::info(&path)?;
+    let found = call(rpc, "GET", &format!("/name/{name}"), "")?;
+    if found["names_open"] != true {
+        return Err("this network does not register names yet".into());
+    }
+    if found["state"] != "free" {
+        return Err(format!("{name} is taken: it belongs to {}", found["owner"].as_str().unwrap_or("another address")));
+    }
+    let price = client::field_u64(&found, "price_per_year")?;
+    println!("{name} is free. A year of it costs {} EPROOF, which is destroyed, plus two small fees.", format_coins(price));
+    let wallet = Wallet::load(&path, &read_password("Wallet password: ")?)?;
+    let balance = client::field_u64(&call(rpc, "GET", &format!("/account/{}", wallet.address), "")?, "balance")?;
+    if balance <= price {
+        return Err(format!("insufficient funds: balance is {} EPROOF, the name costs {} EPROOF and the fees", format_coins(balance), format_coins(price)));
+    }
+    let mut salt = [0u8; 32];
+    aws_lc_rs::rand::fill(&mut salt).map_err(|_| "random number generator failed".to_string())?;
+    let reserve = NameAction::Commit { commitment: commitment(&name, &wallet.address, &salt) };
+    let before = client::field_u64(&call(rpc, "GET", &format!("/account/{}", wallet.address), "")?, "nonce")?;
+    let (id, _) = send_name(args, rpc, &wallet, reserve, 0)?;
+    println!("reserved     transaction {id}");
+    println!("Waiting for the reservation to be {} blocks deep. Leave this running; it takes a few blocks.", eonproof_core::names::COMMIT_MIN_AGE);
+    println!("If it is stopped now, nothing is lost but the small fee: run the command again.");
+    // The reservation is in a block once the account's count of transactions has moved on.
+    // It was in the tip seen then at the latest, so that tip's height stands in for its own.
+    let mut seen_at = None;
+    loop {
+        std::thread::sleep(Duration::from_secs(3));
+        let (Ok(status), Ok(account)) = (call(rpc, "GET", "/status", ""), call(rpc, "GET", &format!("/account/{}", wallet.address), "")) else { continue };
+        let Ok(height) = client::field_u64(&status, "height") else { continue };
+        if seen_at.is_none() && account["nonce"].as_u64().is_some_and(|nonce| nonce > before) {
+            seen_at = Some(height);
+        }
+        // The registration goes in the block after the tip.
+        if seen_at.is_some_and(|at| height + 1 >= at + eonproof_core::names::COMMIT_MIN_AGE) {
+            break;
+        }
+    }
+    let (id, fee) = send_name(args, rpc, &wallet, NameAction::Register { name: name.clone(), salt }, price)?;
+    println!("registered   transaction {id}");
+    println!("paid         {} EPROOF for the name and {} EPROOF fee", format_coins(price), format_coins(fee));
+    println!("{name} is {}'s for a year from the block that takes this. Check with:  eonproof name {name}", wallet.address);
+    Ok(())
+}
+
+/// Adds a year to a name. Anyone may pay for this; the owner does not change.
+fn cmd_renew_name(args: &Args) -> Result<(), String> {
+    args.allow(&["wallet", "name", "fee", "max-fee", "chain", "network", "rpc"])?;
+    let rpc = online_network(args)?;
+    let name = name_arg(args.require("name")?)?;
+    let path = PathBuf::from(args.require("wallet")?);
+    Wallet::info(&path)?;
+    let found = call(rpc, "GET", &format!("/name/{name}"), "")?;
+    if found["state"] == "free" {
+        return Err(format!("nobody holds {name} now, so there is nothing to renew; register it with `eonproof register-name`"));
+    }
+    let price = client::field_u64(&found, "price_per_year")?;
+    println!("{name} belongs to {} until block {}. A year more costs {} EPROOF, which is destroyed.", found["owner"].as_str().unwrap_or("?"), found["expires_height"], format_coins(price));
+    let wallet = Wallet::load(&path, &read_password("Wallet password: ")?)?;
+    let (id, fee) = send_name(args, rpc, &wallet, eonproof_core::names::NameAction::Renew { name: name.clone() }, price)?;
+    println!("renewed      transaction {id}");
+    println!("paid         {} EPROOF for the year and {} EPROOF fee", format_coins(price), format_coins(fee));
+    Ok(())
+}
+
+/// Hands a name to another address. Only its owner can, and it cannot be taken back.
+fn cmd_give_name(args: &Args) -> Result<(), String> {
+    args.allow(&["wallet", "name", "to", "fee", "max-fee", "chain", "network", "rpc"])?;
+    let rpc = online_network(args)?;
+    let name = name_arg(args.require("name")?)?;
+    let to = Address::parse(args.require("to")?).map_err(|e| format!("--to: {e}"))?;
+    let path = PathBuf::from(args.require("wallet")?);
+    let info = Wallet::info(&path)?;
+    let found = call(rpc, "GET", &format!("/name/{name}"), "")?;
+    if found["state"] != "held" {
+        return Err(format!("{name} is not held by anyone now, so it cannot be handed on"));
+    }
+    if found["owner"].as_str() != Some(info.address.to_string().as_str()) {
+        return Err(format!("{name} belongs to {}, not to this wallet", found["owner"].as_str().unwrap_or("another address")));
+    }
+    println!("{name} will belong to {to}. Only that address can hand it back.");
+    let wallet = Wallet::load(&path, &read_password("Wallet password: ")?)?;
+    let (id, fee) = send_name(args, rpc, &wallet, eonproof_core::names::NameAction::Transfer { name: name.clone(), to }, 0)?;
+    println!("handed on    transaction {id}");
+    println!("fee          {} EPROOF", format_coins(fee));
+    Ok(())
+}
+
 fn cmd_send(args: &Args) -> Result<(), String> {
     args.allow(&["wallet", "to", "amount", "memo", "fee", "max-fee", "chain", "network", "rpc"])?;
     let rpc = online_network(args)?;
@@ -762,7 +946,7 @@ fn cmd_prepare(args: &Args) -> Result<(), String> {
     };
     let spends = match &body.action {
         TxAction::Transfer { amount, .. } => u128::from(*amount),
-        TxAction::RotateKey { .. } => 0,
+        TxAction::RotateKey { .. } | TxAction::Name(_) => 0,
     } + u128::from(body.fee);
     let balance = client::field_u64(&account, "balance")?;
     if spends > u128::from(balance) {
@@ -1017,6 +1201,11 @@ fn run() -> Result<(), String> {
         Some("sign") => cmd_sign(&args),
         Some("stamp") => cmd_stamp(&args),
         Some("check-stamp") => cmd_check_stamp(&args),
+        Some("name") => cmd_name(&args),
+        Some("names") => cmd_names(&args),
+        Some("register-name") => cmd_register_name(&args),
+        Some("renew-name") => cmd_renew_name(&args),
+        Some("give-name") => cmd_give_name(&args),
         Some("sign-message") => cmd_sign_message(&args),
         Some("verify-message") => cmd_verify_message(&args),
         Some("submit") => cmd_submit(&args),

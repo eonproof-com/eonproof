@@ -39,6 +39,7 @@ use crate::node::{BlockRef, NodeClient, SubmitError, unix_now};
 use crate::rpc::{Handler, HttpRequest, Reply, format_coins, serve_http};
 use eonproof_core::block::Block;
 use eonproof_core::hash::Hash32;
+use eonproof_core::names::NameAction;
 use eonproof_core::sig::Address;
 use eonproof_core::codec::to_hex;
 use eonproof_core::tx::{Tx, TxAction, memo_text};
@@ -124,6 +125,10 @@ impl Index {
                 }
             };
             note(tx.body.from);
+            // The address a name is handed to sees that in its own history.
+            if let TxAction::Name(NameAction::Transfer { to, .. }) = &tx.body.action {
+                note(*to);
+            }
             if let TxAction::Transfer { to, memo, .. } = &tx.body.action {
                 note(*to);
                 if let Some(fingerprint) = crate::stamp::fingerprint_in(memo) {
@@ -281,6 +286,7 @@ impl Explorer {
             ["api", "mempool"] => self.api_mempool(),
             ["api", "stamp", fingerprint] => self.api_stamp(fingerprint),
             ["api", "address", addr] => self.api_address(addr),
+            ["api", "name", name] => self.api_name(name),
             ["api", "search"] => self.api_search(query),
             ["api", "light", "headers"] => self.light_headers(query),
             ["api", "light", "account", addr] => self.light_account(addr, query),
@@ -721,7 +727,27 @@ impl Explorer {
             "key_kind": info.key.as_ref().map(|key| key.describe()),
             "transaction_count": total,
             "transactions": found.iter().map(|(height, time, tx)| tx_summary(tx, *height, *time)).collect::<Vec<_>>(),
+            // The names this address holds, in alphabetical order.
+            "names": self.names_of(&addr).unwrap_or_default(),
         }))
+    }
+
+    /// The names an address holds, each as `/api/name` gives it.
+    fn names_of(&self, addr: &Address) -> Result<Vec<Value>, String> {
+        let height = self.client.status()?.height;
+        let found = self.client.names(crate::node::NameQuery::OwnedBy(*addr))?;
+        Ok(found.iter().map(|record| crate::rpc::name_json(&self.client, &record.name, Some(record), height)).collect())
+    }
+
+    /// Who holds a name and until when, or that it is free and what a year of it costs.
+    fn api_name(&self, name: &str) -> Page {
+        if !eonproof_core::names::valid_name(name) {
+            return Page::BadRequest("a name is 3 to 32 lowercase letters, digits and hyphens, with no hyphen first, last or doubled".into());
+        }
+        match (self.client.names(crate::node::NameQuery::Named(name.to_string())), self.client.status()) {
+            (Ok(found), Ok(status)) => Page::Json(crate::rpc::name_json(&self.client, name, found.first(), status.height)),
+            _ => Page::Unavailable,
+        }
     }
 
     fn api_search(&self, query: &str) -> Page {
@@ -763,7 +789,8 @@ impl Explorer {
             }
             let Some(block) = blocks.get(&height) else { continue };
             let Some(tx) = block.txs.get(i as usize) else { continue };
-            let involved = tx.body.from == *addr || matches!(&tx.body.action, TxAction::Transfer { to, .. } if to == addr);
+            let involved = tx.body.from == *addr
+                || matches!(&tx.body.action, TxAction::Transfer { to, .. } | TxAction::Name(NameAction::Transfer { to, .. }) if to == addr);
             if involved {
                 found.push((height, block.header.timestamp, tx.clone()));
             }
@@ -969,6 +996,13 @@ impl Explorer {
             TxAction::RotateKey { new_key } => {
                 fact(&mut body, "Action", &format!("Key rotation to <strong>{}</strong>", esc(&new_key.describe())));
             }
+            TxAction::Name(action) => {
+                fact(&mut body, "Action", &esc(&capitalised(&action.describe())));
+                if matches!(action, NameAction::Register { .. } | NameAction::Renew { .. }) {
+                    let paid = action.name().map_or(0, |name| eonproof_core::names::price(&self.client.params, name, height));
+                    fact(&mut body, "Paid for the name", &format!("{} EPROOF, which nobody can spend again", format_coins(paid)));
+                }
+            }
         }
         fact(&mut body, "Fee", &format!("{} EPROOF", format_coins(tx.body.fee)));
         fact(&mut body, "Nonce", &tx.body.nonce.to_string());
@@ -1000,6 +1034,10 @@ impl Explorer {
             None => "none yet (this account has not sent a transaction)".into(),
         };
         fact(&mut body, "Signature scheme", &scheme);
+        let names: Vec<String> = self.names_of(&addr).unwrap_or_default().iter().filter_map(|name| Some(format!("<strong>{}</strong>", esc(name["name"].as_str()?)))).collect();
+        if !names.is_empty() {
+            fact(&mut body, if names.len() == 1 { "Name" } else { "Names" }, &names.join(", "));
+        }
         body.push_str("</dl><h2>Transactions</h2>");
         if found.is_empty() {
             body.push_str("<p class=\"muted\">No confirmed transactions involve this address. Mining rewards are not listed here.</p>");
@@ -1034,7 +1072,17 @@ impl Explorer {
         if let Ok(height) = q.replace(',', "").parse::<u64>() {
             return Page::Redirect(format!("/block/{height}"));
         }
-        Page::BadRequest("Search for a block height, a block hash, a transaction id or an address.".into())
+        // A name leads to the address that holds it.
+        let name = q.to_ascii_lowercase();
+        if eonproof_core::names::valid_name(&name) {
+            let Ok(found) = self.client.names(crate::node::NameQuery::Named(name.clone())) else { return Page::Unavailable };
+            let height = self.client.status().map_or(0, |status| status.height);
+            return match found.first().filter(|record| height < record.expires) {
+                Some(record) => Page::Redirect(format!("/address/{}", record.owner)),
+                None => Page::NotFound(format!("Nobody holds the name {name} now.")),
+            };
+        }
+        Page::BadRequest("Search for a block height, a block hash, a transaction id, an address or a name.".into())
     }
 
     fn render(&self, status: u16, title: &str, body: &str) -> Reply {
@@ -1046,7 +1094,7 @@ impl Explorer {
              <header><div class=\"wrap bar\"><a class=\"brand\" href=\"/\">{network}<span>explorer</span></a>\
              <form action=\"/search\" method=\"get\" role=\"search\">\
              <input name=\"q\" type=\"search\" autocomplete=\"off\" spellcheck=\"false\" \
-             aria-label=\"Search\" placeholder=\"Height, block hash, transaction id or address\">\
+             aria-label=\"Search\" placeholder=\"Height, block hash, transaction id, address or name\">\
              <button type=\"submit\">Search</button></form></div></header>\
              <main class=\"wrap\">{body}</main>\
              <footer class=\"wrap muted\">Read-only view of this node's chain. Signatures: ML-DSA and SLH-DSA. Hashing: SHA3-256.</footer>\
@@ -1094,6 +1142,7 @@ fn tx_table<'a>(out: &mut String, txs: impl Iterator<Item = (Option<u64>, &'a Tx
         if let Some(me) = viewpoint {
             let direction = match &tx.body.action {
                 TxAction::RotateKey { .. } => "<span class=\"out\">key</span>",
+                TxAction::Name(_) => "<span class=\"out\">name</span>",
                 TxAction::Transfer { to, .. } if tx.body.from == *me && to == me => "<span class=\"out\">self</span>",
                 TxAction::Transfer { .. } if tx.body.from == *me => "<span class=\"out\">sent</span>",
                 TxAction::Transfer { .. } => "<span class=\"in\">received</span>",
@@ -1109,10 +1158,19 @@ fn tx_table<'a>(out: &mut String, txs: impl Iterator<Item = (Option<u64>, &'a Tx
             TxAction::RotateKey { new_key } => {
                 let _ = write!(out, "<td>key rotation to {}</td><td class=\"num\">–</td>", esc(&new_key.describe()));
             }
+            TxAction::Name(action) => {
+                let _ = write!(out, "<td>{}</td><td class=\"num\">–</td>", esc(&action.describe()));
+            }
         }
         let _ = write!(out, "<td class=\"num\">{}</td></tr>", format_coins(tx.body.fee));
     }
     out.push_str("</tbody></table></div>");
+}
+
+/// The same words with their first letter large, to stand alone as a table entry.
+fn capitalised(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
 /// A transaction as JSON, with the block that confirmed it.
@@ -1123,10 +1181,15 @@ pub(crate) fn tx_summary(tx: &Tx, height: u64, timestamp: u64) -> Value {
     let (kind, to, amount, new_scheme) = match &tx.body.action {
         TxAction::Transfer { to, amount, .. } => ("transfer", Some(to.to_string()), Some(format_coins(*amount)), None),
         TxAction::RotateKey { new_key } => ("rotate_key", None, None, Some(new_key.describe())),
+        TxAction::Name(action) => (action.kind(), action.to().map(|to| to.to_string()), None, None),
+    };
+    let name = match &tx.body.action {
+        TxAction::Name(action) => action.name(),
+        _ => None,
     };
     let memo = match &tx.body.action {
         TxAction::Transfer { memo, .. } => memo.as_slice(),
-        TxAction::RotateKey { .. } => &[],
+        TxAction::RotateKey { .. } | TxAction::Name(_) => &[],
     };
     json!({
         "id": tx.id().to_hex(),
@@ -1135,6 +1198,8 @@ pub(crate) fn tx_summary(tx: &Tx, height: u64, timestamp: u64) -> Value {
         "to": to,
         "amount_coins": amount,
         "new_scheme": new_scheme,
+        // For a transaction about a name: the name, unless it is a reservation, which does not say.
+        "name": name,
         // `memo` is null unless the memo is plain text; `memo_hex` is its exact bytes, empty for none.
         "memo": memo_text(memo),
         "memo_hex": eonproof_core::codec::to_hex(memo),

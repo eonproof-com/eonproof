@@ -13,10 +13,12 @@
 //! POST /tx                 body: a signed transaction, hex-encoded
 //! ```
 
-use crate::node::{BlockRef, NodeClient, SubmitError};
+use crate::node::{BlockRef, NameQuery, NodeClient, SubmitError};
 use eonproof_core::block::{Block, BlockHeader};
 use eonproof_core::codec::{from_hex, to_hex};
 use eonproof_core::hash::Hash32;
+use eonproof_core::names;
+use eonproof_core::state::NameRecord;
 use eonproof_core::params::COIN;
 use eonproof_core::sig::Address;
 use eonproof_core::tx::{Tx, TxAction, memo_text};
@@ -57,6 +59,35 @@ pub fn parse_coins(text: &str) -> Result<u64, String> {
     whole.checked_mul(COIN).and_then(|w| w.checked_add(frac)).ok_or_else(|| format!("'{text}' is too large"))
 }
 
+/// A name as interfaces report it. `height` is the tip's; what is said about
+/// the name is what holds for a transaction in the next block.
+pub(crate) fn name_json(client: &NodeClient, name: &str, record: Option<&NameRecord>, height: u64) -> Value {
+    let params = &client.params;
+    let next = height + 1;
+    // `held`: its owner's to use. `lapsed`: run out, but only renewable, not yet anyone's. `free`: anyone may register it.
+    let state = match record {
+        Some(record) if next <= record.expires => "held",
+        Some(record) if next <= record.expires.saturating_add(names::grace(params)) => "lapsed",
+        _ => "free",
+    };
+    let record = record.filter(|_| state != "free");
+    let price = names::price(params, name, next);
+    json!({
+        "name": name,
+        "state": state,
+        "owner": record.map(|r| r.owner.to_string()),
+        // The last block the name is its owner's to use, and roughly how many seconds away that is.
+        "expires_height": record.map(|r| r.expires),
+        "expires_in_secs": record.map(|r| r.expires.saturating_sub(height).saturating_mul(params.block_time)),
+        // After this block, if it is not renewed, anyone may register it.
+        "free_after_height": record.map(|r| r.expires.saturating_add(names::grace(params))),
+        // What a year of it costs now, to register or to renew.
+        "price_per_year": price,
+        "price_per_year_coins": format_coins(price),
+        "names_open": params.names_allowed(next),
+    })
+}
+
 fn tx_json(tx: &Tx) -> Value {
     let action = match &tx.body.action {
         TxAction::Transfer { to, amount, memo } => json!({
@@ -65,6 +96,7 @@ fn tx_json(tx: &Tx) -> Value {
             "memo": memo_text(memo), "memo_hex": eonproof_core::codec::to_hex(memo),
         }),
         TxAction::RotateKey { new_key } => json!({ "type": "rotate_key", "new_scheme": new_key.describe() }),
+        TxAction::Name(action) => json!({ "type": action.kind(), "name": action.name(), "to": action.to().map(|to| to.to_string()) }),
     };
     json!({
         "id": tx.id().to_hex(),
@@ -132,6 +164,10 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                     "upgrade_height": client.params.upgrade_height,
                     // First block whose difficulty follows the faster rule; null if this network has none.
                     "retarget_height": client.params.retarget.map(|r| r.height),
+                    // First block in which names may be registered; null if this network has none.
+                    "names_height": client.params.names_height,
+                    // Blocks a reservation must be buried under before its name can be registered.
+                    "name_reserve_blocks": names::COMMIT_MIN_AGE,
                 }),
             ),
         },
@@ -185,6 +221,32 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                         "next_unlock_height": a.next_unlock_height,
                     }),
                 ),
+            }
+        }
+        // One name: who holds it and until when, or that it is free and what a year of it costs.
+        ("GET", ["name", name]) => {
+            if !names::valid_name(name) {
+                return error(400, "a name is 3 to 32 lowercase letters, digits and hyphens, with no hyphen first, last or doubled".into());
+            }
+            match (client.names(NameQuery::Named(name.to_string())), client.status()) {
+                (Ok(found), Ok(status)) => (200, name_json(client, name, found.first(), status.height)),
+                (Err(e), _) | (_, Err(e)) => unavailable(e),
+            }
+        }
+        // The names an address holds, in alphabetical order.
+        ("GET", ["names", address]) => {
+            let Ok(addr) = Address::parse(address) else {
+                return error(400, "invalid address".into());
+            };
+            match (client.names(NameQuery::OwnedBy(addr)), client.status()) {
+                (Ok(found), Ok(status)) => (
+                    200,
+                    json!({
+                        "address": addr.to_string(),
+                        "names": found.iter().map(|record| name_json(client, &record.name, Some(record), status.height)).collect::<Vec<_>>(),
+                    }),
+                ),
+                (Err(e), _) | (_, Err(e)) => unavailable(e),
             }
         }
         ("GET", ["block", which]) => {

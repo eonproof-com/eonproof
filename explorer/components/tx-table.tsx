@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { Tx } from "@/lib/api";
-import { coins, group, scheme } from "@/lib/format";
+import { coins, group, nameAction, scheme } from "@/lib/format";
 import { AddressLink, TxLink } from "./ui";
 
 /**
@@ -49,7 +49,17 @@ export function TxTable({ txs, viewpoint, waiting = false }: { txs: Tx[]; viewpo
                 <AddressLink address={tx.from} short />
               </td>
               <td className="px-4 py-2.5">
-                {tx.to ? (
+                {nameAction(tx) ? (
+                  <span className="text-sm text-slate">
+                    {nameAction(tx)}
+                    {tx.to && (
+                      <>
+                        {" to "}
+                        <AddressLink address={tx.to} short />
+                      </>
+                    )}
+                  </span>
+                ) : tx.to ? (
                   <AddressLink address={tx.to} short />
                 ) : (
                   <span className="text-sm text-slate">new key: {scheme(tx.new_scheme ?? "").label}</span>
@@ -70,6 +80,7 @@ export function TxTable({ txs, viewpoint, waiting = false }: { txs: Tx[]; viewpo
 
 function direction(tx: Tx, viewpoint: string) {
   if (tx.type === "rotate_key") return <span className="text-violet">Key change</span>;
+  if (nameAction(tx)) return <span className="text-violet">{tx.type === "name_transfer" && tx.to === viewpoint && tx.from !== viewpoint ? "Name received" : "Name"}</span>;
   if (tx.from === viewpoint && tx.to === viewpoint) return <span className="text-slate">To itself</span>;
   if (tx.from === viewpoint) return <span className="text-slate">Sent</span>;
   return <span className="font-medium text-verdigris">Received</span>;

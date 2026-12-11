@@ -79,6 +79,10 @@ pub struct ChainParams {
     /// Like `upgrade_height`, the same in every node's software and not part
     /// of the network's identity.
     pub retarget: Option<Retarget>,
+    /// First block in which names may be registered (see the `names` module);
+    /// `None` for a network that has none. Like `upgrade_height`, the same in
+    /// every node's software and not part of the network's identity.
+    pub names_height: Option<u64>,
     /// Balances that exist at genesis.
     pub alloc: Vec<(Address, u64)>,
     /// Block hashes that must appear at the given heights.
@@ -136,6 +140,8 @@ impl ChainParams {
             expiry_height: 0,
             expiry_required: true,
             retarget: None,
+            // Switched on at a height announced for the network, never from its first block.
+            names_height: None,
             alloc: Vec::new(),
             checkpoints: Vec::new(),
             genesis_message: String::new(),
@@ -166,6 +172,7 @@ impl ChainParams {
             // A development network takes both kinds, to try either.
             expiry_required: false,
             retarget: None,
+            names_height: Some(0),
             alloc: Vec::new(),
             checkpoints: Vec::new(),
             genesis_message: String::new(),
@@ -273,6 +280,11 @@ impl ChainParams {
     /// True if a transaction in a block at `height` must.
     pub fn expiry_needed(&self, height: u64) -> bool {
         self.expiry_required && height >= self.expiry_height
+    }
+
+    /// True if a transaction in a block at `height` may register, renew or hand over a name.
+    pub fn names_allowed(&self, height: u64) -> bool {
+        self.names_height.is_some_and(|from| height >= from)
     }
 
     /// True if a block at `height` may use what `upgrade_height` introduces.

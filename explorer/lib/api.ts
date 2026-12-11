@@ -42,7 +42,9 @@ export type BlockSummary = {
 
 export type Tx = {
   id: string;
-  type: "transfer" | "rotate_key";
+  type: "transfer" | "rotate_key" | "name_commit" | "name_register" | "name_renew" | "name_transfer";
+  /** For a transaction about a name: the name. A reservation does not say which. */
+  name?: string | null;
   from: string;
   to: string | null;
   amount_coins: string | null;
@@ -106,6 +108,18 @@ export type AddressInfo = {
   key_kind?: string | null;
   transaction_count: number;
   transactions: Tx[];
+  /** The names the address holds. Absent from nodes that have none. */
+  names?: NameInfo[];
+};
+
+/** A name: held by its owner, lapsed (run out, but only renewable), or free. */
+export type NameInfo = {
+  name: string;
+  state: "held" | "lapsed" | "free";
+  owner: string | null;
+  expires_height: number | null;
+  expires_in_secs: number | null;
+  price_per_year_coins: string;
 };
 
 export type SearchHit = { type: "block" | "tx" | "address"; value: string };
@@ -201,8 +215,11 @@ export const getTx = (id: string) => (HEX64.test(id) ? get<TxDetail>(`/api/tx/${
 export const getAddress = (address: string) =>
   ADDRESS.test(address) ? get<AddressInfo>(`/api/address/${address}`) : Promise.resolve(null);
 
+/** A name that can be registered: 3 to 32 lowercase letters, digits and hyphens, no hyphen first, last or doubled. */
+const NAME = /^(?!.*--)[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
+
 export function search(query: string): Promise<SearchHit | null> {
   const q = query.trim().toLowerCase().replaceAll(",", "");
-  if (!(HEX64.test(q) || HEIGHT.test(q) || ADDRESS.test(q))) return Promise.resolve(null);
+  if (!(HEX64.test(q) || HEIGHT.test(q) || ADDRESS.test(q) || NAME.test(q))) return Promise.resolve(null);
   return get<SearchHit>(`/api/search?q=${q}`);
 }

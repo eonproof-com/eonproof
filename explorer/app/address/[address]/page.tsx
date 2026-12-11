@@ -38,6 +38,17 @@ export default async function AddressPage({ params }: PageProps<"/address/[addre
           )}
         </Fact>
         <Fact label="Transactions sent">{group(info.transactions_sent)}</Fact>
+        {info.names && info.names.length > 0 && (
+          <Fact label={info.names.length === 1 ? "Name" : "Names"}>
+            {info.names.map((name) => (
+              <span key={name.name} className="mr-3 inline-block">
+                <strong>{name.name}</strong>
+                {name.state === "lapsed" && <span className="ml-1 text-sm text-amber">ran out, can still be renewed</span>}
+              </span>
+            ))}
+            <p className="mt-1 text-sm text-slate">Registered on the chain to this address. Searching for a name leads here.</p>
+          </Fact>
+        )}
       </Facts>
 
       <h2 className="mt-10 mb-3 font-display text-xl font-bold">Transactions</h2>

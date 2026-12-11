@@ -7,6 +7,7 @@ pub mod codec;
 pub mod hash;
 pub mod mempool;
 pub mod miner;
+pub mod names;
 pub mod params;
 pub mod sig;
 pub mod state;

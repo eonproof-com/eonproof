@@ -8,6 +8,7 @@
 
 use crate::codec::{DecodeError, Reader, Writer};
 use crate::hash::{Hash32, tagged};
+use crate::names::NameAction;
 use crate::sig::{AccountKey, Address, CryptoError, Domain, MAX_AUTH_LEN, SecretKey};
 
 pub const TX_VERSION: u8 = 1;
@@ -24,6 +25,8 @@ pub enum TxAction {
     /// Replace the account's signing key. The address does not change. This is
     /// how an account migrates to a different signature scheme.
     RotateKey { new_key: AccountKey },
+    /// Register, renew or hand over a name; see the `names` module.
+    Name(NameAction),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +63,7 @@ pub struct Tx {
 const ACTION_TRANSFER: u8 = 0;
 const ACTION_ROTATE_KEY: u8 = 1;
 const ACTION_TRANSFER_WITH_MEMO: u8 = 2;
+const ACTION_NAME: u8 = 3;
 
 /// A memo as text, if it is text: valid UTF-8 with no control characters.
 /// Anything else is shown as hexadecimal by whoever displays it.
@@ -89,6 +93,10 @@ impl TxBody {
                 w.u8(ACTION_ROTATE_KEY);
                 new_key.encode(w);
             }
+            TxAction::Name(action) => {
+                w.u8(ACTION_NAME);
+                action.encode(w);
+            }
         }
     }
 
@@ -114,6 +122,7 @@ impl TxBody {
                 TxAction::Transfer { to, amount, memo: r.take(len)?.to_vec() }
             }
             ACTION_ROTATE_KEY => TxAction::RotateKey { new_key: AccountKey::decode(r)? },
+            ACTION_NAME => TxAction::Name(NameAction::decode(r)?),
             _ => return Err(DecodeError::Invalid("unknown transaction action")),
         };
         Ok(TxBody { chain_id, from, nonce, fee, valid_until, action })
@@ -241,7 +250,7 @@ impl Tx {
         let signature = r.var_bytes(MAX_AUTH_LEN)?.to_vec();
         let rotation_proof = match body.action {
             TxAction::RotateKey { .. } => r.var_bytes(MAX_AUTH_LEN)?.to_vec(),
-            TxAction::Transfer { .. } => Vec::new(),
+            TxAction::Transfer { .. } | TxAction::Name(_) => Vec::new(),
         };
         Ok(Tx { body, auth_key, signature, rotation_proof })
     }

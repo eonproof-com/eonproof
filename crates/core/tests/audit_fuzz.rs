@@ -788,6 +788,7 @@ fn mutate_struct(rng: &mut Rng, tx: &Tx, donor_sigs: &[Vec<u8>], donor_keys: &[P
                     1 => *new_key = rng.pick(donor_keys).clone().into(),
                     _ => m.body.action = TxAction::Transfer { to: *rng.pick(donor_addrs), amount: 1 + rng.below(1000), memo: Vec::new() },
                 },
+                TxAction::Name(_) => {}
             },
             5 => {
                 m.auth_key = match &m.auth_key {

@@ -198,6 +198,57 @@ There is no script language. A threshold of keys covers shared custody,
 cold storage with a spare key, and recovery from a lost key, and is small
 enough to be checked exhaustively.
 
+### Names (`names.rs`)
+
+A name is 3 to 32 of `a`–`z`, `0`–`9` and `-`, with no hyphen first, last or
+doubled: one alphabet and one case, so no two names differ only in how they
+are drawn. A name belongs to one address for a time. Nothing else in the
+chain depends on it: a payment is always to an address, and a name is a way
+to find one.
+
+Action `3` carries one of four name actions:
+
+| Tag | Action | Fields | Costs beyond the fee |
+|---|---|---|---|
+| 0 | reserve | commitment (32) | nothing |
+| 1 | register | name (1-byte length, bytes), salt (32) | the price |
+| 2 | renew | name | the price |
+| 3 | hand on | name, new owner (32) | nothing |
+
+Registering takes two transactions so that nobody who sees the request can
+take the name first. The first records
+`tagged("eonproof/name-commitment", len ‖ name ‖ owner ‖ salt)`. The second
+shows the name and the salt, and is valid only if that commitment, for the
+sending address, is in a block at least 3 blocks and at most a day of blocks
+earlier. Someone who sees the second would have to reserve and wait in turn.
+A used commitment is removed.
+
+A registration lasts a year of blocks (`365 days / block_time`). A renewal
+adds a year to the old end, whoever pays for it, up to five years ahead of
+the block that pays. After its last block a name can no longer be handed on,
+but for thirty days of blocks it can still be renewed and nobody else can
+register it; after that anyone can.
+
+The price of a year follows the block reward at the paying block's height:
+a tenth of it for five characters or more, all of it for four, ten times it
+for three; never less than one base unit. It halves when the reward does. It
+is not paid to the miner, who could then register names for nothing: it is
+credited to one fixed address, `tagged("eonproof/names-account")`, that no
+key hashes to. The sum of all balances therefore still equals everything
+issued, and that address's balance is everything ever paid for names.
+
+Names and commitments are kept in a second tree of the same shape as the
+accounts tree, keyed by `tagged("eonproof/name", name)` and
+`tagged("eonproof/name-commitment-key", commitment)`. While that tree is not
+empty, the leaf of the names account in the accounts tree is hashed with the
+names tree's root where an account's key digest goes. So the state root in
+every header commits to every name, and the proof a headers-only wallet
+already checks for an account gives it the root to check a name against.
+
+Names exist from `names_height`, which like the upgrade height is the same
+in every node's software and not part of a network's identity. A network
+that names none has none.
+
 ### The upgrade height
 
 A network that began before memos and multi-signature keys existed cannot

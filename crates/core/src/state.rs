@@ -11,6 +11,7 @@
 
 use crate::codec::Writer;
 use crate::hash::{Hash32, tagged};
+use crate::names::{COMMIT_MIN_AGE, NameAction, NameEntry, commit_max_age, commitment, commitment_key, grace, max_ahead, name_key, names_account, price, valid_name, year};
 use crate::params::ChainParams;
 use crate::sig::{AccountKey, Address, Domain};
 use crate::tx::{MAX_MEMO_BYTES, StrippedTx, Tx, TxAction, TxBody};
@@ -25,12 +26,6 @@ pub struct Account {
     /// The key that may sign for this account. `None` until the account sends
     /// its first transaction, which must reveal a key hashing to the address.
     pub key: Option<Arc<AccountKey>>,
-}
-
-impl Account {
-    fn leaf_hash(&self, addr: &Address) -> Hash32 {
-        leaf_hash(addr, self.balance, self.nonce, self.key.as_ref().map(|key| key.digest()).as_ref())
-    }
 }
 
 fn leaf_hash(addr: &Address, balance: u64, nonce: u64, key_digest: Option<&Hash32>) -> Hash32 {
@@ -84,18 +79,8 @@ impl AccountProof {
             let empty = self.path.is_empty() && *root == tagged("eonproof/state-empty", &[]);
             return if empty { Ok(ProvenAccount::default()) } else { Err(BadProof) };
         };
-        let mut hash = leaf_hash(leaf_addr, account.balance, account.nonce, account.key_digest.as_ref());
-        let mut bit_below = 256u32;
-        for (bit, beside) in self.path.iter().rev() {
-            // Bits are tested in rising order from the root, and the search
-            // goes the way the address's bit says; so does the leaf it ends at.
-            if u32::from(*bit) >= bit_below || bit_at(leaf_addr, *bit) != bit_at(addr, *bit) {
-                return Err(BadProof);
-            }
-            bit_below = u32::from(*bit);
-            hash = if bit_at(addr, *bit) { branch_hash(*bit, beside, &hash) } else { branch_hash(*bit, &hash, beside) };
-        }
-        if hash != *root {
+        let leaf = leaf_hash(leaf_addr, account.balance, account.nonce, account.key_digest.as_ref());
+        if climb(&self.path, leaf_addr, leaf, addr) != Some(*root) {
             return Err(BadProof);
         }
         Ok(if leaf_addr == addr { *account } else { ProvenAccount::default() })
@@ -144,24 +129,19 @@ impl AccountProof {
     }
 }
 
-enum Node {
-    Leaf { addr: Address, account: Account, hash: Hash32 },
-    Branch { bit: u16, left: Arc<Node>, right: Arc<Node>, hash: Hash32 },
+enum Node<V> {
+    Leaf { addr: Address, value: V, hash: Hash32 },
+    Branch { bit: u16, left: Arc<Node<V>>, right: Arc<Node<V>>, hash: Hash32 },
 }
 
-impl Node {
+impl<V> Node<V> {
     fn hash(&self) -> Hash32 {
         match self {
             Node::Leaf { hash, .. } | Node::Branch { hash, .. } => *hash,
         }
     }
 
-    fn leaf(addr: Address, account: Account) -> Arc<Node> {
-        let hash = account.leaf_hash(&addr);
-        Arc::new(Node::Leaf { addr, account, hash })
-    }
-
-    fn branch(bit: u16, left: Arc<Node>, right: Arc<Node>) -> Arc<Node> {
+    fn branch(bit: u16, left: Arc<Node<V>>, right: Arc<Node<V>>) -> Arc<Node<V>> {
         let hash = branch_hash(bit, &left.hash(), &right.hash());
         Arc::new(Node::Branch { bit, left, right, hash })
     }
@@ -183,30 +163,30 @@ fn first_difference(a: &Address, b: &Address) -> Option<u16> {
     None
 }
 
-#[derive(Clone, Default)]
-pub struct State {
-    root: Option<Arc<Node>>,
+/// The tree itself: 32-byte keys to values, each leaf hashed as its caller says.
+struct Tree<V> {
+    root: Option<Arc<Node<V>>>,
     len: usize,
 }
 
-impl State {
-    pub fn new() -> State {
-        State::default()
+impl<V> Clone for Tree<V> {
+    fn clone(&self) -> Self {
+        Tree { root: self.root.clone(), len: self.len }
     }
+}
 
-    pub fn len(&self) -> usize {
-        self.len
+impl<V> Default for Tree<V> {
+    fn default() -> Self {
+        Tree { root: None, len: 0 }
     }
+}
 
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    pub fn get(&self, addr: &Address) -> Option<&Account> {
+impl<V> Tree<V> {
+    fn get(&self, addr: &Address) -> Option<&V> {
         let mut node = self.root.as_deref()?;
         loop {
             match node {
-                Node::Leaf { addr: a, account, .. } => return (a == addr).then_some(account),
+                Node::Leaf { addr: a, value, .. } => return (a == addr).then_some(value),
                 Node::Branch { bit, left, right, .. } => {
                     node = if bit_at(addr, *bit) { right } else { left };
                 }
@@ -214,16 +194,14 @@ impl State {
         }
     }
 
-    /// Proof of what this state holds for `addr`, checkable against [`State::root_hash`].
-    pub fn prove(&self, addr: &Address) -> AccountProof {
+    /// The search for `addr` written down: at each branch the bit tested and
+    /// the hash of the side not taken, and the leaf the search ends at.
+    fn search(&self, addr: &Address) -> (Vec<(u16, Hash32)>, Option<(&Address, &V)>) {
         let mut path = Vec::new();
-        let Some(mut node) = self.root.as_deref() else { return AccountProof { path, leaf: None } };
+        let Some(mut node) = self.root.as_deref() else { return (path, None) };
         loop {
             match node {
-                Node::Leaf { addr: found, account, .. } => {
-                    let proven = ProvenAccount { balance: account.balance, nonce: account.nonce, key_digest: account.key.as_ref().map(|k| k.digest()) };
-                    return AccountProof { path, leaf: Some((*found, proven)) };
-                }
+                Node::Leaf { addr: found, value, .. } => return (path, Some((found, value))),
                 Node::Branch { bit, left, right, .. } => {
                     let (taken, beside) = if bit_at(addr, *bit) { (right, left) } else { (left, right) };
                     path.push((*bit, beside.hash()));
@@ -233,14 +211,11 @@ impl State {
         }
     }
 
-    /// The account at `addr`, or an empty account if it does not exist yet.
-    pub fn account(&self, addr: &Address) -> Account {
-        self.get(addr).cloned().unwrap_or_default()
-    }
-
-    pub fn set(&mut self, addr: Address, account: Account) {
+    /// Puts `value` at `addr`; `hash` is the hash of that leaf.
+    fn set(&mut self, addr: Address, value: V, hash: Hash32) {
+        let leaf = Arc::new(Node::Leaf { addr, value, hash });
         let Some(root) = &self.root else {
-            self.root = Some(Node::leaf(addr, account));
+            self.root = Some(leaf);
             self.len = 1;
             return;
         };
@@ -256,53 +231,337 @@ impl State {
             }
         };
         let diff = first_difference(&addr, existing);
-        if diff.is_none() {
-            // Replacing an existing account.
-        } else {
+        if diff.is_some() {
             self.len += 1;
         }
-        self.root = Some(insert(root, &addr, diff, account));
+        self.root = Some(insert(root, &addr, diff, leaf));
     }
 
-    pub fn root_hash(&self) -> Hash32 {
+    /// Takes `addr` out, if it is there. What is left is the tree those keys
+    /// would have made had `addr` never been in it.
+    fn remove(&mut self, addr: &Address) {
+        fn without<V>(node: &Arc<Node<V>>, addr: &Address) -> Option<Arc<Node<V>>> {
+            match node.as_ref() {
+                Node::Leaf { .. } => None,
+                Node::Branch { bit, left, right, .. } => {
+                    let (taken, beside) = if bit_at(addr, *bit) { (right, left) } else { (left, right) };
+                    match without(taken, addr) {
+                        // The side taken was the leaf itself: the other side takes this branch's place.
+                        None => Some(beside.clone()),
+                        Some(rest) if bit_at(addr, *bit) => Some(Node::branch(*bit, left.clone(), rest)),
+                        Some(rest) => Some(Node::branch(*bit, rest, right.clone())),
+                    }
+                }
+            }
+        }
+        if self.get(addr).is_none() {
+            return;
+        }
+        self.root = self.root.as_ref().and_then(|root| without(root, addr));
+        self.len -= 1;
+    }
+
+    fn root_hash(&self) -> Hash32 {
         match &self.root {
             None => tagged("eonproof/state-empty", &[]),
             Some(node) => node.hash(),
         }
     }
 
-    /// Sum of all balances. Linear in the number of accounts; for tests and audits.
-    pub fn total_supply(&self) -> u128 {
-        fn walk(node: &Node) -> u128 {
+    fn each(&self, mut visit: impl FnMut(&Address, &V)) {
+        fn walk<V>(node: &Node<V>, visit: &mut impl FnMut(&Address, &V)) {
             match node {
-                Node::Leaf { account, .. } => u128::from(account.balance),
-                Node::Branch { left, right, .. } => walk(left) + walk(right),
+                Node::Leaf { addr, value, .. } => visit(addr, value),
+                Node::Branch { left, right, .. } => {
+                    walk(left, visit);
+                    walk(right, visit);
+                }
             }
         }
-        self.root.as_deref().map_or(0, walk)
+        if let Some(root) = self.root.as_deref() {
+            walk(root, &mut visit);
+        }
     }
 }
 
-fn insert(node: &Arc<Node>, addr: &Address, diff: Option<u16>, account: Account) -> Arc<Node> {
+fn insert<V>(node: &Arc<Node<V>>, addr: &Address, diff: Option<u16>, leaf: Arc<Node<V>>) -> Arc<Node<V>> {
     match (node.as_ref(), diff) {
         // Descend while this branch splits on an earlier bit than the new key's difference.
         (Node::Branch { bit, left, right, .. }, d) if d.is_none_or(|d| *bit < d) => {
             if bit_at(addr, *bit) {
-                Node::branch(*bit, left.clone(), insert(right, addr, diff, account))
+                Node::branch(*bit, left.clone(), insert(right, addr, diff, leaf))
             } else {
-                Node::branch(*bit, insert(left, addr, diff, account), right.clone())
+                Node::branch(*bit, insert(left, addr, diff, leaf), right.clone())
             }
         }
-        (Node::Leaf { .. }, None) => Node::leaf(*addr, account),
+        (Node::Leaf { .. }, None) => leaf,
         (_, Some(d)) => {
-            let new_leaf = Node::leaf(*addr, account);
             if bit_at(addr, d) {
-                Node::branch(d, node.clone(), new_leaf)
+                Node::branch(d, node.clone(), leaf)
             } else {
-                Node::branch(d, new_leaf, node.clone())
+                Node::branch(d, leaf, node.clone())
             }
         }
         (Node::Branch { .. }, None) => unreachable!("guard above always descends when diff is None"),
+    }
+}
+
+/// Follows a written-down search back up to the root it implies. `None` if
+/// the search could not have been for `addr`.
+fn climb(path: &[(u16, Hash32)], leaf_addr: &Address, leaf: Hash32, addr: &Address) -> Option<Hash32> {
+    let mut hash = leaf;
+    let mut bit_below = 256u32;
+    for (bit, beside) in path.iter().rev() {
+        // Bits are tested in rising order from the root, and the search
+        // goes the way the address's bit says; so does the leaf it ends at.
+        if u32::from(*bit) >= bit_below || bit_at(leaf_addr, *bit) != bit_at(addr, *bit) {
+            return None;
+        }
+        bit_below = u32::from(*bit);
+        hash = if bit_at(addr, *bit) { branch_hash(*bit, beside, &hash) } else { branch_hash(*bit, &hash, beside) };
+    }
+    Some(hash)
+}
+
+/// Proof of what the names tree holds at one key, checkable against the
+/// tree's root: which is the key digest an [`AccountProof`] gives for
+/// [`names_account`], or nothing registered at all if that account has none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameProof {
+    pub path: Vec<(u16, Hash32)>,
+    pub leaf: Option<(Address, NameEntry)>,
+}
+
+impl NameProof {
+    /// What a names tree with this root holds at `key`.
+    pub fn verify(&self, root: &Hash32, key: &Address) -> Result<Option<NameEntry>, BadProof> {
+        let Some((leaf_key, entry)) = &self.leaf else {
+            let empty = self.path.is_empty() && *root == tagged("eonproof/state-empty", &[]);
+            return if empty { Ok(None) } else { Err(BadProof) };
+        };
+        if climb(&self.path, leaf_key, entry.leaf_hash(leaf_key), key) != Some(*root) {
+            return Err(BadProof);
+        }
+        Ok((leaf_key == key).then(|| entry.clone()))
+    }
+
+    pub fn encode(&self, w: &mut Writer) {
+        w.u16(self.path.len() as u16);
+        for (bit, beside) in &self.path {
+            w.u16(*bit).fixed(&beside.0);
+        }
+        match &self.leaf {
+            None => {
+                w.u8(0);
+            }
+            Some((key, entry)) => {
+                w.u8(1).fixed(&key.0);
+                entry.encode(w);
+            }
+        }
+    }
+
+    pub fn decode(r: &mut crate::codec::Reader<'_>) -> Result<NameProof, crate::codec::DecodeError> {
+        use crate::codec::DecodeError::Invalid;
+        let steps = r.u16()?;
+        if steps > 256 {
+            return Err(Invalid("name proof too long"));
+        }
+        let path = (0..steps).map(|_| Ok((r.u16()?, Hash32(r.fixed()?)))).collect::<Result<Vec<_>, crate::codec::DecodeError>>()?;
+        let leaf = match r.u8()? {
+            0 => None,
+            1 => Some((Address(r.fixed()?), NameEntry::decode(r)?)),
+            _ => return Err(Invalid("bad flag in name proof")),
+        };
+        Ok(NameProof { path, leaf })
+    }
+}
+
+/// A registered name as the state holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameRecord {
+    pub name: String,
+    pub owner: Address,
+    /// The last block the name is its owner's to use.
+    pub expires: u64,
+}
+
+#[derive(Clone, Default)]
+pub struct State {
+    accounts: Tree<Account>,
+    /// Registered names and commitments; see the `names` module.
+    names: Tree<NameEntry>,
+}
+
+impl State {
+    pub fn new() -> State {
+        State::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.accounts.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.accounts.len == 0
+    }
+
+    pub fn get(&self, addr: &Address) -> Option<&Account> {
+        self.accounts.get(addr)
+    }
+
+    /// The key digest the leaf at `addr` is hashed with. For every address
+    /// but one it is the account's key. The names account has no key, and
+    /// once anything is registered its leaf carries the root of the names
+    /// tree there instead, so that the state's root commits to every name.
+    fn committed_digest(&self, addr: &Address, account: &Account) -> Option<Hash32> {
+        if *addr == names_account() && self.names.len > 0 {
+            return Some(self.names.root_hash());
+        }
+        account.key.as_ref().map(|key| key.digest())
+    }
+
+    /// Proof of what this state holds for `addr`, checkable against [`State::root_hash`].
+    pub fn prove(&self, addr: &Address) -> AccountProof {
+        let (path, leaf) = self.accounts.search(addr);
+        let leaf = leaf.map(|(found, account)| {
+            (*found, ProvenAccount { balance: account.balance, nonce: account.nonce, key_digest: self.committed_digest(found, account) })
+        });
+        AccountProof { path, leaf }
+    }
+
+    /// The account at `addr`, or an empty account if it does not exist yet.
+    pub fn account(&self, addr: &Address) -> Account {
+        self.get(addr).cloned().unwrap_or_default()
+    }
+
+    pub fn set(&mut self, addr: Address, account: Account) {
+        let hash = leaf_hash(&addr, account.balance, account.nonce, self.committed_digest(&addr, &account).as_ref());
+        self.accounts.set(addr, account, hash);
+    }
+
+    pub fn root_hash(&self) -> Hash32 {
+        self.accounts.root_hash()
+    }
+
+    /// Sum of all balances. Linear in the number of accounts; for tests and audits.
+    pub fn total_supply(&self) -> u128 {
+        let mut total = 0u128;
+        self.accounts.each(|_, account| total += u128::from(account.balance));
+        total
+    }
+
+    /// The registration of `name`, if it has ever been registered and nobody
+    /// has registered it since. It may have run out: compare `expires`.
+    pub fn name(&self, name: &str) -> Option<NameRecord> {
+        match self.names.get(&name_key(name))? {
+            NameEntry::Name { name, owner, expires } => Some(NameRecord { name: name.clone(), owner: *owner, expires: *expires }),
+            NameEntry::Commitment { .. } => None,
+        }
+    }
+
+    /// Every registration, in no particular order. Linear in their number.
+    pub fn names(&self) -> Vec<NameRecord> {
+        let mut all = Vec::new();
+        self.names.each(|_, entry| {
+            if let NameEntry::Name { name, owner, expires } = entry {
+                all.push(NameRecord { name: name.clone(), owner: *owner, expires: *expires });
+            }
+        });
+        all
+    }
+
+    /// Root of the names tree: what the leaf of [`names_account`] commits to.
+    pub fn names_root(&self) -> Hash32 {
+        self.names.root_hash()
+    }
+
+    /// Everything ever paid for names, which nobody can spend.
+    pub fn paid_for_names(&self) -> u64 {
+        self.account(&names_account()).balance
+    }
+
+    /// Proof of what the names tree holds for `name`, checkable against [`State::names_root`].
+    pub fn prove_name(&self, name: &str) -> NameProof {
+        let (path, leaf) = self.names.search(&name_key(name));
+        NameProof { path, leaf: leaf.map(|(key, entry)| (*key, entry.clone())) }
+    }
+
+    /// Changes the names tree and adds `paid` to what the names account
+    /// holds, whose leaf is then hashed again over the tree's new root.
+    fn change_names(&mut self, change: NameChange, paid: u64) {
+        match change {
+            NameChange::Put { key, entry, spent } => {
+                if let Some(commitment) = spent {
+                    self.names.remove(&commitment);
+                }
+                let hash = entry.leaf_hash(&key);
+                self.names.set(key, entry, hash);
+            }
+        }
+        let mut holder = self.account(&names_account());
+        holder.balance += paid;
+        self.set(names_account(), holder);
+    }
+}
+
+/// A change to the names tree that has passed every check.
+enum NameChange {
+    /// Put `entry` at `key`, and take out the commitment it used, if it used one.
+    Put { key: Address, entry: NameEntry, spent: Option<Address> },
+}
+
+/// Checks what `action` asks for against the names registered so far.
+/// Returns what it costs and the change to make.
+fn plan_name(state: &State, from: &Address, action: &NameAction, params: &ChainParams, height: u64) -> Result<(u64, NameChange), TxError> {
+    // The registration of `name` that still stands in the way of anyone else.
+    let held = |name: &str| state.name(name).filter(|record| height <= record.expires.saturating_add(grace(params)));
+    match action {
+        NameAction::Commit { commitment } => {
+            let key = commitment_key(commitment);
+            if let Some(NameEntry::Commitment { height: at }) = state.names.get(&key) {
+                if height.saturating_sub(*at) <= commit_max_age(params) {
+                    return Err(TxError::AlreadyCommitted);
+                }
+            }
+            Ok((0, NameChange::Put { key, entry: NameEntry::Commitment { height }, spent: None }))
+        }
+        NameAction::Register { name, salt } => {
+            if !valid_name(name) {
+                return Err(TxError::BadName);
+            }
+            let committed = commitment_key(&commitment(name, from, salt));
+            let Some(NameEntry::Commitment { height: at }) = state.names.get(&committed) else { return Err(TxError::NoCommitment) };
+            let age = height.saturating_sub(*at);
+            if age < COMMIT_MIN_AGE {
+                return Err(TxError::CommitmentTooNew { wait: COMMIT_MIN_AGE - age });
+            }
+            if age > commit_max_age(params) {
+                return Err(TxError::NoCommitment);
+            }
+            if held(name).is_some() {
+                return Err(TxError::NameTaken);
+            }
+            let entry = NameEntry::Name { name: name.clone(), owner: *from, expires: height.saturating_add(year(params)) };
+            Ok((price(params, name, height), NameChange::Put { key: name_key(name), entry, spent: Some(committed) }))
+        }
+        NameAction::Renew { name } => {
+            let Some(record) = held(name) else { return Err(TxError::NameNotRegistered) };
+            let expires = record.expires.saturating_add(year(params));
+            if expires.saturating_sub(height) > max_ahead(params) {
+                return Err(TxError::NameTooFarAhead);
+            }
+            let entry = NameEntry::Name { name: record.name, owner: record.owner, expires };
+            Ok((price(params, name, height), NameChange::Put { key: name_key(name), entry, spent: None }))
+        }
+        NameAction::Transfer { name, to } => {
+            let Some(record) = state.name(name).filter(|record| height <= record.expires) else { return Err(TxError::NameNotRegistered) };
+            if record.owner != *from {
+                return Err(TxError::NotNameOwner);
+            }
+            let entry = NameEntry::Name { name: record.name, owner: *to, expires: record.expires };
+            Ok((0, NameChange::Put { key: name_key(name), entry, spent: None }))
+        }
     }
 }
 
@@ -337,12 +596,34 @@ pub enum TxError {
     Expired { valid_until: u64, height: u64 },
     /// This network takes only transactions that name the last block they are valid in.
     MissingExpiry,
+    /// Not a name that can be registered.
+    BadName,
+    /// The name is someone's, or was until too recently.
+    NameTaken,
+    /// Nobody holds the name, or its time has run out.
+    NameNotRegistered,
+    NotNameOwner,
+    /// The sender has not committed to this name with this secret, or did so too long ago.
+    NoCommitment,
+    /// The commitment must be buried under this many more blocks first.
+    CommitmentTooNew { wait: u64 },
+    AlreadyCommitted,
+    /// The name is already paid for as far ahead as it may be.
+    NameTooFarAhead,
 }
 
 impl fmt::Display for TxError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TxError::WrongChain => write!(f, "transaction is for a different chain"),
+            TxError::BadName => write!(f, "a name is 3 to 32 lowercase letters, digits and hyphens, with no hyphen first, last or doubled"),
+            TxError::NameTaken => write!(f, "that name is taken"),
+            TxError::NameNotRegistered => write!(f, "nobody holds that name now"),
+            TxError::NotNameOwner => write!(f, "that name belongs to another address"),
+            TxError::NoCommitment => write!(f, "the name has to be reserved first, by this address, within the last day"),
+            TxError::CommitmentTooNew { wait } => write!(f, "the reservation needs {wait} more blocks before the name can be registered"),
+            TxError::AlreadyCommitted => write!(f, "that reservation is already recorded"),
+            TxError::NameTooFarAhead => write!(f, "the name is already paid for as far ahead as it can be"),
             TxError::MemoTooLong => write!(f, "memo is longer than {MAX_MEMO_BYTES} bytes"),
             TxError::NotYetAllowed => write!(f, "this network does not accept this kind of transaction yet"),
             TxError::Expired { valid_until, height } => write!(f, "the transaction was valid until block {valid_until}; the next block is {height}"),
@@ -435,9 +716,12 @@ fn apply(
             return Err(TxError::NotYetAllowed);
         }
     }
+    if matches!(body.action, TxAction::Name(_)) && !params.names_allowed(height) {
+        return Err(TxError::NotYetAllowed);
+    }
     let new_multi_key = match &body.action {
         TxAction::RotateKey { new_key } => new_key.as_multi().is_some(),
-        TxAction::Transfer { .. } => false,
+        TxAction::Transfer { .. } | TxAction::Name(_) => false,
     };
     if (new_multi_key || revealed_key.is_some_and(|key| key.as_multi().is_some())) && !params.upgraded(height) {
         return Err(TxError::NotYetAllowed);
@@ -463,6 +747,8 @@ fn apply(
     }
     let next_nonce = sender.nonce.checked_add(1).ok_or(TxError::NonceExhausted)?;
 
+    // For a name: what to change, once everything else has been checked. `amount` is then its price.
+    let mut name_change = None;
     let amount = match &body.action {
         TxAction::Transfer { amount, .. } => {
             if *amount == 0 {
@@ -474,6 +760,14 @@ fn apply(
             *amount
         }
         TxAction::RotateKey { .. } => 0,
+        TxAction::Name(action) => {
+            if signatures.is_some_and(|(_, proof)| !proof.is_empty()) {
+                return Err(TxError::UnexpectedRotationProof);
+            }
+            let (cost, change) = plan_name(state, &body.from, action, params, height)?;
+            name_change = Some(change);
+            cost
+        }
     };
     let needed = u128::from(body.fee) + u128::from(amount);
     if u128::from(sender.balance) < needed {
@@ -524,7 +818,7 @@ fn apply(
             let base = if *to == body.from { sender.balance - (needed as u64) } else { state.account(to).balance };
             Some((*to, base.checked_add(*amount).ok_or(TxError::BalanceOverflow)?))
         }
-        TxAction::RotateKey { .. } => None,
+        TxAction::RotateKey { .. } | TxAction::Name(_) => None,
     };
 
     // ---- all checks passed; apply ----
@@ -536,6 +830,10 @@ fn apply(
         let mut recipient = state.account(&to);
         recipient.balance = new_balance;
         state.set(to, recipient);
+    }
+    if let Some(change) = name_change {
+        // The price cannot overflow what the names account holds: every coin it is paid already existed.
+        state.change_names(change, amount);
     }
     Ok(body.fee)
 }
@@ -562,6 +860,33 @@ mod tests {
     }
 
     const FEE: u64 = 100_000;
+
+    /// Taking keys out leaves exactly the tree the rest would have made.
+    #[test]
+    fn removing_keys_leaves_the_tree_the_others_make() {
+        let entry = |n: u32| NameEntry::Commitment { height: u64::from(n) };
+        let put = |tree: &mut Tree<NameEntry>, n: u32| tree.set(addr(n), entry(n), entry(n).leaf_hash(&addr(n)));
+        let mut all = Tree::default();
+        let mut kept = Tree::default();
+        for n in 0..200u32 {
+            put(&mut all, n);
+            if n % 3 != 0 {
+                put(&mut kept, n);
+            }
+        }
+        for n in (0..200u32).rev().filter(|n| n % 3 == 0) {
+            all.remove(&addr(n));
+            all.remove(&addr(n)); // a second time changes nothing
+        }
+        all.remove(&addr(9_999)); // nor does a key that was never there
+        assert_eq!((all.root_hash(), all.len), (kept.root_hash(), kept.len));
+        assert!(all.get(&addr(3)).is_none() && all.get(&addr(4)).is_some());
+        // Down to nothing.
+        for n in 0..200u32 {
+            all.remove(&addr(n));
+        }
+        assert_eq!((all.root_hash(), all.len), (Tree::<NameEntry>::default().root_hash(), 0));
+    }
 
     #[test]
     fn tree_shape_is_independent_of_insertion_order() {

@@ -251,6 +251,30 @@ confirmed payments that stamp it, oldest first (`id`, `by`, `block_height`,
 `timestamp`, `confirmations`), or 404. The explorer's Timestamps page does
 the same for a file chosen in the browser, without uploading it.
 
+## Names
+
+On a network that has them, an address can hold a name such as `glibx`:
+3 to 32 lowercase letters, digits and hyphens. A name is a way to find an
+address and nothing more. **Credit and pay by address.** If a customer gives
+a name, look it up, show them the address it leads to, and store the
+address: a name can be handed on or run out, an address cannot.
+
+```
+eonproof name glibx
+eonproof names ADDRESS
+eonproof register-name --wallet my.json --name glibx
+eonproof renew-name --wallet my.json --name glibx
+eonproof give-name --wallet my.json --name glibx --to ADDRESS
+```
+
+`GET /name/NAME` on the node's interface answers with `state` (`held`,
+`lapsed` or `free`), `owner`, `expires_height` and `price_per_year`;
+`GET /names/ADDRESS` lists what an address holds. The explorer interface has
+the same at `/api/name/NAME`, lists `names` in `/api/address/ADDRESS`, and
+its search takes a name. A registration lasts a year and costs a price that
+follows the block reward and is destroyed. `names_height` in `/status` is
+the first block that takes them, or null.
+
 ## Addresses
 
 `ep` followed by 72 hexadecimal characters on the main network, `tep` on

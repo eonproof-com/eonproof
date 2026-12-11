@@ -77,3 +77,19 @@ const SCHEMES: Record<string, { label: string; parts: ("classical" | "lattice" |
 export function scheme(name: string) {
   return SCHEMES[name] ?? { label: name, parts: [] };
 }
+
+/** What a transaction about a name does, in a few words; null for any other transaction. */
+export function nameAction(tx: { type: string; name?: string | null }): string | null {
+  switch (tx.type) {
+    case "name_commit":
+      return "Reserves a name";
+    case "name_register":
+      return `Registers ${tx.name ?? "a name"}`;
+    case "name_renew":
+      return `Renews ${tx.name ?? "a name"}`;
+    case "name_transfer":
+      return `Hands on ${tx.name ?? "a name"}`;
+    default:
+      return null;
+  }
+}

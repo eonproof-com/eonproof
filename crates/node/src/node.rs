@@ -15,7 +15,7 @@ use eonproof_core::mempool::{Mempool, MempoolError};
 use eonproof_core::miner::{build_template, template_budget};
 use eonproof_core::params::ChainParams;
 use eonproof_core::sig::{AccountKey, Address, Scheme, SecretKey};
-use eonproof_core::state::{AccountProof, TxError};
+use eonproof_core::state::{AccountProof, NameProof, NameRecord, TxError};
 use eonproof_core::tx::Tx;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read};
@@ -297,6 +297,13 @@ pub struct PeerInfo {
     pub connected_secs: u64,
 }
 
+/// Which registered names to list.
+pub enum NameQuery {
+    Named(String),
+    OwnedBy(Address),
+    All,
+}
+
 #[derive(Clone, Debug)]
 pub struct AccountInfo {
     pub balance: u64,
@@ -363,6 +370,11 @@ enum Request {
     WaitingTx(Hash32, Sender<Option<(Arc<Tx>, Option<usize>)>>),
     Peers(Sender<Vec<PeerInfo>>),
     Account(Address, Sender<AccountInfo>),
+    /// Registered names, as of the tip: one, those of an address, or all of them.
+    Names(NameQuery, Sender<Vec<NameRecord>>),
+    /// What the state after the main-chain block at a height (the tip if `None`) holds for a name, with proof:
+    /// the header, the proof of the names account under its state root, and the proof of the name under that.
+    NameProof(String, Option<u64>, Sender<Option<(BlockHeader, AccountProof, NameProof)>>),
     Block(BlockRef, Sender<Option<Block>>),
     /// Up to this many main-chain headers from a height upwards.
     Headers(u64, usize, Sender<Vec<BlockHeader>>),
@@ -473,6 +485,16 @@ impl NodeClient {
 
     pub fn account(&self, addr: Address) -> Result<AccountInfo, String> {
         ask(&self.events, |tx| Request::Account(addr, tx))
+    }
+
+    /// Registered names as of the tip. A name whose time has run out is still listed until someone else registers it.
+    pub fn names(&self, which: NameQuery) -> Result<Vec<NameRecord>, String> {
+        ask(&self.events, |tx| Request::Names(which, tx))
+    }
+
+    /// `None` if the node no longer keeps the state at that height.
+    pub fn name_proof(&self, name: String, height: Option<u64>) -> Result<Option<(BlockHeader, AccountProof, NameProof)>, String> {
+        ask(&self.events, |tx| Request::NameProof(name, height, tx))
     }
 
     pub fn block(&self, which: BlockRef) -> Result<Option<Block>, String> {
@@ -2359,6 +2381,23 @@ impl Node {
                     key_digest: account.key.as_ref().map(|k| k.digest()),
                     key_known: account.key.is_some() || self.mempool.has_pending(&addr),
                 });
+            }
+            Request::Names(which, reply) => {
+                let state = self.chain.tip_state();
+                let mut found = match which {
+                    NameQuery::Named(name) => state.name(&name).into_iter().collect(),
+                    NameQuery::OwnedBy(owner) => state.names().into_iter().filter(|record| record.owner == owner).collect(),
+                    NameQuery::All => state.names(),
+                };
+                found.sort_by(|a: &NameRecord, b| a.name.cmp(&b.name));
+                let _ = reply.send(found);
+            }
+            Request::NameProof(name, height, reply) => {
+                let found = self.chain.main_hash_at(height.unwrap_or(self.chain.height())).and_then(|hash| {
+                    let state = self.chain.state_after(&hash)?;
+                    Some((self.chain.header(&hash)?.clone(), state.prove(&eonproof_core::names::names_account()), state.prove_name(&name)))
+                });
+                let _ = reply.send(found);
             }
             Request::Headers(from, count, reply) => {
                 let headers = (from..from.saturating_add(count as u64))

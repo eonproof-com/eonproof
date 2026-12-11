@@ -42,8 +42,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 required
                 autoComplete="off"
                 spellCheck={false}
-                aria-label="Search by height, block hash, transaction id or address"
-                placeholder="Height, block hash, transaction id or address"
+                aria-label="Search by height, block hash, transaction id, address or name"
+                placeholder="Height, block hash, transaction id, address or name"
                 className="min-w-0 flex-1 rounded-md border border-line bg-fog px-3 py-2 font-mono text-xs placeholder:font-sans placeholder:text-sm placeholder:text-slate"
               />
               <button type="submit" className="rounded-md bg-ink px-4 py-2 text-sm font-semibold text-fog">

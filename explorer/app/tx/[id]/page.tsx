@@ -3,7 +3,7 @@ import Link from "next/link";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { AddressLink, Fact, Facts, Notice, PageTitle, SchemeBadge, WorkHash } from "@/components/ui";
 import { getStatus, getTx } from "@/lib/api";
-import { TICKER, age, bytes, coins, duration, group, rate, utc } from "@/lib/format";
+import { TICKER, age, bytes, coins, duration, group, nameAction, rate, utc } from "@/lib/format";
 
 export const metadata: Metadata = { title: "Transaction" };
 
@@ -30,6 +30,8 @@ export default async function TxPage({ params }: PageProps<"/tx/[id]">) {
       <PageTitle kind={pending ? "Transaction, not yet in a block" : "Transaction"}>
         {tx.type === "transfer"
           ? `${coins(tx.amount_coins ?? "0")} ${TICKER} ${pending ? "on its way" : "sent"}`
+          : nameAction(tx)
+            ? `${nameAction(tx)}${pending ? ", once a block includes it" : ""}`
           : pending
             ? "Signing key about to change"
             : "Signing key changed"}
@@ -94,8 +96,19 @@ export default async function TxPage({ params }: PageProps<"/tx/[id]">) {
         <Fact label="From">
           <AddressLink address={tx.from} />
         </Fact>
+        {nameAction(tx) && (
+          <Fact label="Name">
+            {tx.name ? <strong>{tx.name}</strong> : <span className="text-slate">Not shown yet</span>}
+            <p className="mt-1 text-sm text-slate">
+              {tx.type === "name_commit" && "A reservation. It hides the name until the sender registers it a few blocks later, so that nobody who sees the registration can take the name first."}
+              {tx.type === "name_register" && "Registered to the sender for a year. The price of the name is destroyed; it is not part of the fee."}
+              {tx.type === "name_renew" && "A year added. The price of the year is destroyed; it is not part of the fee. The name stays with its owner, whoever paid."}
+              {tx.type === "name_transfer" && "Handed to another address, which now holds it for the time it had left."}
+            </p>
+          </Fact>
+        )}
         {tx.to && (
-          <Fact label="To">
+          <Fact label={tx.type === "name_transfer" ? "Handed to" : "To"}>
             <AddressLink address={tx.to} />
           </Fact>
         )}

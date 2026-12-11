@@ -123,7 +123,7 @@ fn join(key: &AccountKey, domain: Domain, signed: &[u8], parts: &[Part], what: &
 pub fn signed_len(body: &TxBody, key: &AccountKey, reveal: bool) -> usize {
     let rotation_proof = match &body.action {
         TxAction::RotateKey { new_key } => vec![0; new_key.max_signature_len()],
-        TxAction::Transfer { .. } => Vec::new(),
+        TxAction::Transfer { .. } | TxAction::Name(_) => Vec::new(),
     };
     Tx { body: body.clone(), auth_key: reveal.then(|| key.clone()), signature: vec![0; key.max_signature_len()], rotation_proof }.encoded_len()
 }
@@ -192,6 +192,9 @@ impl Request {
                     }
                 }
             }
+            TxAction::Name(action) => {
+                out += &format!("name         {}\n", action.describe());
+            }
         }
         out += &format!("fee          {} EPROOF\nnumber       {} (this account's transactions are numbered from 0)\n", format_coins(body.fee), body.nonce);
         if let Some(last) = body.valid_until {
@@ -246,7 +249,7 @@ impl Request {
         let signature = join(&key, Domain::Transaction, &signed, &self.signatures, "signature")?;
         let rotation_proof = match &body.action {
             TxAction::RotateKey { new_key } => join(new_key, Domain::RotationProof, &signed, &self.proofs, "new-key signature")?,
-            TxAction::Transfer { .. } => Vec::new(),
+            TxAction::Transfer { .. } | TxAction::Name(_) => Vec::new(),
         };
         Ok(Tx { body, auth_key: self.reveal.then_some(key), signature, rotation_proof })
     }

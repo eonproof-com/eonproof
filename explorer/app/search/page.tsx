@@ -14,8 +14,8 @@ export default async function SearchPage({ searchParams }: PageProps<"/search">)
   return (
     <Notice title="Nothing matches that search">
       <p>
-        Search for a block height, a 64-character block hash or transaction id, or an address starting with{" "}
-        <span className="font-mono text-sm">ep</span>. A transaction appears here once a block has confirmed it.
+        Search for a block height, a 64-character block hash or transaction id, an address starting with{" "}
+        <span className="font-mono text-sm">ep</span>, or a registered name. A transaction appears here once a block has confirmed it.
       </p>
     </Notice>
   );
