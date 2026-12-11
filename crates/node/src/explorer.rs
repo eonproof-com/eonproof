@@ -291,6 +291,7 @@ impl Explorer {
             ["api", "light", "headers"] => self.light_headers(query),
             ["api", "light", "account", addr] => self.light_account(addr, query),
             ["api", "light", "name", name] => self.light_name(name, query),
+            ["api", "light", "names", addr] => self.light_names(addr),
             ["api", "light", "tx", id] => self.light_tx(id),
             ["api", "light", "history", addr] => self.light_history(addr),
             _ => Page::NotFound("unknown endpoint".into()),
@@ -684,6 +685,18 @@ impl Explorer {
     }
 
     /// The recent transactions of an address, each with the proof that it is in its block.
+    /// The names an address is said to hold, for a wallet that keeps only headers: it asks
+    /// for a proof of each (`light_name`) and believes none without one.
+    fn light_names(&self, text: &str) -> Page {
+        let Ok(addr) = Address::parse(text) else {
+            return Page::BadRequest("not a valid address".into());
+        };
+        match self.names_of(&addr) {
+            Ok(names) => Page::Json(json!({ "address": addr.to_string(), "names": names })),
+            Err(_) => Page::Unavailable,
+        }
+    }
+
     /// Those whose signatures this node has discarded are left out and counted in `unproved`.
     fn light_history(&self, text: &str) -> Page {
         let Ok(addr) = Address::parse(text) else {

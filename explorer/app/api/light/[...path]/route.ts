@@ -8,7 +8,7 @@ import { limiter, visitorOf } from "@/lib/visitor";
  * against proof of work, so nothing here needs to be trusted or kept secret;
  * the limits are only to keep one caller from occupying the node.
  */
-const READS = /^(headers|account\/[a-z]{1,8}[0-9a-f]{72}|history\/[a-z]{1,8}[0-9a-f]{72}|tx\/[0-9a-f]{64}|name\/[a-z0-9-]{3,32})$/;
+const READS = /^(headers|account\/[a-z]{1,8}[0-9a-f]{72}|history\/[a-z]{1,8}[0-9a-f]{72}|tx\/[0-9a-f]{64}|name\/[a-z0-9-]{3,32}|names\/[a-z]{1,8}[0-9a-f]{72})$/;
 const QUERY = /^(\?[a-z]+=[0-9]{1,20}(&[a-z]+=[0-9]{1,20})?)?$/;
 /** A transaction in hex: the largest the chain allows is well under this. */
 const MAX_SUBMIT_CHARS = 400_000;

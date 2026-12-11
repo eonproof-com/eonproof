@@ -247,7 +247,7 @@ impl Source for NameLiar {
             return Ok((status, answer));
         }
         let mut value: Value = serde_json::from_str(&answer).unwrap();
-        if path.starts_with("/api/address/") {
+        if path.starts_with("/api/light/names/") {
             value["names"] = json!([{ "name": "glibx" }]);
         }
         if path.starts_with("/api/light/name/") && self.alter_proofs.load(Ordering::SeqCst) {

@@ -329,7 +329,7 @@ impl Shared {
         let addr = Address::parse(text).map_err(|_| fail(400, "invalid address"))?;
         let mut names = Vec::new();
         for source in &self.sources {
-            let Ok((200, body)) = source.request("GET", &format!("/api/address/{addr}"), "") else { continue };
+            let Ok((200, body)) = source.request("GET", &format!("/api/light/names/{addr}"), "") else { continue };
             let Ok(value) = serde_json::from_str::<Value>(&body) else { continue };
             for claimed in value["names"].as_array().into_iter().flatten().filter_map(|n| n["name"].as_str()).take(50) {
                 if !eonproof_core::names::valid_name(claimed) {
