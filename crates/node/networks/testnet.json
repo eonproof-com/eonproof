@@ -19,6 +19,7 @@
   "expiry_height": 7000,
   "retarget_height": 9000,
   "retarget_half_life_secs": 3600,
+  "names_height": 6900,
   "alloc": [],
   "checkpoints": [],
   "seeds": [
