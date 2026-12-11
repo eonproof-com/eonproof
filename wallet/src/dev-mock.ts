@@ -9,6 +9,9 @@ let open = false;
 let replaced: "speed" | "cancel" | null = null;
 let mining: { cpu: boolean; gpu: boolean; threads: number; pool: string; since: number } | null = null;
 let lastPool = "";
+let myNames: string[] = [];
+let registeringName: string | null = null;
+let registeringLooks = 0;
 const holder = (i: number, signed: number) => ({ position: i + 1, scheme: "hybrid-ed25519-ml-dsa-65", digest: `${"abcdef"[i] ?? "9"}4`.repeat(32), mine: i === 1, signed: i < signed });
 const sharedAccount = { name: "Treasury", address: "ep" + "5c".repeat(36), threshold: 2, holders: [0, 1, 2].map((i) => holder(i, 0)), keys: ["a", "b", "c"].map((k) => `hybrid-ed25519-ml-dsa-65:${k.repeat(40)}`), mine: true };
 let shared = [sharedAccount];
@@ -107,6 +110,41 @@ mockIPC(async (command, args) => {
       const signed = JSON.parse(a.text) as { address: string; message: string };
       return { address: signed.address, message: signed.message, scheme: "hybrid-ed25519-ml-dsa-65", good: true, checked_chain: true, verdict: "Signed by the key this address answers to now." };
     }
+    case "resolve_recipient": {
+      const text = a.text.trim().toLowerCase();
+      if (text.startsWith("ep") && text.length > 40) return { address: a.text.trim(), name: null };
+      if (text === "glibx") return { address: friend, name: "glibx" };
+      throw `Nobody holds the name ${text}. Check the spelling, or ask for the address.`;
+    }
+    case "lookup_name": {
+      const name = a.name.trim().toLowerCase();
+      const taken = name === "glibx" || myNames.includes(name);
+      return { name, state: taken ? "held" : "free", owner: taken ? (myNames.includes(name) ? address : friend) : null, mine: myNames.includes(name), expires_height: taken ? 310000 : null, expires_in_secs: taken ? 300 * 86400 : null, price: name.length <= 3 ? "100" : name.length === 4 ? "10" : "1" };
+    }
+    case "names": {
+      // Each look moves a registration one step on, as the real wallet does when it is time.
+      if (registeringName && ++registeringLooks >= 3) {
+        myNames.push(registeringName);
+        registeringName = null;
+      }
+      return {
+        names: myNames.map((name) => ({ name, state: "held", owner: address, mine: true, expires_height: 310000, expires_in_secs: 364 * 86400, price: name.length <= 3 ? "100" : name.length === 4 ? "10" : "1" })),
+        registering: registeringName ? { name: registeringName, step: registeringLooks >= 2 ? "registering" : "reserved", blocks_left: 3 - registeringLooks } : null,
+        note: null,
+        open: true,
+        opens_at: 0,
+      };
+    }
+    case "register_name":
+      registeringName = a.name;
+      registeringLooks = 0;
+      return { names: [], registering: { name: a.name, step: "reserved", blocks_left: 3 }, note: null, open: true, opens_at: 0 };
+    case "renew_name":
+      return { outcome: "sent", id: "e7".repeat(32), message: null };
+    case "give_name":
+      if (a.password !== "demo") throw "That password does not open this wallet. Nothing was sent.";
+      myNames = myNames.filter((name) => name !== a.name);
+      return { outcome: "sent", id: "e8".repeat(32), message: null };
     case "request_sign": {
       if (a.password !== "demo") throw "That password does not open this wallet. Nothing was signed.";
       const before = JSON.parse(a.text) as { signed: number; to: string; amount: string; memo: string };

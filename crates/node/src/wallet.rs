@@ -73,7 +73,8 @@ pub struct WalletInfo {
     pub address_matches_key: bool,
 }
 
-pub(crate) fn random<const N: usize>() -> Result<[u8; N], String> {
+/// Bytes from the system's random number generator.
+pub fn random<const N: usize>() -> Result<[u8; N], String> {
     let mut out = [0u8; N];
     aws_lc_rs::rand::fill(&mut out).map_err(|_| "system random number generator failed".to_string())?;
     Ok(out)

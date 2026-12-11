@@ -221,6 +221,15 @@ export const api = {
   requestView: (text: string) => invoke<SigningRequest>("request_view", { text }),
   signMessage: (message: string, password: string) => invoke<string>("sign_message", { message, password }),
   verifyMessage: (text: string) => invoke<MessageCheck>("verify_message", { text }),
+  /** Who holds a name on the chain, or that it is free and what a year costs. */
+  lookupName: (name: string) => invoke<NameView>("lookup_name", { name }),
+  /** The address a payment typed as an address or a name goes to. */
+  resolveRecipient: (text: string) => invoke<Recipient>("resolve_recipient", { text }),
+  /** The account's names and any registration under way, which this moves on when it is time. */
+  names: () => invoke<Names>("names"),
+  registerName: (name: string, price: string) => invoke<Names>("register_name", { name, price }),
+  renewName: (name: string, price: string) => invoke<Sent>("renew_name", { name, price }),
+  giveName: (name: string, to: string, password: string) => invoke<Sent>("give_name", { name, to, password }),
   requestSign: (text: string, password: string) => invoke<SigningRequest>("request_sign", { text, password }),
   requestSend: (text: string) => invoke<Sent>("request_send", { text }),
   openExplorer: (what: "address" | "tx" | "block", id: string) => invoke<void>("open_explorer", { what, id }),
@@ -303,6 +312,28 @@ export async function copyText(text: string): Promise<boolean> {
 }
 
 /** What checking a signed message found. */
+/** A name registered on the chain. */
+export type NameView = {
+  name: string;
+  state: "held" | "lapsed" | "free";
+  owner: string | null;
+  mine: boolean;
+  expires_height: number | null;
+  expires_in_secs: number | null;
+  /** What a year of it costs now, in coins. */
+  price: string;
+};
+
+export type Names = {
+  names: NameView[];
+  registering: { name: string; step: "reserved" | "registering"; blocks_left: number } | null;
+  note: string | null;
+  open: boolean;
+  opens_at: number | null;
+};
+
+export type Recipient = { address: string; name: string | null };
+
 export interface MessageCheck {
   address: string;
   message: string;

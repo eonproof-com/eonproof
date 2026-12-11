@@ -173,6 +173,36 @@ fn verify_message(app: State<'_, App>, text: String) -> Reply<MessageCheck> {
 }
 
 #[tauri::command(async)]
+fn lookup_name(app: State<'_, App>, name: String) -> Reply<NameView> {
+    lookup_name_impl(&app, name)
+}
+
+#[tauri::command(async)]
+fn resolve_recipient(app: State<'_, App>, text: String) -> Reply<Recipient> {
+    resolve_recipient_impl(&app, text)
+}
+
+#[tauri::command(async)]
+fn names(app: State<'_, App>) -> Reply<Names> {
+    names_impl(&app)
+}
+
+#[tauri::command(async)]
+fn register_name(app: State<'_, App>, name: String, price: String) -> Reply<Names> {
+    register_name_impl(&app, name, price)
+}
+
+#[tauri::command(async)]
+fn renew_name(app: State<'_, App>, name: String, price: String) -> Reply<Sent> {
+    renew_name_impl(&app, name, price)
+}
+
+#[tauri::command(async)]
+fn give_name(app: State<'_, App>, name: String, to: String, password: String) -> Reply<Sent> {
+    give_name_impl(&app, name, to, password)
+}
+
+#[tauri::command(async)]
 fn request_sign(app: State<'_, App>, text: String, password: String) -> Reply<RequestView> {
     request_sign_impl(&app, text, password)
 }
@@ -321,6 +351,12 @@ pub fn run() {
             request_sign,
             sign_message,
             verify_message,
+            lookup_name,
+            resolve_recipient,
+            names,
+            register_name,
+            renew_name,
+            give_name,
             request_send,
             open_explorer,
             mining_status,

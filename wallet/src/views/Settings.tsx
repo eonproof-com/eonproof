@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Messages } from "./Messages";
+import { Names } from "./Names";
 import {
   api,
   message,
@@ -32,6 +33,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
   const [moving, setMoving] = useState(false);
   const [networkError, setNetworkError] = useState<string | null>(null);
   const [messages, setMessages] = useState(false);
+  const [namesOpen, setNamesOpen] = useState(false);
 
   const load = (s: Settings) => {
     setSettings(s);
@@ -87,6 +89,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
 
   if (!settings) return null;
   if (messages) return <Messages me={session.address} onBack={() => setMessages(false)} />;
+  if (namesOpen) return <Names me={session.address} onBack={() => setNamesOpen(false)} />;
 
   return (
     <div className="space-y-8">
@@ -101,6 +104,15 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
           </div>
           <KeyChange session={session} overview={overview} onChanged={onChanged} />
           <RecoveryPhrase session={session} />
+          <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
+            <div>
+              <p className="font-medium">Names</p>
+              <p className="text-slate">Register a short name on the chain that leads to this address, so people can pay it instead.</p>
+            </div>
+            <Button variant="quiet" onClick={() => setNamesOpen(true)}>
+              Open
+            </Button>
+          </div>
           <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
             <div>
               <p className="font-medium">Signed messages</p>

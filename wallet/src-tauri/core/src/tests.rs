@@ -1355,3 +1355,70 @@ fn a_message_is_signed_by_one_wallet_and_checked_by_another() {
     let their_address = serde_json::from_str::<serde_json::Value>(&theirs).unwrap()["address"].as_str().unwrap().to_string();
     assert!(verify_message_impl(&checker, proof.replace(&mine, &their_address)).is_err());
 }
+
+#[test]
+fn a_name_is_registered_paid_to_renewed_and_handed_on() {
+    let scheme = "hybrid-ed25519-ml-dsa-65";
+    let (owner, payer) = (temp_app("name-owner"), temp_app("name-payer"));
+    let mine = create_wallet_impl(&owner, "Main".into(), PASSWORD.into(), scheme.into()).unwrap().address;
+    let theirs = create_wallet_impl(&payer, "Main".into(), PASSWORD.into(), scheme.into()).unwrap().address;
+    let node = start_node(909_077, vec![(Address::parse(&mine).unwrap(), 100 * COIN), (Address::parse(&theirs).unwrap(), 100 * COIN)]);
+    for app in [&owner, &payer] {
+        set_settings_impl(app, node.rpc.to_string(), node.explorer.to_string(), false, false).unwrap();
+    }
+
+    // Free, priced, and not yet a way to pay anyone.
+    let before = names_impl(&owner).unwrap();
+    assert!(before.open && before.names.is_empty() && before.registering.is_none());
+    let free = lookup_name_impl(&owner, " Glibx ".into()).unwrap();
+    assert_eq!((free.name.as_str(), free.state.as_str(), free.mine, free.price.as_str()), ("glibx", "free", false, "5"));
+    assert!(lookup_name_impl(&owner, "a_b".into()).unwrap_err().contains("3 to 32"));
+    assert!(resolve_recipient_impl(&payer, "glibx".into()).unwrap_err().contains("Nobody holds"));
+    assert!(resolve_recipient_impl(&payer, "not a name!".into()).unwrap_err().contains("not a valid address"));
+    assert_eq!(resolve_recipient_impl(&payer, mine.clone()).unwrap().name, None);
+
+    // A price other than the one shown starts nothing. The right one reserves the name.
+    assert!(register_name_impl(&owner, "glibx".into(), "4".into()).unwrap_err().contains("price changed"));
+    let started = register_name_impl(&owner, "glibx".into(), "5".into()).unwrap();
+    assert_eq!(started.registering.as_ref().map(|r| (r.name.as_str(), r.step.as_str())), Some(("glibx", "reserved")));
+    assert!(register_name_impl(&owner, "other".into(), "5".into()).unwrap_err().contains("One name at a time"));
+    // The other wallet sees nothing of it, and has no registration of its own.
+    assert!(names_impl(&payer).unwrap().registering.is_none());
+
+    // Looking again moves it on, as the open page does, until the name is the account's.
+    wait_for("the name to be registered", || names_impl(&owner).is_ok_and(|n| n.registering.is_none() && n.names.len() == 1));
+    let held = names_impl(&owner).unwrap();
+    assert_eq!((held.names[0].name.as_str(), held.names[0].state.as_str(), held.names[0].mine, held.note.as_deref()), ("glibx", "held", true, None));
+    assert!(!owner.dir.join("name-registration.json").exists());
+    // It cost the price and two small fees.
+    let balance = |app: &App| parse_coins(&overview_impl(app).unwrap().balance).unwrap();
+    assert!(balance(&owner) < 95 * COIN && balance(&owner) > 95 * COIN - COIN / 100);
+    assert!(register_name_impl(&payer, "glibx".into(), "5".into()).unwrap_err().contains("taken"));
+
+    // The other wallet pays to the name: it is shown the address, and the address is what is paid.
+    let to = resolve_recipient_impl(&payer, "GLIBX".into()).unwrap();
+    assert_eq!((to.address.as_str(), to.name.as_deref()), (mine.as_str(), Some("glibx")));
+    let quote = quote_payment_impl(&payer, to.address.clone(), "2".into()).unwrap();
+    send_payment_impl(&payer, to.address, "2".into(), quote.fee).unwrap();
+    wait_for("the payment to the name to arrive", || balance(&owner) > 96 * COIN);
+
+    // Anyone may renew it; the owner stays. Only the owner hands it on, with the password.
+    assert!(renew_name_impl(&payer, "glibx".into(), "1".into()).unwrap_err().contains("price changed"));
+    renew_name_impl(&payer, "glibx".into(), "5".into()).unwrap();
+    let first_end = held.names[0].expires_height.unwrap();
+    wait_for("the renewal", || lookup_name_impl(&owner, "glibx".into()).is_ok_and(|n| n.expires_height.unwrap() > first_end));
+    assert!(lookup_name_impl(&payer, "glibx".into()).is_ok_and(|n| !n.mine && n.owner.as_deref() == Some(mine.as_str())));
+    assert!(give_name_impl(&payer, "glibx".into(), Address([0x42; 32]).to_string(), PASSWORD.into()).unwrap_err().contains("does not hold"));
+    assert!(give_name_impl(&owner, "glibx".into(), theirs.clone(), "wrong".into()).unwrap_err().contains("Nothing was sent"));
+    assert!(give_name_impl(&owner, "glibx".into(), mine.clone(), PASSWORD.into()).unwrap_err().contains("already holds"));
+    give_name_impl(&owner, "glibx".into(), theirs.clone(), PASSWORD.into()).unwrap();
+    wait_for("the name to change hands", || names_impl(&payer).is_ok_and(|n| n.names.len() == 1 && n.names[0].mine));
+    assert!(names_impl(&owner).unwrap().names.is_empty());
+    assert_eq!(resolve_recipient_impl(&owner, "glibx".into()).unwrap().address, theirs);
+
+    // By command name, as a phone shell calls it.
+    let by_name = dispatch::call(&owner, "lookup_name", &serde_json::json!({ "name": "glibx" })).unwrap();
+    assert_eq!((by_name["state"].as_str(), by_name["owner"].as_str()), (Some("held"), Some(theirs.as_str())));
+    assert_eq!(dispatch::call(&owner, "resolve_recipient", &serde_json::json!({ "text": "glibx" })).unwrap()["address"], theirs.as_str());
+    node.handle.stop();
+}

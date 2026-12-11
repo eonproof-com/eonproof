@@ -139,6 +139,26 @@ sets them up again from the keys. Moving an existing account to shared keys
 is done with the command-line tool for now; this screen will sign such a
 change if a holder is handed one.
 
+## Names
+
+On a network that has them, an address can hold a name registered on the
+chain, such as `glibx`. Send takes a name where it takes an address: the
+wallet looks up the address the name leads to now, shows that address whole
+in the review, and pays the address. A name can change hands, so the review
+says so.
+
+Names, under Settings, registers one for the open account. The wallet first
+reserves the name without showing it, then registers it a few blocks later,
+so nobody who sees the request can take the name first; the page follows
+this through, and picks it up again if the wallet was closed in between. A
+name lasts a year and costs a price that follows the block reward and is
+destroyed. The same page adds a year to a name or hands it to another
+address, which asks for the password.
+
+In light mode the wallet believes only what is proved against the block
+headers it holds: a server can fail to mention a name, but cannot make one
+lead somewhere it does not.
+
 ## Signed messages
 
 Signed messages, under Settings, sign a piece of text with the account's key, to show

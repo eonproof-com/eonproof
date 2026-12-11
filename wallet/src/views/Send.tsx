@@ -14,6 +14,8 @@ export function Send({ me, overview, onSent, go }: { me: string; overview: Overv
   const [memo, setMemo] = useState("");
   const [addressOk, setAddressOk] = useState<boolean | null>(null);
   const [quote, setQuote] = useState<Quote | null>(null);
+  /** The registered name the recipient was typed as, if it was. */
+  const [viaName, setViaName] = useState<string | null>(null);
   const [sent, setSent] = useState<Sent | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +42,10 @@ export function Send({ me, overview, onSent, go }: { me: string; overview: Overv
     setBusy(true);
     setError(null);
     try {
-      setQuote(await api.quotePayment(to, amount, memo));
+      // A name is looked up now; what is paid, and shown whole for review, is the address it leads to.
+      const who = await api.resolveRecipient(to);
+      setViaName(who.name);
+      setQuote(await api.quotePayment(who.address, amount, memo));
     } catch (e) {
       setError(message(e));
     } finally {
@@ -67,6 +72,7 @@ export function Send({ me, overview, onSent, go }: { me: string; overview: Overv
     setAmount("");
     setMemo("");
     setQuote(null);
+    setViaName(null);
     setSent(null);
     setError(null);
     setSaveAs("");
@@ -136,6 +142,12 @@ export function Send({ me, overview, onSent, go }: { me: string; overview: Overv
           <div className="p-5">
             <p className="mb-2 text-sm text-slate">To{names.has(quote.to) && <span className="font-semibold text-ink"> {names.get(quote.to)}</span>}</p>
             <AddressBlock address={quote.to} />
+            {viaName && (
+              <p className="mt-3 text-sm text-amber">
+                The name <span className="font-mono font-semibold">{viaName}</span> leads to this address now. A name can change
+                hands, so if you have paid it before, check that the address is the one you expect.
+              </p>
+            )}
           </div>
           {quote.memo && (
             <div className="p-5">
@@ -183,6 +195,8 @@ export function Send({ me, overview, onSent, go }: { me: string; overview: Overv
   }
 
   const known = names.get(to.trim());
+  // Shaped like a registered name: whether anyone holds it is found out on review.
+  const isName = /^(?!.*--)[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(to.trim().toLowerCase());
   return (
     <div className="space-y-10">
     <form onSubmit={review} className="space-y-6">
@@ -196,13 +210,21 @@ export function Send({ me, overview, onSent, go }: { me: string; overview: Overv
       </div>
       <Card className="space-y-5 p-6">
         <Field
-          label="Recipient address"
+          label="Recipient address or name"
           mono
           value={to}
           onChange={(e) => setTo(e.target.value)}
-          placeholder="Paste the address"
-          error={addressOk === false ? "This is not a valid address. One wrong character is enough; compare it with the original." : null}
-          hint={addressOk ? (known ? `Saved as ${known}. The whole address is shown again before you send.` : "The address is well formed and its checksum matches.") : "Paste the address you were given."}
+          placeholder="Paste the address, or type a name"
+          error={addressOk === false && !isName ? "This is not a valid address or name. One wrong character is enough; compare it with the original." : null}
+          hint={
+            addressOk
+              ? known
+                ? `Saved as ${known}. The whole address is shown again before you send.`
+                : "The address is well formed and its checksum matches."
+              : isName
+                ? "A name. The address it leads to now is looked up and shown before you send."
+                : "Paste the address you were given, or type a registered name."
+          }
         />
         {(contacts.length > 0 || accounts.length > 0) && (
           <label className="-mt-2 block">
@@ -253,7 +275,7 @@ export function Send({ me, overview, onSent, go }: { me: string; overview: Overv
         />
       </Card>
       {error && <Alert>{error}</Alert>}
-      <Button type="submit" disabled={busy || !addressOk || !amountOk || !memoOk || !overview?.connected}>
+      <Button type="submit" disabled={busy || !(addressOk || isName) || !amountOk || !memoOk || !overview?.connected}>
         {busy ? "Preparing…" : "Review payment"}
       </Button>
     </form>
