@@ -79,6 +79,7 @@ export function StampCheck() {
               stamped and then edited, even by one character, it no longer matches.
             </p>
             <Fingerprint value={found.fingerprint} />
+            <HowToStamp fingerprint={found.fingerprint} />
           </div>
         )}
         {found.state === "stamped" && (
@@ -112,6 +113,36 @@ export function StampCheck() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** What to do to stamp the file just checked: the memo to pay with, ready to copy. */
+function HowToStamp({ fingerprint }: { fingerprint: string }) {
+  const memo = `stamp:${fingerprint}`;
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="mt-5 border-t border-line pt-4">
+      <p className="font-semibold">Stamp it now</p>
+      <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-slate">
+        <li>Open your Eonproof wallet and go to Send.</li>
+        <li>Pay your own address the smallest amount (0.00000001). Only the network fee is spent.</li>
+        <li>Paste this as the memo, exactly:</li>
+      </ol>
+      <div className="mt-3 flex flex-wrap items-start gap-3">
+        <code className="selectable min-w-0 flex-1 rounded-lg border border-line bg-fog px-3 py-2 font-mono text-sm break-all text-ink">{memo}</code>
+        <button
+          type="button"
+          onClick={() => navigator.clipboard.writeText(memo).then(() => setCopied(true), () => setCopied(false))}
+          className="rounded-lg border border-line px-3 py-2 text-sm font-semibold text-verdigris hover:border-verdigris"
+        >
+          {copied ? "Copied" : "Copy memo"}
+        </button>
+      </div>
+      <p className="mt-3 text-sm text-slate">
+        Once a block takes the payment, choose the file here again and it shows as stamped by your address. Keep the file
+        exactly as it is.
+      </p>
     </div>
   );
 }

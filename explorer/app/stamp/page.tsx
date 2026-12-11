@@ -17,7 +17,8 @@ export default function StampPage() {
       <div className="max-w-2xl space-y-3 text-slate">
         <p>
           A stamp is an ordinary payment from your wallet to itself, with the fingerprint as its memo. It costs the network fee
-          and nothing else:
+          and nothing else. Choose your file above: if it is not stamped yet, the page gives you the memo to paste into your
+          wallet. From the command line it is one step:
         </p>
         <pre className="selectable overflow-x-auto rounded-lg border border-line bg-card px-4 py-3 font-mono text-sm text-ink">eonproof stamp --wallet my-wallet.json --file contract.pdf</pre>
         <p>
