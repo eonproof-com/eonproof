@@ -137,6 +137,15 @@ for deposits.
   a fee set too low is raised.
 - **An account's first transaction** also carries its public key (about
   2,000 bytes more). After that the key is on the chain.
+- **A withdrawal to a new address costs more.** Paying an address that has
+  never held coins opens its account, and from the block `/status` gives as
+  `account_charge_height` that costs `account_charge_coins` (0.01 EPROOF on
+  a standard network) on top of the amount and the fee, once per address.
+  It is destroyed, not paid to anyone. The charge is not a field of the
+  transaction: the hot wallet simply needs the balance for it. To know
+  beforehand, ask `/account/ADDRESS`: an address with `balance` 0 and
+  `nonce` 0 has no account. Deposits to your own addresses are charged to
+  whoever sends them, in the same way.
 
 From the command line, with the key on the same machine:
 

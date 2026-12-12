@@ -20,6 +20,8 @@
   "retarget_height": 9000,
   "retarget_half_life_secs": 3600,
   "names_height": 6900,
+  "account_charge_height": 10500,
+  "account_charge": 1000000,
   "alloc": [],
   "checkpoints": [],
   "seeds": [
