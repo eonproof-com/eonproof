@@ -252,7 +252,9 @@ which every node keeps, as an account does. So from the block where opening
 an account is charged for (see "Opening an account"), reserving pays the same
 amount, to the names address, and registering pays the price less what the
 reservation paid in the block it was in. A name that is registered costs its
-price in all; a reservation left unused costs the deposit, which bounds how
+price in all (or the deposit, should a price ever fall below it, which on a
+standard network is seven halvings away); a reservation left unused costs
+the deposit, which bounds how
 fast the tree can be made to grow exactly as the charge bounds accounts.
 
 A registration lasts a year of blocks (`365 days / block_time`). A renewal

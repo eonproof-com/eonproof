@@ -161,8 +161,9 @@ pub(crate) fn derive(password: &str, kdf: &KdfParams) -> Result<LessSafeKey, Str
     if let (Some(memory), Some(passes)) = (kdf.memory_kib, kdf.passes) {
         // Both results go into the key, so it is as hard to find as the harder of the two.
         let hard = argon2id(password.as_bytes(), &salt, memory, passes)?;
-        let both = eonproof_core::hash::tagged("eonproof/wallet-key", &[&key[..], &hard[..]]);
+        let mut both = eonproof_core::hash::tagged("eonproof/wallet-key", &[&key[..], &hard[..]]);
         key.copy_from_slice(&both.0);
+        zeroize::Zeroize::zeroize(&mut both.0);
     }
     let unbound = UnboundKey::new(&AES_256_GCM, &key[..]).map_err(|_| "cipher key rejected".to_string())?;
     Ok(LessSafeKey::new(unbound))

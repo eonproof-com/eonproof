@@ -696,7 +696,9 @@ fn cmd_register_name(args: &Args) -> Result<(), String> {
     aws_lc_rs::rand::fill(&mut salt).map_err(|_| "random number generator failed".to_string())?;
     let reserve = NameAction::Commit { commitment: commitment(&name, &wallet.address, &salt) };
     let before = client::field_u64(&call(rpc, "GET", &format!("/account/{}", wallet.address), "")?, "nonce")?;
-    let (id, _) = send_name(args, rpc, &wallet, reserve, 0)?;
+    // Reserving pays a deposit where opening an account is charged for. It comes off the price below.
+    let next = client::field_u64(&call(rpc, "GET", "/status", "")?, "height")? + 1;
+    let (id, _) = send_name(args, rpc, &wallet, reserve, client::reservation_deposit(rpc, next)?)?;
     println!("reserved     transaction {id}");
     println!("Waiting for the reservation to be {} blocks deep. Leave this running; it takes a few blocks.", eonproof_core::names::COMMIT_MIN_AGE);
     println!("If it is stopped now, what is lost is the small fee and the deposit for reserving: run the command again.");
@@ -715,9 +717,11 @@ fn cmd_register_name(args: &Args) -> Result<(), String> {
             break;
         }
     }
-    let (id, fee) = send_name(args, rpc, &wallet, NameAction::Register { name: name.clone(), salt }, price)?;
+    // What is still owed: the price less what the reservation paid.
+    let deposit = client::reservation_deposit(rpc, seen_at.unwrap_or(0))?;
+    let (id, fee) = send_name(args, rpc, &wallet, NameAction::Register { name: name.clone(), salt }, price.saturating_sub(deposit))?;
     println!("registered   transaction {id}");
-    println!("paid         {} EPROOF for the name and {} EPROOF fee", format_coins(price), format_coins(fee));
+    println!("paid         {} EPROOF for the name in all, and {} EPROOF fee", format_coins(price.max(deposit)), format_coins(fee));
     println!("{name} is {}'s for a year from the block that takes this. Check with:  eonproof name {name}", wallet.address);
     Ok(())
 }
