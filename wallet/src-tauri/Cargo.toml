@@ -30,3 +30,7 @@ opt-level = 3
 panic = "abort"
 strip = true
 overflow-checks = true
+
+# Password hashing is slow by design; unoptimised it makes every test that opens a wallet take seconds.
+[profile.dev.package.argon2]
+opt-level = 3
