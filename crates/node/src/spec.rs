@@ -72,6 +72,13 @@ pub struct ChainSpec {
     /// Left out for a network that has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub names_height: Option<u64>,
+    /// First block in which paying an address with no account costs extra,
+    /// and how much, in base units; see `ChainParams::account_charge`. Both
+    /// or neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_charge_height: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_charge: Option<u64>,
     /// Text fixed into the genesis block; see `ChainParams::genesis_message`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub genesis_message: String,
@@ -115,6 +122,8 @@ impl ChainSpec {
             retarget_height: p.retarget.map(|r| r.height),
             retarget_half_life_secs: p.retarget.map(|r| r.half_life),
             names_height: p.names_height,
+            account_charge_height: p.account_charge.map(|c| c.height),
+            account_charge: p.account_charge.map(|c| c.amount),
             genesis_message: p.genesis_message.clone(),
             alloc: p.alloc.iter().map(|(a, b)| AllocEntry { address: a.stored(), balance: *b }).collect(),
             checkpoints: p
@@ -146,6 +155,11 @@ impl ChainSpec {
             (None, None) => None,
             _ => return Err("retarget_height and retarget_half_life_secs must be given together".to_string()),
         };
+        let account_charge = match (self.account_charge_height, self.account_charge) {
+            (Some(height), Some(amount)) => Some(eonproof_core::params::AccountCharge { height, amount }),
+            (None, None) => None,
+            _ => return Err("account_charge_height and account_charge must be given together".to_string()),
+        };
         let params = ChainParams {
             chain_id: self.chain_id,
             genesis_time: self.genesis_time,
@@ -166,6 +180,7 @@ impl ChainSpec {
             expiry_required: self.expiry_required,
             retarget,
             names_height: self.names_height,
+            account_charge,
             alloc,
             checkpoints,
             genesis_message: self.genesis_message.clone(),

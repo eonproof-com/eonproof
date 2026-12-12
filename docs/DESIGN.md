@@ -118,6 +118,30 @@ Applying it: the sender pays `fee + amount`, its nonce increases by one, its
 key becomes the authorising key (or the new key for a rotation), and the
 recipient is credited. All checks precede all changes.
 
+### Opening an account
+
+An account is kept by every node for ever, and an account is made by paying
+an address for the first time. With nothing else, that costs the fee of one
+payment: filling every block with payments to new addresses would cost about
+0.42% of the blocks' rewards and add some 440,000 accounts a day, about a
+hundred megabytes of state on every node.
+
+So a network can name a block (`account_charge_height`) and an amount
+(`account_charge`, 0.01 EPROOF on a standard network) from which a transfer
+to an address that has no account pays that amount on top of `fee + amount`.
+Whether the address has an account is judged against the state the
+transaction is applied to, so of two payments to the same new address in one
+block only the first pays. A payment to the sender's own address never does,
+and nor does the reward of a block. The amount goes to the address
+`H("eonproof/opened-accounts")`, to which no key hashes: it is out of
+circulation and still counted in the sum of all balances. The same flood
+then costs about 4,400 EPROOF a day, some 60% of everything mined that day.
+
+The charge is not in the transaction: the sender signs `fee` and `amount`,
+and pays the charge if the account turns out not to exist when the block is
+made. A wallet shows it beforehand by asking whether the address has ever
+held coins.
+
 ### Memos
 
 ```

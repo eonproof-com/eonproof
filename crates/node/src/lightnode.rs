@@ -285,6 +285,8 @@ impl Shared {
             "expiry_height": self.params.expiry_height,
             "expiry_required": self.params.expiry_required,
             "names_height": self.params.names_height,
+            "account_charge_height": self.params.account_charge.map(|c| c.height),
+            "account_charge_coins": self.params.account_charge.map(|c| crate::rpc::format_coins(c.amount)),
             "name_reserve_blocks": eonproof_core::names::COMMIT_MIN_AGE,
         }))
     }

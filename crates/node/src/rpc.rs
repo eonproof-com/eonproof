@@ -165,6 +165,9 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                     "retarget_height": client.params.retarget.map(|r| r.height),
                     // First block in which names may be registered; null if this network has none.
                     "names_height": client.params.names_height,
+                    // What paying an address with no account costs beyond the fee, and from which block; null if nothing.
+                    "account_charge_height": client.params.account_charge.map(|c| c.height),
+                    "account_charge_coins": client.params.account_charge.map(|c| format_coins(c.amount)),
                     // Blocks a reservation must be buried under before its name can be registered.
                     "name_reserve_blocks": names::COMMIT_MIN_AGE,
                 }),

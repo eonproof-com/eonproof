@@ -476,6 +476,11 @@ impl State {
         self.names.root_hash()
     }
 
+    /// Everything ever paid to open accounts, which nobody can spend.
+    pub fn paid_for_accounts(&self) -> u64 {
+        self.account(&opened_accounts()).balance
+    }
+
     /// Everything ever paid for names, which nobody can spend.
     pub fn paid_for_names(&self) -> u64 {
         self.account(&names_account()).balance
@@ -648,6 +653,22 @@ impl fmt::Display for TxError {
 
 impl std::error::Error for TxError {}
 
+/// The address that holds everything paid to open accounts (see
+/// `params::AccountCharge`). No key hashes to it, so the coins are out of
+/// circulation for good, and they still count in the sum of all balances.
+pub fn opened_accounts() -> Address {
+    static ADDRESS: std::sync::OnceLock<Address> = std::sync::OnceLock::new();
+    *ADDRESS.get_or_init(|| Address(tagged("eonproof/opened-accounts", &[]).0))
+}
+
+/// What `body` would pay to open an account if applied to `state` in a block at `height`: zero unless it pays an address with no account.
+pub fn account_charge_for(state: &State, body: &TxBody, params: &ChainParams, height: u64) -> u64 {
+    match &body.action {
+        TxAction::Transfer { to, .. } if *to != body.from && state.get(to).is_none() => params.account_charge_at(height),
+        _ => 0,
+    }
+}
+
 /// Minimum fee for a transaction of `size` encoded bytes.
 pub fn min_fee(params: &ChainParams, size: usize) -> u64 {
     params.min_fee_per_byte.saturating_mul(size as u64)
@@ -769,7 +790,9 @@ fn apply(
             cost
         }
     };
-    let needed = u128::from(body.fee) + u128::from(amount);
+    // A payment to an address the chain holds nothing for opens an account, which every node then keeps for ever.
+    let charge = account_charge_for(state, body, params, height);
+    let needed = u128::from(body.fee) + u128::from(amount) + u128::from(charge);
     if u128::from(sender.balance) < needed {
         return Err(TxError::InsufficientFunds { balance: sender.balance, needed });
     }
@@ -830,6 +853,12 @@ fn apply(
         let mut recipient = state.account(&to);
         recipient.balance = new_balance;
         state.set(to, recipient);
+    }
+    if charge > 0 {
+        // Cannot overflow: every coin paid in already existed.
+        let mut holder = state.account(&opened_accounts());
+        holder.balance += charge;
+        state.set(opened_accounts(), holder);
     }
     if let Some(change) = name_change {
         // The price cannot overflow what the names account holds: every coin it is paid already existed.
@@ -1022,6 +1051,42 @@ mod tests {
 
         let mut s = s0.clone();
         assert!(apply_tx(&mut s, &good, &p, 1).is_ok());
+    }
+
+    #[test]
+    fn paying_an_address_with_no_account_costs_extra_and_only_the_first_time() {
+        use crate::params::{AccountCharge, COIN};
+        let (mut s, sk, a) = funded(Scheme::MlDsa65, 10 * COIN);
+        let mut p = params();
+        p.account_charge = Some(AccountCharge { height: 5, amount: COIN / 100 });
+        let fee = 100_000;
+        let pay = |nonce: u64, to: Address, amount: u64| Tx::transfer(p.chain_id, &sk, a, nonce, fee, to, amount, nonce == 0).unwrap();
+        let before = s.total_supply();
+
+        // Before the height: nothing extra.
+        apply_tx(&mut s, &pay(0, addr(1), COIN), &p, 4).unwrap();
+        assert_eq!((s.account(&a).balance, s.paid_for_accounts()), (9 * COIN - fee, 0));
+
+        // From the height: a new address costs the charge, which nobody can spend.
+        apply_tx(&mut s, &pay(1, addr(2), COIN), &p, 5).unwrap();
+        assert_eq!(s.account(&a).balance, 8 * COIN - 2 * fee - COIN / 100);
+        assert_eq!((s.account(&addr(2)).balance, s.paid_for_accounts()), (COIN, COIN / 100));
+
+        // An address that has an account, and the sender's own, cost nothing extra.
+        apply_tx(&mut s, &pay(2, addr(2), COIN), &p, 6).unwrap();
+        apply_tx(&mut s, &pay(3, a, COIN), &p, 6).unwrap();
+        assert_eq!((s.account(&a).balance, s.paid_for_accounts()), (7 * COIN - 4 * fee - COIN / 100, COIN / 100));
+
+        // The charge counts towards what the sender must hold, and a refusal changes nothing.
+        let all = s.account(&a).balance - fee;
+        let kept = s.clone().root_hash();
+        assert!(matches!(apply_tx(&mut s, &pay(4, addr(3), all), &p, 6), Err(TxError::InsufficientFunds { .. })));
+        assert_eq!(s.root_hash(), kept);
+        apply_tx(&mut s, &pay(4, addr(3), all - COIN / 100), &p, 6).unwrap();
+        assert_eq!(s.account(&a).balance, 0);
+
+        // No coin was made or lost: fees aside, the sum of balances is what it was.
+        assert_eq!(s.total_supply(), before - 5 * u128::from(fee));
     }
 
     #[test]

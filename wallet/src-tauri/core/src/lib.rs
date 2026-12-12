@@ -1540,6 +1540,9 @@ pub struct Quote {
     size_bytes: usize,
     /// True when this is the account's first payment, which also publishes its public key.
     first_payment: bool,
+    /// What the payment also pays, once, because the recipient's address has
+    /// never held coins; counted in `total`. `None` when it pays nothing.
+    opens_account: Option<String>,
 }
 
 /// What is needed to sign for the account right now.
@@ -1593,6 +1596,12 @@ pub fn with_fee(ctx: &client::Context, build: impl Fn(u64) -> Result<Tx, String>
 /// Builds and signs the payment, checked against the remembered network and
 /// the account's balance. Nothing is sent.
 pub fn build_payment(app: &App, to: &str, amount: &str, memo: &str) -> Reply<(Tx, client::Context, SocketAddr)> {
+    let (tx, ctx, node, _) = build_payment_and_charge(app, to, amount, memo)?;
+    Ok((tx, ctx, node))
+}
+
+/// The payment, and what it pays beyond its fee to open the recipient's account (zero if the recipient has one).
+fn build_payment_and_charge(app: &App, to: &str, amount: &str, memo: &str) -> Reply<(Tx, client::Context, SocketAddr, u64)> {
     let to = Address::parse(to.trim()).map_err(|e| {
         if e.to_string().contains("different Eonproof network") {
             "That address is for a different Eonproof network than the one this wallet is connected to.".to_string()
@@ -1626,24 +1635,39 @@ pub fn build_payment(app: &App, to: &str, amount: &str, memo: &str) -> Reply<(Tx
         ctx.pay(&wallet.key, wallet.address, fee, to, amount, memo.clone())
             .map_err(|e| e.to_string())
     })?;
-    let total = u128::from(amount) + u128::from(tx.body.fee);
+    let charge = client::opening_charge(node, &wallet.address, &to)?;
+    let total = u128::from(amount) + u128::from(tx.body.fee) + u128::from(charge);
     if total > u128::from(ctx.balance) {
-        return Err(format!(
-            "Not enough funds. The balance is {} EPROOF; this payment needs {} plus a fee of {}.",
-            format_coins(ctx.balance),
-            format_coins(amount),
-            format_coins(tx.body.fee)
-        ));
+        return Err(if charge > 0 {
+            format!(
+                "Not enough funds. The balance is {} EPROOF; this payment needs {}, a fee of {} and {} to open the recipient's account, which has never held coins.",
+                format_coins(ctx.balance),
+                format_coins(amount),
+                format_coins(tx.body.fee),
+                format_coins(charge)
+            )
+        } else {
+            format!(
+                "Not enough funds. The balance is {} EPROOF; this payment needs {} plus a fee of {}.",
+                format_coins(ctx.balance),
+                format_coins(amount),
+                format_coins(tx.body.fee)
+            )
+        });
     }
-    Ok((tx, ctx, node))
+    Ok((tx, ctx, node, charge))
 }
 
 pub fn quote_of(tx: &Tx, ctx: &client::Context) -> Quote {
+    quote_with_charge(tx, ctx, 0)
+}
+
+fn quote_with_charge(tx: &Tx, ctx: &client::Context, charge: u64) -> Quote {
     let (to, amount, memo) = match &tx.body.action {
         eonproof_core::tx::TxAction::Transfer { to, amount, memo } => (to.to_string(), *amount, String::from_utf8_lossy(memo).into_owned()),
         eonproof_core::tx::TxAction::RotateKey { .. } | eonproof_core::tx::TxAction::Name(_) => (String::new(), 0, String::new()),
     };
-    let total = amount.saturating_add(tx.body.fee);
+    let total = amount.saturating_add(tx.body.fee).saturating_add(charge);
     Quote {
         to,
         memo,
@@ -1654,13 +1678,14 @@ pub fn quote_of(tx: &Tx, ctx: &client::Context) -> Quote {
         balance_after: format_coins(ctx.balance.saturating_sub(total)),
         size_bytes: tx.encoded_len(),
         first_payment: ctx.reveal_key,
+        opens_account: (charge > 0).then(|| format_coins(charge)),
     }
 }
 
 /// Works out what a payment would cost, for the user to review. Sends nothing.
 pub fn quote_payment_with(app: &App, to: &str, amount: &str, memo: &str) -> Reply<Quote> {
-    let (tx, ctx, _) = build_payment(app, to, amount, memo)?;
-    Ok(quote_of(&tx, &ctx))
+    let (tx, ctx, _, charge) = build_payment_and_charge(app, to, amount, memo)?;
+    Ok(quote_with_charge(&tx, &ctx, charge))
 }
 
 #[cfg(test)]

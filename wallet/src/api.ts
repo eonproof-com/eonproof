@@ -115,6 +115,8 @@ export type Quote = {
   balance_after: string;
   size_bytes: number;
   first_payment: boolean;
+  /** What the payment also pays, once, to open the recipient's account; counted in `total`. Null if nothing. */
+  opens_account: string | null;
 };
 
 export type KeyChangeQuote = {

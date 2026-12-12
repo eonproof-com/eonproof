@@ -24,6 +24,21 @@ pub struct Retarget {
     pub half_life: u64,
 }
 
+/// What a payment costs, on top of its fee, when it goes to an address the
+/// chain holds no account for, in force from `height` on. The amount is
+/// destroyed (see `state::opened_accounts`). An account is kept by every node
+/// for ever, and without this one could be opened for the fee of a single
+/// payment, so filling every block with payments to new addresses would cost
+/// under half a percent of the blocks' rewards and add about a hundred
+/// megabytes a day to every node. See DESIGN.md, "Opening an account".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountCharge {
+    /// The first block in which it is charged.
+    pub height: u64,
+    /// In base units.
+    pub amount: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChainParams {
     /// Signed into every transaction, so a transaction for one network is not
@@ -83,6 +98,11 @@ pub struct ChainParams {
     /// `None` for a network that has none. Like `upgrade_height`, the same in
     /// every node's software and not part of the network's identity.
     pub names_height: Option<u64>,
+    /// What opening an account costs and from which block; see
+    /// `AccountCharge`. `None` for a network that charges nothing. Like
+    /// `upgrade_height`, the same in every node's software and not part of
+    /// the network's identity.
+    pub account_charge: Option<AccountCharge>,
     /// Balances that exist at genesis.
     pub alloc: Vec<(Address, u64)>,
     /// Block hashes that must appear at the given heights.
@@ -142,6 +162,9 @@ impl ChainParams {
             retarget: None,
             // Switched on at a height announced for the network, never from its first block.
             names_height: None,
+            // A hundredth of a coin: filling every block with new accounts then
+            // costs about 60% of the blocks' rewards, not 0.42%.
+            account_charge: Some(AccountCharge { height: 0, amount: COIN / 100 }),
             alloc: Vec::new(),
             checkpoints: Vec::new(),
             genesis_message: String::new(),
@@ -173,6 +196,7 @@ impl ChainParams {
             expiry_required: false,
             retarget: None,
             names_height: Some(0),
+            account_charge: None,
             alloc: Vec::new(),
             checkpoints: Vec::new(),
             genesis_message: String::new(),
@@ -285,6 +309,11 @@ impl ChainParams {
     /// True if a transaction in a block at `height` may register, renew or hand over a name.
     pub fn names_allowed(&self, height: u64) -> bool {
         self.names_height.is_some_and(|from| height >= from)
+    }
+
+    /// What a payment in a block at `height` pays, beyond its fee, to open an account. Zero if nothing.
+    pub fn account_charge_at(&self, height: u64) -> u64 {
+        self.account_charge.filter(|charge| height >= charge.height).map_or(0, |charge| charge.amount)
     }
 
     /// True if a block at `height` may use what `upgrade_height` introduces.

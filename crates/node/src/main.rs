@@ -782,13 +782,16 @@ fn cmd_send(args: &Args) -> Result<(), String> {
         ctx.pay(&wallet.key, wallet.address, fee, to, amount, memo.clone())
             .map_err(|e| e.to_string())
     })?;
-    let total = u128::from(amount) + u128::from(tx.body.fee);
+    // Paying an address that has never held coins also opens its account, which costs extra this once.
+    let charge = eonproof::client::opening_charge(rpc, &wallet.address, &to)?;
+    let total = u128::from(amount) + u128::from(tx.body.fee) + u128::from(charge);
     if total > u128::from(ctx.balance) {
         return Err(format!(
-            "insufficient funds: balance is {} EPROOF, this needs {} + {} fee",
+            "insufficient funds: balance is {} EPROOF, this needs {} + {} fee{}",
             format_coins(ctx.balance),
             format_coins(amount),
-            format_coins(tx.body.fee)
+            format_coins(tx.body.fee),
+            if charge > 0 { format!(" + {} to open the recipient's account", format_coins(charge)) } else { String::new() }
         ));
     }
     let id = submit(rpc, &tx).map_err(|e| match e {
@@ -801,6 +804,9 @@ fn cmd_send(args: &Args) -> Result<(), String> {
     })?;
     println!("sent {} EPROOF to {to}", format_coins(amount));
     println!("fee  {} EPROOF ({} bytes)", format_coins(tx.body.fee), tx.encoded_len());
+    if charge > 0 {
+        println!("plus {} EPROOF to open the recipient's account, which had never held coins (destroyed, not paid to anyone)", format_coins(charge));
+    }
     println!("transaction {id}");
     Ok(())
 }

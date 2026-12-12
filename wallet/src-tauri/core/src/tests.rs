@@ -27,7 +27,12 @@ struct TestNode {
 
 /// A mining node with `alloc` at genesis, its wallet interface and its explorer API.
 fn start_node(chain_id: u32, alloc: Vec<(Address, u64)>) -> TestNode {
+    start_node_with(chain_id, alloc, |_| {})
+}
+
+fn start_node_with(chain_id: u32, alloc: Vec<(Address, u64)>, change: impl FnOnce(&mut ChainParams)) -> TestNode {
     let mut params = ChainParams::dev(unix_now() - 1_000_000);
+    change(&mut params);
     params.chain_id = chain_id;
     params.initial_difficulty = 64;
     params.min_difficulty = 64;
@@ -1452,5 +1457,36 @@ fn a_file_is_stamped_by_paying_yourself_its_fingerprint() {
     // Only the fee was spent.
     let fee = eonproof::rpc::parse_coins(&quote.fee).unwrap();
     assert_eq!(node.handle.account(me).unwrap().balance, 100 * COIN - fee);
+    node.handle.stop();
+}
+
+/// Paying an address that has never held coins costs extra, once: the quote
+/// says so and counts it, and the chain takes exactly that.
+#[test]
+fn a_payment_that_opens_an_account_says_what_that_costs() {
+    let app = temp_app("opening");
+    let created = create_wallet_impl(&app, "main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    let me = Address::parse(&created.address).unwrap();
+    let node = start_node_with(909_041, vec![(me, 100 * COIN)], |params| {
+        params.account_charge = Some(eonproof_core::params::AccountCharge { height: 0, amount: COIN / 100 });
+    });
+    app.lock().unwrap().settings.node = node.rpc.to_string();
+    let friend = Address([0x46; 32]);
+
+    let quote = quote_payment_with(&app, &friend.to_string(), "2", "").unwrap();
+    assert_eq!(quote.opens_account.as_deref(), Some("0.01"));
+    let fee = eonproof::rpc::parse_coins(&quote.fee).unwrap();
+    assert_eq!(quote.total, eonproof::rpc::format_coins(2 * COIN + fee + COIN / 100));
+    // Everything but the fee does not leave room for the charge.
+    let too_much = eonproof::rpc::format_coins(100 * COIN - fee);
+    assert!(quote_payment_with(&app, &friend.to_string(), &too_much, "").unwrap_err().contains("open the recipient's account"));
+    // Paying yourself opens nothing.
+    assert!(quote_payment_with(&app, &created.address, "1", "").unwrap().opens_account.is_none());
+
+    send_payment_with(&app, &friend.to_string(), "2", "", &quote.fee).unwrap();
+    wait_for("the payment to be mined", || node.handle.account(friend).unwrap().balance == 2 * COIN);
+    assert_eq!(node.handle.account(me).unwrap().balance, 98 * COIN - fee - COIN / 100);
+    // The second payment to the same address pays only its fee.
+    wait_for("the wallet to see it", || quote_payment_with(&app, &friend.to_string(), "2", "").is_ok_and(|q| q.opens_account.is_none()));
     node.handle.stop();
 }

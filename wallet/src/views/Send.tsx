@@ -160,6 +160,12 @@ export function Send({ me, overview, onSent, go }: { me: string; overview: Overv
             <dd className="text-right font-mono tabular-nums">{coins(quote.amount)}</dd>
             <dt className="text-slate">Network fee</dt>
             <dd className="text-right font-mono tabular-nums">{quote.fee}</dd>
+            {quote.opens_account && (
+              <>
+                <dt className="text-slate">Opening the account</dt>
+                <dd className="text-right font-mono tabular-nums">{quote.opens_account}</dd>
+              </>
+            )}
             <dt className="font-semibold">Total</dt>
             <dd className="text-right font-mono font-semibold tabular-nums">
               {coins(quote.total)} {TICKER}
@@ -167,6 +173,13 @@ export function Send({ me, overview, onSent, go }: { me: string; overview: Overv
             <dt className="text-slate">Balance afterwards</dt>
             <dd className="text-right font-mono tabular-nums text-slate">{coins(quote.balance_after)}</dd>
           </dl>
+          {quote.opens_account && (
+            <p className="p-5 text-sm text-slate">
+              This address has never held coins, so the payment also opens its account on the chain. That costs{" "}
+              {quote.opens_account} {TICKER} this once and is destroyed; it is not paid to anyone. Later payments to the same
+              address cost only the fee.
+            </p>
+          )}
           {quote.first_payment && (
             <p className="p-5 text-sm text-slate">
               This is the account's first payment, so it also publishes its public key. That is normal and makes the

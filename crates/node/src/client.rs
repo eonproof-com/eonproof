@@ -178,6 +178,31 @@ pub fn fetch_context(rpc: SocketAddr, wallet: &Wallet, expected: Option<(&str, u
 ///
 /// `ceiling` bounds what gets signed, so a misconfigured or dishonest node
 /// cannot talk the wallet into paying an absurd fee.
+/// What a payment to `to` would cost beyond its fee because `to` has no
+/// account yet (see `ChainParams::account_charge`), in base units. Zero on a
+/// network that charges nothing, before the block it starts at, and for an
+/// address that has ever held coins. An estimate, as a fee is: the chain
+/// decides when the payment is put in a block, and someone else may open the
+/// account first.
+pub fn opening_charge(rpc: SocketAddr, from: &eonproof_core::sig::Address, to: &eonproof_core::sig::Address) -> Result<u64, String> {
+    if from == to {
+        return Ok(0);
+    }
+    let status = call(rpc, "GET", "/status", "")?;
+    let (Some(from_height), Some(coins)) = (status["account_charge_height"].as_u64(), status["account_charge_coins"].as_str()) else {
+        return Ok(0);
+    };
+    if status["height"].as_u64().unwrap_or(0) + 1 < from_height {
+        return Ok(0);
+    }
+    // An account is made by receiving coins and never removed, and it cannot have spent them all without a nonce to show for it.
+    let account = call(rpc, "GET", &format!("/account/{to}"), "")?;
+    if account["balance"].as_u64().unwrap_or(0) > 0 || account["nonce"].as_u64().unwrap_or(0) > 0 {
+        return Ok(0);
+    }
+    crate::rpc::parse_coins(coins)
+}
+
 pub fn choose_fee(ctx: &Context, ceiling: u64, explicit: Option<u64>, build: impl Fn(u64) -> Result<Tx, String>) -> Result<Tx, String> {
     let minimum = ctx.min_fee_per_byte.saturating_mul(build(0)?.encoded_len() as u64);
     if minimum > ceiling {
