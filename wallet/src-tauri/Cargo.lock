@@ -845,7 +845,7 @@ checksum = "4ef6b89e5b37196644d8796de5268852ff179b44e96276cf4290264843743bb7"
 
 [[package]]
 name = "eonproof"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "aws-lc-rs",
  "eonproof-core",
@@ -857,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "eonproof-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "aws-lc-rs",
  "slh-dsa",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "eonproof-wallet"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "eonproof-wallet-core",
  "serde",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "eonproof-wallet-core"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "eonproof",
  "eonproof-core",
