@@ -381,7 +381,27 @@ impl Explorer {
         let step = week.len().div_ceil(POINTS).max(1);
         let difficulty: Vec<Value> = week.iter().rev().step_by(step).map(|(height, row)| json!([height, row.timestamp, row.difficulty.to_string()])).collect();
         let params = &self.client.params;
+        // Coins nobody can spend: what was paid for names and to open accounts sits at two addresses no key hashes to.
+        let held = |address: Address| self.client.account(address).map(|info| info.balance);
+        let (names_account, opened_accounts) = (eonproof_core::names::names_account(), eonproof_core::state::opened_accounts());
+        let (Ok(for_names), Ok(for_accounts)) = (held(names_account), held(opened_accounts)) else { return Page::Unavailable };
+        let issued = params.alloc.iter().map(|(_, amount)| u128::from(*amount)).sum::<u128>() + params.issued_through(status.height);
+        let destroyed = u128::from(for_names) + u128::from(for_accounts);
+        let whole = |amount: u128| format_coins(u64::try_from(amount).unwrap_or(u64::MAX));
         Page::Json(json!({
+            "supply": {
+                "issued_coins": whole(issued),
+                "destroyed_coins": whole(destroyed),
+                "remaining_coins": whole(issued.saturating_sub(destroyed)),
+                "cap_coins": whole(params.max_supply()),
+                "unmined_coins": whole(params.max_supply().saturating_sub(issued)),
+                "destroyed": [
+                    { "for": "names", "address": names_account.to_string(), "coins": format_coins(for_names) },
+                    { "for": "accounts", "address": opened_accounts.to_string(), "coins": format_coins(for_accounts) },
+                ],
+                "account_charge_height": params.account_charge.map(|c| c.height),
+                "account_charge_coins": params.account_charge.map(|c| format_coins(c.amount)),
+            },
             "time": now,
             "height": status.height,
             "block_time_secs": params.block_time,

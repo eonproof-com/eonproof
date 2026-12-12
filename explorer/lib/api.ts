@@ -170,6 +170,20 @@ export type Network = {
   recent: { height: number; timestamp: number; miner: string; difficulty: string; transactions: number }[];
   /** Height, time and difficulty at evenly spaced blocks of the last week, oldest first. */
   difficulty: [number, number, string][];
+  /** Absent from a node older than this field. */
+  supply?: Supply;
+};
+
+/** Coins mined so far and coins destroyed. The destroyed ones sit at addresses no key hashes to. */
+export type Supply = {
+  issued_coins: string;
+  destroyed_coins: string;
+  remaining_coins: string;
+  cap_coins: string;
+  unmined_coins: string;
+  destroyed: { for: "names" | "accounts"; address: string; coins: string }[];
+  account_charge_height: number | null;
+  account_charge_coins: string | null;
 };
 
 export const getNetwork = () => must<Network>("/api/network");

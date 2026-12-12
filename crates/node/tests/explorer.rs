@@ -181,6 +181,15 @@ fn explorer_shows_blocks_transactions_and_addresses() {
     }
     assert_eq!(request(addr, "POST", "/api/status").0, 405);
 
+    // Supply: what has been mined, and the two addresses that hold what was destroyed.
+    let (_, v) = json("/api/network");
+    let supply = &v["supply"];
+    assert_eq!(supply["destroyed"][0]["address"], eonproof_core::names::names_account().to_string());
+    assert_eq!(supply["destroyed"][1]["address"], eonproof_core::state::opened_accounts().to_string());
+    assert_eq!((supply["destroyed_coins"].as_str(), supply["destroyed"][1]["for"].as_str()), (Some("0"), Some("accounts")));
+    let mined: f64 = supply["issued_coins"].as_str().unwrap().parse().unwrap();
+    assert!(mined >= 100.0 + 50.0, "the allocation and at least one reward: {mined}");
+
     // A signed message: the signature is checked, then the chain is asked which key the account answers to.
     let text = |signed: &SignedMessage| serde_json::to_string(signed).unwrap();
     let prefix = eonproof_core::sig::address_prefix();

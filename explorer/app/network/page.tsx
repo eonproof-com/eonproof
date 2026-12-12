@@ -2,8 +2,8 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { AddressLink, PageTitle } from "@/components/ui";
-import { getNetwork, getStatus, type Network } from "@/lib/api";
-import { age, duration, group, hashRate } from "@/lib/format";
+import { getNetwork, getStatus, type Network, type Supply } from "@/lib/api";
+import { age, coins, duration, group, hashRate } from "@/lib/format";
 
 export const metadata: Metadata = { title: "Network" };
 
@@ -37,6 +37,8 @@ export default async function NetworkPage({ searchParams }: PageProps<"/network"
         <Figure label="Mining addresses" value={group(network.day.miners.length)} note={`${group(network.week.miners.length)} over 7 days`} />
         <Figure label="Peers of this node" value={group(network.peers)} note="the network has at least this many more nodes" />
       </dl>
+
+      {network.supply && <SupplySection supply={network.supply} height={network.height} />}
 
       <section className="mt-8">
         <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
@@ -123,6 +125,53 @@ export default async function NetworkPage({ searchParams }: PageProps<"/network"
         </div>
       </section>
     </>
+  );
+}
+
+const DESTROYED_FOR = {
+  names: { title: "Paid for names", note: "The price of registering or renewing a name." },
+  accounts: { title: "Paid to open accounts", note: "Charged once when an address first receives coins." },
+} as const;
+
+/** Coins mined, coins destroyed, and the two addresses the destroyed ones sit at. */
+function SupplySection({ supply, height }: { supply: Supply; height: number }) {
+  const charge = supply.account_charge_height;
+  return (
+    <section className="mt-8">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+        <h2 className="font-display text-xl font-bold">Supply</h2>
+        <p className="text-sm text-slate">Coins come only from block rewards. Some are destroyed and never come back.</p>
+      </div>
+      <div className="rounded-lg border border-line bg-card">
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-4 px-4 py-4 lg:grid-cols-4">
+          <Figure label="Mined so far" value={coins(supply.issued_coins)} note={`of ${coins(supply.cap_coins)} that can ever be mined`} />
+          <Figure label="Destroyed" value={coins(supply.destroyed_coins)} note="held where no key can spend them" />
+          <Figure label="Not destroyed" value={coins(supply.remaining_coins)} note="mined so far, less destroyed" />
+          <Figure label="Still to be mined" value={coins(supply.unmined_coins)} note="the reward halves as it runs out" />
+        </dl>
+        <div className="border-t border-line px-4 py-4">
+          <p className="text-sm text-slate">
+            Destroyed coins are not erased. They are paid to two addresses that were made from a label, not from a key, so
+            nobody can ever sign for them. Anyone can check the totals below against the chain.
+          </p>
+          <ul className="mt-3 space-y-3">
+            {supply.destroyed.map((row) => (
+              <li key={row.for} className="grid gap-x-6 gap-y-1 sm:grid-cols-[14rem_1fr_auto] sm:items-baseline">
+                <div>
+                  <p className="font-semibold">{DESTROYED_FOR[row.for].title}</p>
+                  <p className="text-xs text-slate">
+                    {DESTROYED_FOR[row.for].note}
+                    {row.for === "accounts" && charge !== null && charge > height && ` Starts at block ${group(charge)}.`}
+                  </p>
+                </div>
+                <AddressLink address={row.address} />
+                <p className="font-mono text-sm tabular-nums sm:text-right">{coins(row.coins)}</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </section>
   );
 }
 

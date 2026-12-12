@@ -271,6 +271,23 @@ impl ChainParams {
         if halvings >= 64 { 0 } else { self.initial_subsidy >> halvings }
     }
 
+    /// What mining has issued in blocks 1 to `height`, in base units. Exact.
+    pub fn issued_through(&self, height: u64) -> u128 {
+        let (mut total, mut from) = (0u128, 1u64);
+        while from <= height {
+            let subsidy = self.subsidy(from);
+            if subsidy == 0 {
+                break;
+            }
+            // The last height that pays this much.
+            let era_end = (from / self.halving_interval).saturating_add(1).saturating_mul(self.halving_interval).saturating_sub(1);
+            let to = era_end.min(height);
+            total += u128::from(subsidy) * u128::from(to - from + 1);
+            from = to.saturating_add(1);
+        }
+        total
+    }
+
     /// Everything mining will ever issue, in base units: the sum of the block
     /// reward over every height. Exact, not an estimate.
     pub fn max_issuance(&self) -> u128 {
@@ -380,6 +397,18 @@ mod tests {
         assert!(other.validate().is_err());
         other.genesis_message = "line\nbreak".into();
         assert!(other.validate().is_err());
+    }
+
+    #[test]
+    fn issuance_so_far_is_the_sum_of_the_rewards() {
+        let mut p = ChainParams::dev(0);
+        p.halving_interval = 7;
+        p.initial_subsidy = 1000;
+        for height in [0u64, 1, 6, 7, 8, 13, 14, 15, 100] {
+            let by_hand: u128 = (1..=height).map(|h| u128::from(p.subsidy(h))).sum();
+            assert_eq!(p.issued_through(height), by_hand, "height {height}");
+        }
+        assert_eq!(ChainParams::standard(0).issued_through(u64::MAX), ChainParams::standard(0).max_issuance());
     }
 
     #[test]
