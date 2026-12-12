@@ -303,7 +303,7 @@ coins, to mint past the cap, or to forge a signature, and these:
 |---|---|---|---|
 | 1 | Medium | A name reservation that was never used stayed in the names tree for ever and cost only a fee, so the tree every node keeps could be filled cheaply. This went around the charge for opening an account. | **Fixed.** From the block where that charge starts, a reservation pays the same amount as a deposit, which comes off the price if the name is registered (DESIGN.md, names). Test: `a_reservation_pays_a_deposit_that_comes_off_the_price`. |
 | 2 | Low | Under the faster difficulty rule a miner gains a little by dating a block ahead of the clock. | **Accepted, and bounded.** See "Known limitations". |
-| 3 | Low | Wallet files are protected with PBKDF2, which is not memory-hard. | **Accepted for now.** See "Known limitations". |
+| 3 | Low | Wallet files are protected with PBKDF2, which is not memory-hard. | **Fixed for new files.** They are protected by Argon2id and PBKDF2 together (DESIGN.md, wallet files). Tests: `argon2id_agrees_with_openssl`, `a_new_file_uses_both_derivations_and_an_old_one_still_opens`. |
 
 It also noted, rightly, that the history is short and the work of one
 account, that releases are not signed, that there is no bounty, and that
@@ -411,9 +411,11 @@ These are understood properties of the current design, not undiscovered bugs.
   Throughput is correspondingly lower than on classical chains.
 - **Secrets in memory** are wiped on drop where this code controls them, but
   memory is not locked and can reach swap or crash dumps.
-- **Wallet key derivation is PBKDF2**, chosen because it comes from the audited
-  library. It is weaker against GPU guessing than a memory-hard function such
-  as Argon2id. Use a long password.
+- **A wallet file is as strong as its password.** New files stretch it with
+  Argon2id (64 MiB, 3 passes) and PBKDF2 together, which makes guessing slow
+  and costly on graphics cards, not impossible. A file written before node
+  0.5.1 and wallet 0.11.1 is still protected by PBKDF2 alone until the wallet
+  is recovered from its phrase or its key is replaced. Use a long password.
 - **The HTTP interface is unauthenticated** and must stay on loopback.
 - **The block explorer has not been through the review rounds above.** Both
   the node's explorer API and the web application in `explorer/` were added
@@ -433,6 +435,7 @@ These are understood properties of the current design, not undiscovered bugs.
 |---|---|---|
 | `aws-lc-rs` (AWS-LC), pinned | ML-DSA, ML-KEM, Ed25519, X25519, SHA-3, HKDF, PBKDF2, AEAD, randomness | FIPS-validated; widely deployed; parts formally verified |
 | `slh-dsa` 0.2.0, pinned | SLH-DSA | **Never independently audited.** Cross-checked here against NIST vectors and OpenSSL, and its verification is tested against arbitrary and altered input (`audit_fuzz.rs`). A flaw that let a signature be forged would reach only accounts that chose schemes 4 or 5, since an address is bound to its scheme; one that made verification panic would stop nodes, which are built to stop on a panic. The wallet says of these two schemes that their software has had less review. |
+| `argon2` 0.6.0, pinned | Argon2id for wallet files, added to PBKDF2 and never in its place | widely used; not formally audited. Checked here against OpenSSL's output |
 | `zeroize` | wiping secrets | widely used |
 | `serde`, `serde_json` | JSON files and replies (node only, not consensus) | widely used |
 | `ml-dsa`, `sha3` | tests only, as independent implementations | not in the shipped binary |

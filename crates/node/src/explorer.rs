@@ -1133,7 +1133,13 @@ impl Explorer {
                 }
                 if matches!(action, NameAction::Register { .. } | NameAction::Renew { .. }) {
                     let paid = action.name().map_or(0, |name| eonproof_core::names::price(&self.client.params, name, height));
-                    fact(&mut body, "Paid for the name", &format!("{} EPROOF, which nobody can spend again", format_coins(paid)));
+                    let what = if matches!(action, NameAction::Register { .. }) { "Price of the name" } else { "Paid for the name" };
+                    let less = if matches!(action, NameAction::Register { .. }) && self.client.params.account_charge_at(height) > 0 {
+                        ". What was paid to reserve it is part of this"
+                    } else {
+                        ""
+                    };
+                    fact(&mut body, what, &format!("{} EPROOF, which nobody can spend again{less}", format_coins(paid)));
                 }
             }
         }

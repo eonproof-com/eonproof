@@ -35,7 +35,7 @@
 //! the chain, in order, which of them have been used.
 
 use crate::wallet::{
-    CIPHER_NAME, CipherParams, KDF_NAME, KdfParams, MAX_KDF_ITERATIONS, MIN_KDF_ITERATIONS, derive, random,
+    CIPHER_NAME, CipherParams, KdfParams, derive, random,
 };
 use aws_lc_rs::aead::{Aad, Nonce};
 use aws_lc_rs::digest;
@@ -184,7 +184,8 @@ pub fn save_account(path: &Path, password: &str, iterations: u32, entropy: &[u8;
     }
     let salt: [u8; 32] = random()?;
     let nonce: [u8; 12] = random()?;
-    let cipher = derive(password, &salt, iterations)?;
+    let kdf = KdfParams::new(iterations, &salt);
+    let cipher = derive(password, &kdf)?;
     let mut data = Zeroizing::new(entropy.to_vec());
     cipher
         .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(associated_data(address, account)), &mut *data)
@@ -193,7 +194,7 @@ pub fn save_account(path: &Path, password: &str, iterations: u32, entropy: &[u8;
         version: SEED_FILE_VERSION,
         address: address.stored(),
         account,
-        kdf: KdfParams { name: KDF_NAME.into(), iterations, salt: to_hex(&salt) },
+        kdf,
         cipher: CipherParams { name: CIPHER_NAME.into(), nonce: to_hex(&nonce), ciphertext: to_hex(&data) },
     };
     let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
@@ -240,16 +241,12 @@ pub fn load_account(path: &Path, password: &str, address: &Address) -> Result<(E
     if file.version != SEED_FILE_VERSION {
         return Err(format!("unsupported seed file version {}", file.version));
     }
-    if file.kdf.name != KDF_NAME || file.cipher.name != CIPHER_NAME {
+    if file.cipher.name != CIPHER_NAME {
         return Err("unsupported seed file encryption".into());
     }
-    if !(MIN_KDF_ITERATIONS..=MAX_KDF_ITERATIONS).contains(&file.kdf.iterations) {
-        return Err(format!("seed file claims {} key-derivation iterations; refusing to open", file.kdf.iterations));
-    }
-    let salt = from_hex(&file.kdf.salt).map_err(|e| e.to_string())?;
     let nonce: [u8; 12] = from_hex(&file.cipher.nonce).map_err(|e| e.to_string())?.try_into().map_err(|_| "bad nonce length".to_string())?;
     let mut data = Zeroizing::new(from_hex(&file.cipher.ciphertext).map_err(|e| e.to_string())?);
-    let cipher = derive(password, &salt, file.kdf.iterations)?;
+    let cipher = derive(password, &file.kdf)?;
     let plain = cipher
         .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(associated_data(address, file.account)), &mut data[..])
         .map_err(|_| "wrong password, or the seed file has been altered".to_string())?;
@@ -264,6 +261,7 @@ pub fn load_account(path: &Path, password: &str, address: &Address) -> Result<(E
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wallet::MIN_KDF_ITERATIONS;
 
     #[test]
     fn the_word_list_is_the_standard_one() {

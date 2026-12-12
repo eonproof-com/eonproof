@@ -1,10 +1,18 @@
 //! Wallet files: a signing key encrypted with a password.
 //!
-//! The key is encrypted with AES-256-GCM under a key derived from the password
-//! by PBKDF2-HMAC-SHA512. Both are symmetric constructions with 256-bit
-//! strength, which a quantum computer does not break (Grover's algorithm
-//! leaves about 128 bits). The practical weak point of any password-encrypted
-//! file is the password itself: use a long one.
+//! The key is encrypted with AES-256-GCM under a key derived from the
+//! password. These are symmetric constructions with 256-bit strength, which
+//! a quantum computer does not break (Grover's algorithm leaves about 128
+//! bits). The practical weak point of any password-encrypted file is the
+//! password itself: use a long one.
+//!
+//! The password is stretched twice and the results hashed together: by
+//! Argon2id, which needs a large block of memory for every guess and so
+//! takes away most of what graphics cards and purpose-built chips gain, and
+//! by PBKDF2-HMAC-SHA512 from the audited cryptography library. The Argon2
+//! code has had less review, so it is only ever added: if it were flawed,
+//! guessing a password would still cost what PBKDF2 alone makes it cost.
+//! Files written before this used PBKDF2 alone and still open.
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::pbkdf2;
@@ -24,15 +32,68 @@ pub const DEFAULT_KDF_ITERATIONS: u32 = 1_000_000;
 pub const MIN_KDF_ITERATIONS: u32 = 100_000;
 /// Files claiming more than this are refused too: opening one would hang for hours.
 pub const MAX_KDF_ITERATIONS: u32 = 100_000_000;
-pub(crate) const KDF_NAME: &str = "pbkdf2-hmac-sha512";
+/// What files written before Argon2id was added say. They still open.
+pub(crate) const KDF_PBKDF2: &str = "pbkdf2-hmac-sha512";
+/// Argon2id and PBKDF2 both, hashed together.
+pub(crate) const KDF_NAME: &str = "argon2id+pbkdf2-hmac-sha512";
+/// Memory each guess at the password needs, in KiB: 64 MiB, the second
+/// recommendation of RFC 9106, with its three passes.
+pub const DEFAULT_KDF_MEMORY_KIB: u32 = 64 * 1024;
+pub const DEFAULT_KDF_PASSES: u32 = 3;
+/// A file claiming less memory than this is refused, like one claiming too
+/// few iterations: 19 MiB is the least OWASP recommends for Argon2id.
+pub const MIN_KDF_MEMORY_KIB: u32 = 19 * 1024;
+/// And one claiming more than a gigabyte, which a phone could not open.
+pub const MAX_KDF_MEMORY_KIB: u32 = 1024 * 1024;
+pub const MAX_KDF_PASSES: u32 = 16;
 pub(crate) const CIPHER_NAME: &str = "aes-256-gcm";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct KdfParams {
     pub(crate) name: String,
+    /// PBKDF2 iterations.
     pub(crate) iterations: u32,
+    /// Argon2id memory in KiB and passes over it. Absent from a file that used PBKDF2 alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) memory_kib: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) passes: Option<u32>,
     pub(crate) salt: String,
+}
+
+impl KdfParams {
+    /// What a new file is written with.
+    pub(crate) fn new(iterations: u32, salt: &[u8]) -> KdfParams {
+        KdfParams {
+            name: KDF_NAME.into(),
+            iterations,
+            memory_kib: Some(DEFAULT_KDF_MEMORY_KIB),
+            passes: Some(DEFAULT_KDF_PASSES),
+            salt: to_hex(salt),
+        }
+    }
+
+    /// Refuses a file whose stated work is too little, which would make the
+    /// password cheap to guess, or so much that opening it would hang.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.iterations > MAX_KDF_ITERATIONS {
+            return Err(format!("the file claims {} key-derivation iterations, which is implausibly many; refusing to open", self.iterations));
+        }
+        if self.iterations < MIN_KDF_ITERATIONS {
+            return Err(format!("the file claims only {} key-derivation iterations (minimum {MIN_KDF_ITERATIONS}); refusing to open", self.iterations));
+        }
+        match (self.name.as_str(), self.memory_kib, self.passes) {
+            (KDF_PBKDF2, None, None) => Ok(()),
+            (KDF_NAME, Some(memory), Some(passes)) => {
+                if !(MIN_KDF_MEMORY_KIB..=MAX_KDF_MEMORY_KIB).contains(&memory) || !(1..=MAX_KDF_PASSES).contains(&passes) {
+                    return Err(format!("the file claims {memory} KiB and {passes} passes of key derivation, outside what is accepted; refusing to open"));
+                }
+                Ok(())
+            }
+            _ => Err("unsupported key derivation".into()),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -80,10 +141,30 @@ pub fn random<const N: usize>() -> Result<[u8; N], String> {
     Ok(out)
 }
 
-pub(crate) fn derive(password: &str, salt: &[u8], iterations: u32) -> Result<LessSafeKey, String> {
-    let iterations = NonZeroU32::new(iterations).ok_or("kdf iterations must be positive")?;
+/// Argon2id over the password, as RFC 9106 defines it, on one lane.
+pub(crate) fn argon2id(password: &[u8], salt: &[u8], memory_kib: u32, passes: u32) -> Result<Zeroizing<[u8; 32]>, String> {
+    let params = argon2::Params::new(memory_kib, passes, 1, Some(32)).map_err(|e| format!("key derivation: {e}"))?;
+    let mut out = Zeroizing::new([0u8; 32]);
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password_into(password, salt, &mut out[..])
+        .map_err(|e| format!("key derivation: {e}"))?;
+    Ok(out)
+}
+
+/// The cipher key for a file, from the password and what the file says of its key derivation.
+pub(crate) fn derive(password: &str, kdf: &KdfParams) -> Result<LessSafeKey, String> {
+    kdf.check()?;
+    let salt = from_hex(&kdf.salt).map_err(|e| e.to_string())?;
+    let iterations = NonZeroU32::new(kdf.iterations).ok_or("kdf iterations must be positive")?;
     let mut key = Zeroizing::new([0u8; 32]);
-    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA512, iterations, salt, password.as_bytes(), &mut key[..]);
+    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA512, iterations, &salt, password.as_bytes(), &mut key[..]);
+    if let (Some(memory), Some(passes)) = (kdf.memory_kib, kdf.passes) {
+        // Both results go into the key, so it is as hard to find as the harder of the two.
+        let hard = argon2id(password.as_bytes(), &salt, memory, passes)?;
+        let mut both = eonproof_core::hash::tagged("eonproof/wallet-key", &[&key[..], &hard[..]]);
+        key.copy_from_slice(&both.0);
+        zeroize::Zeroize::zeroize(&mut both.0);
+    }
     let unbound = UnboundKey::new(&AES_256_GCM, &key[..]).map_err(|_| "cipher key rejected".to_string())?;
     Ok(LessSafeKey::new(unbound))
 }
@@ -110,10 +191,14 @@ impl Wallet {
         if password.is_empty() {
             return Err("password must not be empty".into());
         }
-        let scheme = self.key.scheme();
         let salt: [u8; 32] = random()?;
+        self.save_with(path, password, KdfParams::new(iterations, &salt))
+    }
+
+    fn save_with(&self, path: &Path, password: &str, kdf: KdfParams) -> Result<(), String> {
+        let scheme = self.key.scheme();
         let nonce: [u8; 12] = random()?;
-        let cipher = derive(password, &salt, iterations)?;
+        let cipher = derive(password, &kdf)?;
         let mut data = self.key.expose_bytes().to_vec();
         cipher
             .seal_in_place_append_tag(
@@ -127,7 +212,7 @@ impl Wallet {
             address: self.address.stored(),
             scheme: scheme.name().to_string(),
             public_key: to_hex(self.key.public_key().map_err(|e| e.to_string())?.as_bytes()),
-            kdf: KdfParams { name: KDF_NAME.into(), iterations, salt: to_hex(&salt) },
+            kdf,
             cipher: CipherParams { name: CIPHER_NAME.into(), nonce: to_hex(&nonce), ciphertext: to_hex(&data) },
         };
         let json = serde_json::to_string_pretty(&keystore).map_err(|e| e.to_string())? + "\n";
@@ -152,7 +237,7 @@ impl Wallet {
         if ks.version != KEYSTORE_VERSION {
             return Err(format!("unsupported wallet version {}", ks.version));
         }
-        if ks.kdf.name != KDF_NAME || ks.cipher.name != CIPHER_NAME {
+        if ks.cipher.name != CIPHER_NAME {
             return Err("unsupported wallet encryption".into());
         }
         let scheme = Scheme::from_name(&ks.scheme).ok_or_else(|| format!("unknown signature scheme {}", ks.scheme))?;
@@ -170,24 +255,14 @@ impl Wallet {
 
     pub fn load(path: &Path, password: &str) -> Result<Wallet, String> {
         let (ks, info) = Self::read(path)?;
-        if ks.kdf.iterations > MAX_KDF_ITERATIONS {
-            return Err(format!("wallet claims {} key-derivation iterations, which is implausibly many; refusing to open", ks.kdf.iterations));
-        }
-        if ks.kdf.iterations < MIN_KDF_ITERATIONS {
-            return Err(format!(
-                "wallet claims only {} key-derivation iterations (minimum {MIN_KDF_ITERATIONS}); refusing to open",
-                ks.kdf.iterations
-            ));
-        }
         Self::decrypt(&ks, &info, password)
     }
 
     fn decrypt(ks: &Keystore, info: &WalletInfo, password: &str) -> Result<Wallet, String> {
-        let salt = from_hex(&ks.kdf.salt).map_err(|e| e.to_string())?;
         let nonce: [u8; 12] =
             from_hex(&ks.cipher.nonce).map_err(|e| e.to_string())?.try_into().map_err(|_| "bad nonce length".to_string())?;
         let mut data = Zeroizing::new(from_hex(&ks.cipher.ciphertext).map_err(|e| e.to_string())?);
-        let cipher = derive(password, &salt, ks.kdf.iterations)?;
+        let cipher = derive(password, &ks.kdf)?;
         let plain = cipher
             .open_in_place(
                 Nonce::assume_unique_for_key(nonce),
@@ -274,7 +349,7 @@ mod tests {
             let mut v: serde_json::Value = serde_json::from_str(&original).unwrap();
             f(&mut v);
             std::fs::write(&path, serde_json::to_string(&v).unwrap()).unwrap();
-            Wallet::load(&path, "pw")
+            Wallet::load(&path, "pw").map(|_| ())
         };
         // Redirecting the wallet to another address is caught.
         let other = Wallet::generate(Scheme::MlDsa65).unwrap();
@@ -288,10 +363,58 @@ mod tests {
             v["cipher"]["ciphertext"] = c.into();
         })
         .is_err());
-        // And weakening the work factor.
+        // And weakening the work factor, in either half of it.
         assert!(edit(&|v| v["kdf"]["iterations"] = 1.into()).is_err());
+        assert!(edit(&|v| v["kdf"]["memory_kib"] = 8.into()).unwrap_err().contains("outside what is accepted"));
+        assert!(edit(&|v| v["kdf"]["passes"] = 0.into()).is_err());
+        assert!(edit(&|v| v["kdf"]["memory_kib"] = (MAX_KDF_MEMORY_KIB + 1).into()).is_err());
+        // Claiming the file used PBKDF2 alone does not open it: the key is not the same.
+        assert!(edit(&|v| {
+            let kdf = v["kdf"].as_object_mut().unwrap();
+            kdf.remove("memory_kib");
+            kdf.remove("passes");
+            kdf.insert("name".into(), KDF_PBKDF2.into());
+        })
+        .unwrap_err()
+        .contains("wrong password"));
+        assert!(edit(&|v| v["kdf"]["name"] = KDF_PBKDF2.into()).unwrap_err().contains("unsupported"));
         // Unedited, it still opens.
         assert!(edit(&|_| {}).is_ok());
+    }
+
+    /// The Argon2 code is not from the audited library, so its output is
+    /// checked against another implementation's: these are what OpenSSL 4.1
+    /// gives (`openssl kdf ... ARGON2ID`) for the same inputs, at the
+    /// settings a new file uses and at the least a file may claim.
+    #[test]
+    fn argon2id_agrees_with_openssl() {
+        let salt: Vec<u8> = (0u8..32).collect();
+        let out = argon2id(b"correct horse", &salt, DEFAULT_KDF_MEMORY_KIB, DEFAULT_KDF_PASSES).unwrap();
+        assert_eq!(to_hex(&out[..]), "5ae5814e91d65faf404b210f2e803dfb6dc636ba6bd666d9d2012acee1bc54b9");
+        let salt: Vec<u8> = (0xa1u8..=0xb0).collect();
+        let out = argon2id(b"p", &salt, MIN_KDF_MEMORY_KIB, 1).unwrap();
+        assert_eq!(to_hex(&out[..]), "c553353a97be09dccfbbcd014c79bfc0be9a73d9bacb62e10acfe6ef0ecd6ec9");
+    }
+
+    #[test]
+    fn a_new_file_uses_both_derivations_and_an_old_one_still_opens() {
+        let w = Wallet::generate(Scheme::MlDsa65).unwrap();
+        let new = temp("kdf-new");
+        w.save_new(&new, "pw", MIN_KDF_ITERATIONS).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&new).unwrap()).unwrap();
+        assert_eq!(v["kdf"]["name"], KDF_NAME);
+        assert_eq!((v["kdf"]["memory_kib"].as_u64(), v["kdf"]["passes"].as_u64()), (Some(65536), Some(3)));
+        assert_eq!(Wallet::load(&new, "pw").unwrap().address, w.address);
+
+        // As files were written before: PBKDF2 alone, and no word of Argon2.
+        let old = temp("kdf-old");
+        let salt: [u8; 32] = random().unwrap();
+        let kdf = KdfParams { name: KDF_PBKDF2.into(), iterations: MIN_KDF_ITERATIONS, memory_kib: None, passes: None, salt: to_hex(&salt) };
+        w.save_with(&old, "pw", kdf).unwrap();
+        let text = std::fs::read_to_string(&old).unwrap();
+        assert!(!text.contains("memory_kib") && text.contains("\"pbkdf2-hmac-sha512\""));
+        assert_eq!(Wallet::load(&old, "pw").unwrap().address, w.address);
+        assert!(Wallet::load(&old, "pW").is_err());
     }
 
     #[cfg(unix)]

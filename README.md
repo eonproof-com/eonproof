@@ -10,7 +10,7 @@ withstand an attacker with a large quantum computer.
 | Hashing, addresses, Merkle trees | SHA3-256, full 32-byte addresses, domain-separated | Grover's algorithm leaves about 128 bits of preimage security. |
 | Consensus | Proof of work over SHA3-256 | Security rests only on the hash function. |
 | Peer connections | X25519 + ML-KEM-768 (FIPS 203) hybrid key exchange, ChaCha20-Poly1305, peers authenticated with post-quantum signatures | Recorded traffic cannot be decrypted later by a quantum computer. |
-| Wallet files | AES-256-GCM, key derived with PBKDF2-HMAC-SHA512 | 256-bit symmetric cryptography. |
+| Wallet files | AES-256-GCM, key derived with Argon2id and PBKDF2-HMAC-SHA512 together | 256-bit symmetric cryptography. |
 
 The currency's ticker is **EPROOF**. One EPROOF divides into 100,000,000
 base units. Supply is capped at 21 million: a block every 2 minutes pays

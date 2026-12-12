@@ -1,6 +1,6 @@
 [package]
 name = "eonproof-wallet-core"
-version = "0.11.0"
+version = "0.11.1"
 description = "What an Eonproof wallet does, without a window: keys, payments, light mode. For building wallets on."
 edition = "2024"
 license = "MIT OR Apache-2.0"

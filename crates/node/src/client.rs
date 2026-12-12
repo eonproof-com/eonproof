@@ -203,6 +203,17 @@ pub fn opening_charge(rpc: SocketAddr, from: &eonproof_core::sig::Address, to: &
     crate::rpc::parse_coins(coins)
 }
 
+/// What reserving a name in a block at `height` pays as a deposit, which
+/// comes off the price when the name is registered: the charge for opening
+/// an account, from the block that starts at. Zero where nothing is charged.
+pub fn reservation_deposit(rpc: SocketAddr, height: u64) -> Result<u64, String> {
+    let status = call(rpc, "GET", "/status", "")?;
+    match (status["account_charge_height"].as_u64(), status["account_charge_coins"].as_str()) {
+        (Some(from_height), Some(coins)) if height >= from_height => crate::rpc::parse_coins(coins),
+        _ => Ok(0),
+    }
+}
+
 pub fn choose_fee(ctx: &Context, ceiling: u64, explicit: Option<u64>, build: impl Fn(u64) -> Result<Tx, String>) -> Result<Tx, String> {
     let minimum = ctx.min_fee_per_byte.saturating_mul(build(0)?.encoded_len() as u64);
     if minimum > ceiling {

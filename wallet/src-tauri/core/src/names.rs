@@ -233,7 +233,9 @@ fn step(app: &App, inner: &mut Inner, node: SocketAddr, status: &Value, me: &Add
     let Some(salt) = eonproof_core::codec::from_hex(&pending.salt).ok().and_then(|bytes| <[u8; 32]>::try_from(bytes).ok()) else {
         return Step::Over(Some(format!("The saved registration of {} could not be read. Start again.", pending.name)));
     };
-    let price = found["price_per_year"].as_u64().unwrap_or(u64::MAX);
+    // What is still owed is the price less what the reservation paid, if it paid anything.
+    let deposit = client::reservation_deposit(node, seen_at).unwrap_or(0);
+    let price = found["price_per_year"].as_u64().unwrap_or(u64::MAX).saturating_sub(deposit);
     match send(app, inner, NameAction::Register { name: pending.name.clone(), salt }, price) {
         Ok((sent_as, _, _)) => {
             pending.registered_nonce = Some(sent_as);
@@ -336,7 +338,8 @@ pub fn register_name_impl(app: &App, name: String, price: String) -> Reply<Names
     };
     all.push(pending.clone());
     store(app, &all)?;
-    let sent = send(app, &mut inner, NameAction::Commit { commitment: commitment(&name, &me, &salt) }, 0);
+    let deposit = client::reservation_deposit(node, started_at + 1).unwrap_or(0);
+    let sent = send(app, &mut inner, NameAction::Commit { commitment: commitment(&name, &me, &salt) }, deposit);
     all.pop();
     match sent {
         Ok((sent_as, _, _)) => {
