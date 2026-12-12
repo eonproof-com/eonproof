@@ -529,7 +529,9 @@ fn plan_name(state: &State, from: &Address, action: &NameAction, params: &ChainP
                     return Err(TxError::AlreadyCommitted);
                 }
             }
-            Ok((0, NameChange::Put { key, entry: NameEntry::Commitment { height }, spent: None }))
+            // A reservation that is never used stays in the tree for ever, as an account does, so it
+            // pays what opening an account pays. It is taken off the price if the name is registered.
+            Ok((params.account_charge_at(height), NameChange::Put { key, entry: NameEntry::Commitment { height }, spent: None }))
         }
         NameAction::Register { name, salt } => {
             if !valid_name(name) {
@@ -548,7 +550,9 @@ fn plan_name(state: &State, from: &Address, action: &NameAction, params: &ChainP
                 return Err(TxError::NameTaken);
             }
             let entry = NameEntry::Name { name: name.clone(), owner: *from, expires: height.saturating_add(year(params)) };
-            Ok((price(params, name, height), NameChange::Put { key: name_key(name), entry, spent: Some(committed) }))
+            // Less what the reservation paid, which depends on the block it was in.
+            let owed = price(params, name, height).saturating_sub(params.account_charge_at(*at));
+            Ok((owed, NameChange::Put { key: name_key(name), entry, spent: Some(committed) }))
         }
         NameAction::Renew { name } => {
             let Some(record) = held(name) else { return Err(TxError::NameNotRegistered) };

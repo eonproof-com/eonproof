@@ -1127,6 +1127,10 @@ impl Explorer {
             }
             TxAction::Name(action) => {
                 fact(&mut body, "Action", &esc(&capitalised(&action.describe())));
+                if matches!(action, NameAction::Commit { .. }) && self.client.params.account_charge_at(height) > 0 {
+                    let deposit = format_coins(self.client.params.account_charge_at(height));
+                    fact(&mut body, "Paid to reserve", &format!("{deposit} EPROOF, which nobody can spend again. It comes off the price if the name is registered"));
+                }
                 if matches!(action, NameAction::Register { .. } | NameAction::Renew { .. }) {
                     let paid = action.name().map_or(0, |name| eonproof_core::names::price(&self.client.params, name, height));
                     fact(&mut body, "Paid for the name", &format!("{} EPROOF, which nobody can spend again", format_coins(paid)));

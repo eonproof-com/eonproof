@@ -7,7 +7,7 @@ use eonproof_core::hash::{Hash32, tagged};
 use eonproof_core::mempool::Mempool;
 use eonproof_core::miner::build_template;
 use eonproof_core::names::{COMMIT_MIN_AGE, NameAction, commit_max_age, commitment, grace, max_ahead, name_key, names_account, price, year};
-use eonproof_core::params::{COIN, ChainParams};
+use eonproof_core::params::{AccountCharge, COIN, ChainParams};
 use eonproof_core::sig::{Address, Scheme, SecretKey};
 use eonproof_core::state::{Account, NameProof, State, TxError, apply_tx};
 use eonproof_core::tx::{Tx, TxAction, TxBody};
@@ -387,4 +387,45 @@ fn names_are_registered_in_blocks_and_survive_a_rebuild_of_the_chain() {
     }
     assert_eq!(other.tip_state().root_hash(), chain.tip_state().root_hash());
     assert_eq!(other.tip_state().name("glibx"), chain.tip_state().name("glibx"));
+}
+
+/// A reservation nobody uses stays in the names tree for ever. Once opening
+/// an account is charged for, a reservation pays the same, so the tree cannot
+/// be filled for the price of a fee; a name that is registered costs no more.
+#[test]
+fn a_reservation_pays_a_deposit_that_comes_off_the_price() {
+    let (mut p, a) = (params(), who());
+    p.account_charge = Some(AccountCharge { height: 100, amount: COIN / 100 });
+    let mut s = funded(&[&a]);
+    let start = s.account(&a.addr).balance;
+    let price = price(&p, "glibx", 50);
+
+    // Before the charge starts a reservation costs its fee, and a name its price.
+    take(&p, &mut s, &a, "early", 50);
+    assert_eq!(start - s.account(&a.addr).balance, 2 * FEE + price);
+
+    // From then on a reservation pays the deposit, used or not.
+    let before = s.account(&a.addr).balance;
+    let held = s.paid_for_names();
+    act(&p, &mut s, &a, commit("never", &a), 100).unwrap();
+    assert_eq!(before - s.account(&a.addr).balance, FEE + COIN / 100);
+    assert_eq!(s.paid_for_names() - held, COIN / 100);
+
+    // A name registered from a paid reservation costs its price in all.
+    let before = s.account(&a.addr).balance;
+    take(&p, &mut s, &a, "glibx", 200);
+    assert_eq!(before - s.account(&a.addr).balance, 2 * FEE + price);
+
+    // One reserved just before the charge and registered after paid nothing to reserve, and owes the whole price.
+    let before = s.account(&a.addr).balance;
+    act(&p, &mut s, &a, commit("across", &a), 99).unwrap();
+    act(&p, &mut s, &a, register("across"), 99 + COMMIT_MIN_AGE).unwrap();
+    assert_eq!(before - s.account(&a.addr).balance, 2 * FEE + price);
+
+    // Someone who cannot pay the deposit reserves nothing.
+    let poor = who();
+    let mut account = s.account(&poor.addr);
+    account.balance = FEE + COIN / 100 - 1;
+    s.set(poor.addr, account);
+    assert!(matches!(act(&p, &mut s, &poor, commit("cheap", &poor), 300), Err(TxError::InsufficientFunds { .. })));
 }

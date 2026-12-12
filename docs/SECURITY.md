@@ -6,15 +6,17 @@ eonproof is **experimental software**. It is not safe to hold real value yet.
 
 What has been done: the design uses standardized post-quantum cryptography
 throughout; the code has an extensive automated test suite; and it has been
-through several rounds of adversarial review by independent AI reviewers
+through several rounds of adversarial review arranged by the project itself
 (consensus audit, cryptography audit, fuzzing, node audit, hostile-peer
-testing), whose findings are listed below with their resolutions.
+testing), whose findings are listed below with their resolutions. None of
+that is an audit by an outside firm, and none of it should be read as one.
 
 What has **not** been done, and must be before real funds depend on it:
 
 1. **Review by people outside the project**, especially those who know
-   consensus protocols and cryptographic engineering. Automated reviewers
-   share blind spots with the author; they are a filter, not a certificate.
+   consensus protocols and cryptographic engineering. The project's own
+   reviews share blind spots with the author; they are a filter, not a
+   certificate.
    The code is open so that anyone can do this: read it, run it, try to
    break it, and open an issue or a pull request.
 2. **A public test network** run for months under real, adversarial conditions.
@@ -106,8 +108,8 @@ many loop over thousands of cases.
 
 ## Review record
 
-Each review was done by an independent reviewer given the code and a scope,
-not the author's conclusions. Bug demonstrations they wrote were converted
+Each review was a separate pass, arranged by the project and given the code
+and a scope, not the author's conclusions. Bug demonstrations they wrote were converted
 into regression tests once fixed.
 
 ### Consensus and state-transition audit
@@ -230,7 +232,7 @@ in turn:
 | 3 | A spent per-source budget made a node ignore that source's ordinary transactions, including third parties'. | The budget is now per source *and* sending account, with a much higher ceiling per source. |
 
 The last fix (round 3) is covered by a regression test written by the author
-but was not itself re-examined by the independent reviewer.
+but was not itself re-examined in that review.
 
 ### Stress test of the public testnet (December 2026)
 
@@ -291,6 +293,21 @@ What it showed, and what was done afterwards:
   `regression_pending_transactions_survive_a_restart`.
 - Deep reorganisations were not attempted on the live network; they are
   covered by the tests above, on private networks.
+
+### Review of the 0.5.0 release (December 2026)
+
+A read of the whole repository at the 0.5.0 release found no way to take
+coins, to mint past the cap, or to forge a signature, and these:
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| 1 | Medium | A name reservation that was never used stayed in the names tree for ever and cost only a fee, so the tree every node keeps could be filled cheaply. This went around the charge for opening an account. | **Fixed.** From the block where that charge starts, a reservation pays the same amount as a deposit, which comes off the price if the name is registered (DESIGN.md, names). Test: `a_reservation_pays_a_deposit_that_comes_off_the_price`. |
+| 2 | Low | Under the faster difficulty rule a miner gains a little by dating a block ahead of the clock. | **Accepted, and bounded.** See "Known limitations". |
+| 3 | Low | Wallet files are protected with PBKDF2, which is not memory-hard. | **Accepted for now.** See "Known limitations". |
+
+It also noted, rightly, that the history is short and the work of one
+account, that releases are not signed, that there is no bounty, and that
+mining on the testnet is concentrated in a few addresses.
 
 ### Open risks in the node, as assessed by that reviewer
 
@@ -360,10 +377,15 @@ These are understood properties of the current design, not undiscovered bugs.
   an account") bounds how fast that can be made to grow; it does not remove
   the limit. A state database on disk, with snapshots, is still to be built.
   It changes no rule, so it can come in a later release.
-- **No transaction replacement.** A pending transaction cannot be re-priced.
+- **A block dated ahead is slightly easier to find.** Under the faster
+  difficulty rule the target follows a block's own timestamp, and a node
+  accepts one up to `max_future_drift` (120 seconds) ahead of its clock. A
+  miner who always stamps the limit works against a difficulty about 2.3%
+  lower (2^(120/3600), with a half-life of an hour). The gain does not compound, since the chain as a
+  whole is held to its schedule, and every miner can do the same.
 - **Reward maturity was added after the main review rounds.** Mining rewards
   wait `reward_maturity` blocks (500 on a standard network) before they can
-  be spent. The rule had its own independent review: a randomised test built
+  be spent. The rule had its own separate review: a randomised test built
   about 77,000 blocks across random block trees (about 1,400 reorganisations)
   and compared every balance with a separate model of the rule, at maturities
   from 0 to 20 and several pruning depths. It found no way to create or lose

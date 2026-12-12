@@ -70,7 +70,7 @@ export function Names({ me, onBack }: { me: string; onBack: () => void }) {
           <p className="text-sm text-slate">
             A name is first reserved without showing it to anyone, then registered a few blocks later, so that nobody can take
             it on seeing it. Keep the wallet open. If you close it, open it and come back here within a day to finish; otherwise
-            only the small fee is lost.
+            only the small fee and the deposit for reserving are lost.
           </p>
         </Card>
       )}

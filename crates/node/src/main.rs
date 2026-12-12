@@ -699,7 +699,7 @@ fn cmd_register_name(args: &Args) -> Result<(), String> {
     let (id, _) = send_name(args, rpc, &wallet, reserve, 0)?;
     println!("reserved     transaction {id}");
     println!("Waiting for the reservation to be {} blocks deep. Leave this running; it takes a few blocks.", eonproof_core::names::COMMIT_MIN_AGE);
-    println!("If it is stopped now, nothing is lost but the small fee: run the command again.");
+    println!("If it is stopped now, what is lost is the small fee and the deposit for reserving: run the command again.");
     // The reservation is in a block once the account's count of transactions has moved on.
     // It was in the tip seen then at the latest, so that tip's height stands in for its own.
     let mut seen_at = None;

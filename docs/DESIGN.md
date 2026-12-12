@@ -234,8 +234,8 @@ Action `3` carries one of four name actions:
 
 | Tag | Action | Fields | Costs beyond the fee |
 |---|---|---|---|
-| 0 | reserve | commitment (32) | nothing |
-| 1 | register | name (1-byte length, bytes), salt (32) | the price |
+| 0 | reserve | commitment (32) | a deposit: the charge for opening an account |
+| 1 | register | name (1-byte length, bytes), salt (32) | the price, less the deposit |
 | 2 | renew | name | the price |
 | 3 | hand on | name, new owner (32) | nothing |
 
@@ -246,6 +246,14 @@ shows the name and the salt, and is valid only if that commitment, for the
 sending address, is in a block at least 3 blocks and at most a day of blocks
 earlier. Someone who sees the second would have to reserve and wait in turn.
 A used commitment is removed.
+
+A commitment that is never used is not removed: it stays in the names tree,
+which every node keeps, as an account does. So from the block where opening
+an account is charged for (see "Opening an account"), reserving pays the same
+amount, to the names address, and registering pays the price less what the
+reservation paid in the block it was in. A name that is registered costs its
+price in all; a reservation left unused costs the deposit, which bounds how
+fast the tree can be made to grow exactly as the charge bounds accounts.
 
 A registration lasts a year of blocks (`365 days / block_time`). A renewal
 adds a year to the old end, whoever pays for it, up to five years ahead of

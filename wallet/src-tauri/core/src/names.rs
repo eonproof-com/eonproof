@@ -203,16 +203,16 @@ fn step(app: &App, inner: &mut Inner, node: SocketAddr, status: &Value, me: &Add
         return Step::Over(None);
     }
     if state.state != "free" {
-        return Step::Over(Some(format!("Someone else registered {} first. What was paid was only the small fee for reserving it.", pending.name)));
+        return Step::Over(Some(format!("Someone else registered {} first. What was paid was only the small fee and the deposit for reserving it.", pending.name)));
     }
     let day = 86_400 / status["block_time_secs"].as_u64().unwrap_or(120).max(1);
     if height > pending.seen_at.unwrap_or(pending.started_at).saturating_add(day) {
-        return Step::Over(Some(format!("Registering {} took longer than a day, so its reservation ran out. Start again; only the small fee was spent.", pending.name)));
+        return Step::Over(Some(format!("Registering {} took longer than a day, so its reservation ran out. Start again; only the small fee and the deposit for reserving were spent.", pending.name)));
     }
     if let Some(sent_as) = pending.registered_nonce {
         if nonce > sent_as {
             // Its number has been used and the name is not ours: the registration did not go through as sent.
-            return Step::Over(Some(format!("The registration of {} did not go through. Start again; only small fees were spent.", pending.name)));
+            return Step::Over(Some(format!("The registration of {} did not go through. Start again; only small fees and the deposit for reserving were spent.", pending.name)));
         }
         let now = shown(&pending, "registering", 1);
         return Step::Waiting(pending, now, None);
@@ -323,7 +323,7 @@ pub fn register_name_impl(app: &App, name: String, price: String) -> Reply<Names
     }
     let salt: [u8; 32] = eonproof::wallet::random()?;
     let started_at = status["height"].as_u64().unwrap_or(0);
-    // Saved before anything is sent: a reservation whose secret is lost is a fee wasted.
+    // Saved before anything is sent: a reservation whose secret is lost is a fee and a deposit wasted.
     let mut pending = Pending {
         genesis,
         address: me.stored(),
