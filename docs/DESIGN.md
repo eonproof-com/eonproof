@@ -667,8 +667,15 @@ balance directly and does not depend on a node listing every payment to it.
 ## 10. Wallet files (`crates/node/src/wallet.rs`)
 
 A wallet file is JSON holding the address, scheme, public key, and the secret
-encrypted with AES-256-GCM under a key from PBKDF2-HMAC-SHA512 (1,000,000
-iterations by default; files claiming fewer than 100,000 are refused). The
+encrypted with AES-256-GCM. The cipher key comes from the password by two
+derivations whose results are hashed together: Argon2id (64 MiB and 3 passes
+by default; files claiming less than 19 MiB are refused) and
+PBKDF2-HMAC-SHA512 (1,000,000 iterations by default; files claiming fewer
+than 100,000 are refused). Argon2id makes each guess need its own block of
+memory, which is what graphics cards are short of; PBKDF2 comes from the
+audited library, so a flaw in the Argon2 code could not make a password
+cheaper to guess than it was before. Files written before node 0.5.1 used
+PBKDF2 alone, say so, and still open. The
 address and scheme are bound into the encryption, so editing them makes
 decryption fail. Files are created owner-readable only and are never
 overwritten.
