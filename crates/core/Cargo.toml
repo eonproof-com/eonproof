@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 aws-lc-rs = "=1.19.0"
-slh-dsa = { version = "=0.2.0-rc.5", features = ["zeroize"] }
+slh-dsa = { version = "=0.2.0", features = ["zeroize"] }
 zeroize = "1.9"
 
 [dev-dependencies]

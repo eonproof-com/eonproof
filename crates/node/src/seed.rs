@@ -27,9 +27,11 @@
 //! secret(n) = SHA3-256-tagged("eonproof/wallet-account-v1", master | n (u32 BE))
 //! ```
 //!
-//! so each account has its own address and its own series of keys, and the
-//! secret of one account reveals neither the master secret nor any other
-//! account. A wallet restored from the phrase finds its accounts by asking
+//! so each account has its own address and its own series of keys. The
+//! secret of an account from 1 on reveals neither the master secret nor any
+//! other account. Account 0 is the exception: its secret is the master
+//! secret, as it was before a phrase could hold more than one account, so
+//! it must be guarded as the phrase is. A wallet restored from the phrase finds its accounts by asking
 //! the chain, in order, which of them have been used.
 
 use crate::wallet::{

@@ -352,11 +352,14 @@ These are understood properties of the current design, not undiscovered bugs.
 - **Request handling is not rate-limited by cost.** A peer may ask for up to
   4 MiB of blocks per message within the general message limit, and the event
   queue is bounded by message count rather than bytes.
-- **Start-up reads the whole block file into memory.** Fine for a test
-  network; a real one needs streaming replay and snapshots.
-- **Everything is in memory.** The header index and account state grow without
-  bound and are rebuilt from the block file at start-up. Fine for a test
-  network; a real one needs a state database and snapshots.
+- **Account state is in memory and rebuilt at start-up.** Blocks are kept on
+  disk and read one at a time, but the header index and every account are
+  held in memory, and a node replays the chain each time it starts. An
+  account that has only received coins takes about 225 bytes (227 MB per
+  million, measured). The charge for opening an account (DESIGN.md, "Opening
+  an account") bounds how fast that can be made to grow; it does not remove
+  the limit. A state database on disk, with snapshots, is still to be built.
+  It changes no rule, so it can come in a later release.
 - **No transaction replacement.** A pending transaction cannot be re-priced.
 - **Reward maturity was added after the main review rounds.** Mining rewards
   wait `reward_maturity` blocks (500 on a standard network) before they can
@@ -407,7 +410,7 @@ These are understood properties of the current design, not undiscovered bugs.
 | Crate | Used for | Review status |
 |---|---|---|
 | `aws-lc-rs` (AWS-LC), pinned | ML-DSA, ML-KEM, Ed25519, X25519, SHA-3, HKDF, PBKDF2, AEAD, randomness | FIPS-validated; widely deployed; parts formally verified |
-| `slh-dsa` 0.2.0-rc.5, pinned | SLH-DSA | **Release candidate, never independently audited.** Cross-checked here against NIST vectors and OpenSSL. Before real use: wait for an audited release, replace it, or disable schemes 4 and 5. |
+| `slh-dsa` 0.2.0, pinned | SLH-DSA | **Never independently audited.** Cross-checked here against NIST vectors and OpenSSL, and its verification is tested against arbitrary and altered input (`audit_fuzz.rs`). A flaw that let a signature be forged would reach only accounts that chose schemes 4 or 5, since an address is bound to its scheme; one that made verification panic would stop nodes, which are built to stop on a panic. The wallet says of these two schemes that their software has had less review. |
 | `zeroize` | wiping secrets | widely used |
 | `serde`, `serde_json` | JSON files and replies (node only, not consensus) | widely used |
 | `ml-dsa`, `sha3` | tests only, as independent implementations | not in the shipped binary |
@@ -419,7 +422,8 @@ is a consensus change.
 ## Before a real network
 
 - [ ] Review of `crates/core` and `crates/node` by developers outside the project.
-- [ ] Resolve the SLH-DSA dependency.
+- [x] SLH-DSA dependency: on the stable release, with its reach and its limits
+      stated under Dependencies. An independent audit of it is still wanted.
 - [ ] Coverage-guided fuzzing (`cargo fuzz`) of every decoder and of block and
       transaction validation, run continuously.
 - [x] Continuous integration running the full suite on every push
@@ -430,7 +434,9 @@ is a consensus change.
 - [ ] Outside review of the desktop wallet, and signed release builds.
 - [ ] Outside review of the recovery-phrase key derivation (`crates/node/src/seed.rs`). It is this
       chain's own construction; once wallets exist it can never change.
-- [ ] Persistent state database, snapshots, and bounded memory.
+- [x] A charge for opening an account, so that state cannot be filled for the
+      price of a fee (0.01 EPROOF on a standard network).
+- [ ] Persistent state database and snapshots (not a rule change; may follow launch).
 - [x] Peer discovery (basic; see known limitations).
 - [ ] Outside review of peer discovery; bucketed address tables and anchor connections.
 - [ ] Cost-based rate limiting of peer requests.

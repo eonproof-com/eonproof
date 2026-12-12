@@ -2586,3 +2586,54 @@ fn regression_validate_rejects_huge_subsidy_schedule_without_panicking() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+/// The hash-based schemes come from a library with less review behind it
+/// than the others, and a node is built to stop on a panic. So: keys and
+/// signatures of the right length and arbitrary content, and real signatures
+/// with bytes changed, must all be refused without one.
+#[test]
+fn slh_dsa_verification_refuses_arbitrary_and_altered_input_without_panicking() {
+    let mut rng = Rng::new(0x51_4D_5A_01);
+    for scheme in [Scheme::SlhDsaShake192s, Scheme::SlhDsaShake256s] {
+        let secret = SecretKey::generate(scheme).unwrap();
+        let public = secret.public_key().unwrap();
+        let good = secret.sign(Domain::Transaction, b"payload").unwrap();
+        assert!(sig::verify(&public, Domain::Transaction, b"payload", &good));
+
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            for round in 0..400u32 {
+                // Arbitrary bytes under the real key, then under an arbitrary key.
+                let noise = rng.bytes(scheme.signature_len());
+                assert!(!sig::verify(&public, Domain::Transaction, b"payload", &noise), "{scheme:?} took noise");
+                if let Ok(stranger) = PublicKey::new(scheme, rng.bytes(scheme.public_key_len())) {
+                    assert!(!sig::verify(&stranger, Domain::Transaction, b"payload", &good), "{scheme:?} took a stranger's key");
+                    assert!(!sig::verify(&stranger, Domain::Transaction, b"payload", &noise));
+                }
+                // A real signature with one byte changed, a run of bytes zeroed, or two parts swapped.
+                let mut altered = good.clone();
+                match round % 3 {
+                    0 => {
+                        let at = rng.usize(altered.len());
+                        altered[at] ^= 1 << rng.below(8);
+                    }
+                    1 => {
+                        let at = rng.usize(altered.len() - 64);
+                        altered[at..at + 64].fill(if round % 2 == 0 { 0 } else { 0xFF });
+                    }
+                    _ => {
+                        let (a, b) = (rng.usize(altered.len() - 32), rng.usize(altered.len() - 32));
+                        for i in 0..32 {
+                            altered.swap(a + i, b + i);
+                        }
+                    }
+                }
+                if altered != good {
+                    assert!(!sig::verify(&public, Domain::Transaction, b"payload", &altered), "{scheme:?} took an altered signature (round {round})");
+                }
+                // The wrong length is refused before the library sees it.
+                assert!(!sig::verify(&public, Domain::Transaction, b"payload", &good[..good.len() - 1]));
+            }
+        }));
+        assert!(outcome.is_ok(), "{scheme:?}: verification panicked");
+    }
+}

@@ -365,8 +365,8 @@ pub fn scheme_note(scheme: Scheme) -> &'static str {
         Scheme::HybridEd25519MlDsa65 => "Recommended. Two signatures on every payment; safe unless both kinds of mathematics are broken.",
         Scheme::MlDsa65 => "Lattice-based, NIST security category 3.",
         Scheme::MlDsa87 => "Lattice-based, NIST security category 5.",
-        Scheme::SlhDsaShake192s => "Hash-based, the most conservative choice. Larger fees and slower to sign.",
-        Scheme::SlhDsaShake256s => "Hash-based, category 5. The largest fees.",
+        Scheme::SlhDsaShake192s => "Hash-based: it relies on no lattices. Larger fees and slower to sign, and the software behind it has had less review than the others.",
+        Scheme::SlhDsaShake256s => "Hash-based, category 5. The largest fees, and the software behind it has had less review than the others.",
     }
 }
 

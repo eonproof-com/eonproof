@@ -34,7 +34,7 @@ mockIPC(async (command, args) => {
       return [
         { name: "hybrid-ed25519-ml-dsa-65", note: "Recommended. Two signatures on every payment; safe unless both kinds of mathematics are broken.", recommended: true },
         { name: "ml-dsa-65", note: "Lattice-based, NIST security category 3.", recommended: false },
-        { name: "slh-dsa-shake-192s", note: "Hash-based, the most conservative choice. Larger fees and slower to sign.", recommended: false },
+        { name: "slh-dsa-shake-192s", note: "Hash-based: it relies on no lattices. Larger fees and slower to sign, and the software behind it has had less review than the others.", recommended: false },
       ];
     case "list_wallets":
       return [{ name: "Main", address, scheme: session.scheme }];
