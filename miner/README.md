@@ -15,8 +15,16 @@ eonproof node --network testnet --data testnet-data        # in one terminal
 eonproof-miner --mine tep...                               # in another
 ```
 
-`eonproof-miner --benchmark` measures a GPU without a node. On an Apple M4 it
-reports about 180 MH/s, roughly the work of 60 processor cores.
+`eonproof-miner --benchmark` measures a GPU without a node. An Apple M4 reports
+about 180 MH/s, roughly the work of 60 processor cores.
+
+| Graphics processor | Machine | Hash rate |
+|---|---|---:|
+| Apple M3 Pro | MacBook Pro 14-inch (2023) | about 224 MH/s |
+| Apple M4 | Mac mini (2024) | about 180 MH/s |
+
+Measured something else? Run `--benchmark` and open an issue or a pull request
+with the card, the driver and the figure, and it will be added here.
 
 ## Mining for a pool
 
