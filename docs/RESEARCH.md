@@ -210,3 +210,4 @@ review, described in [SECURITY.md](SECURITY.md).
 - CryptoSlate, Bitcoin's quantum migration plan: <https://cryptoslate.com/bitcoins-quantum-migration-plan-forces-the-community-to-choose-between-frozen-and-stolen-coins/>
 - Cointelegraph, Bitcoin and Ethereum quantum strategies: <https://cointelegraph.com/explained/bitcoin-and-ethereum-quantum-threat-strategy>
 - PostQuantum.com, Bitcoin PQC migration: <https://postquantum.com/quantum-threat-crypto/fixing-bitcoin-pqc-migration/>
+
