@@ -66,7 +66,10 @@ no coins moved). Use `amount`, the integer, for accounting.
 
 The explorer interface on `--explorer` is read-only and safe to expose. It
 adds lookups the other one lacks: `GET /api/tx/ID` (with `confirmations`)
-and `GET /api/address/ADDRESS` (its confirmed transactions).
+and `GET /api/address/ADDRESS` (its confirmed transactions). For a
+transaction that registers or renews a name, `price_coins` in
+`GET /api/tx/ID` is what the name cost, which left the sender's account
+besides the fee; it is null for any other.
 
 `GET /api/tx/ID` also answers for a transaction no block holds yet, with
 `"pending": true` and `"confirmations": 0`; `next_block_position` is its

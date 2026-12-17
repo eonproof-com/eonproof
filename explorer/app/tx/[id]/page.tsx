@@ -117,6 +117,13 @@ export default async function TxPage({ params }: PageProps<"/tx/[id]">) {
             <strong>{coins(tx.amount_coins)} {TICKER}</strong>
           </Fact>
         )}
+        {tx.price_coins && (
+          <Fact label={tx.type === "name_renew" ? "Price of the year" : "Price of the name"}>
+            <strong>{coins(tx.price_coins)} {TICKER}</strong>
+            {pending && <span className="text-slate"> if the next block includes it</span>}
+            {tx.type === "name_register" && <p className="mt-1 text-sm text-slate">Anything paid to reserve the name is part of this.</p>}
+          </Fact>
+        )}
         {tx.memo_hex && (
           <Fact label="Memo">
             <span className="font-mono text-sm break-all">{tx.memo ?? tx.memo_hex}</span>

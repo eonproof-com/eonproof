@@ -6,9 +6,10 @@ use eonproof::node::{self, NodeConfig, unix_now};
 use eonproof::store::BlockStore;
 use eonproof_core::block::{BLOCK_VERSION, Block, BlockHeader};
 use eonproof_core::chain::{Chain, execute_block};
-use eonproof_core::params::{COIN, ChainParams};
+use eonproof_core::names::{COMMIT_MIN_AGE, NameAction, commitment};
+use eonproof_core::params::{AccountCharge, COIN, ChainParams};
 use eonproof_core::sig::{Address, Scheme, SecretKey};
-use eonproof_core::tx::Tx;
+use eonproof_core::tx::{Tx, TxAction, TxBody};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
@@ -354,4 +355,67 @@ fn an_address_lists_each_payment_once_after_a_reorganisation() {
     node.stop();
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(peer_dir);
+}
+
+/// The price of a name is neither the amount nor the fee of its transaction. What the explorer says it
+/// was must be what left the account.
+#[test]
+fn a_transaction_that_pays_for_a_name_says_the_price() {
+    let alice = SecretKey::generate(Scheme::MlDsa65).unwrap();
+    let alice_addr = alice.public_key().unwrap().address();
+    let mut params = ChainParams::dev(unix_now() - 1_000_000);
+    params.chain_id = 515153;
+    params.initial_difficulty = 64;
+    params.min_difficulty = 64;
+    params.account_charge = Some(AccountCharge { height: 0, amount: COIN / 100 });
+    params.alloc = vec![(alice_addr, 100 * COIN)];
+    let mut config = NodeConfig::new(params.clone());
+    config.listen = None;
+    let miner = Address([0x11; 32]);
+    config.mine_to = Some(miner);
+    let node = node::start(config).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (addr, _thread) = explorer::serve("127.0.0.1:0".parse().unwrap(), node.client(), "names".into(), stop.clone()).unwrap();
+
+    const FEE: u64 = 10_000;
+    let send = |nonce: u64, action: NameAction| {
+        let body = TxBody { chain_id: params.chain_id, from: alice_addr, nonce, fee: FEE, valid_until: None, action: TxAction::Name(action) };
+        node.submit_tx(Tx::sign(body, &alice, nonce == 0).unwrap()).unwrap()
+    };
+    let shown = |id: &eonproof_core::hash::Hash32| -> serde_json::Value { serde_json::from_str(&get(addr, &format!("/api/tx/{id}")).2).unwrap() };
+    let confirmed = |id: &eonproof_core::hash::Hash32| wait_for("the transaction to be shown in a block", || shown(id)["pending"] == false);
+    let balance = || node.account(alice_addr).unwrap().balance;
+
+    // A reservation does not pay the price, only what opening an account pays.
+    let salt = [9u8; 32];
+    let reserved = send(0, NameAction::Commit { commitment: commitment("glibx", &alice_addr, &salt) });
+    confirmed(&reserved);
+    assert_eq!(shown(&reserved)["price_coins"], serde_json::Value::Null);
+
+    // A tenth of the reward of 50. What was paid to reserve the name is part of it.
+    let since = node.status().unwrap().height;
+    wait_for("the reservation to be old enough", || node.status().unwrap().height >= since + COMMIT_MIN_AGE);
+    let registered = send(1, NameAction::Register { name: "glibx".into(), salt });
+    confirmed(&registered);
+    let tx = shown(&registered);
+    assert_eq!((tx["price_coins"].as_str(), tx["amount_coins"].as_str()), (Some("5"), None));
+    assert_eq!(balance(), 100 * COIN - 5 * COIN - 2 * FEE);
+
+    // Waiting, it has no block of its own to take the price from: it says what the next one would take.
+    node.client().set_mining(None, 1).unwrap();
+    let renewed = send(2, NameAction::Renew { name: "glibx".into() });
+    let tx = shown(&renewed);
+    assert_eq!((tx["pending"].as_bool(), tx["price_coins"].as_str()), (Some(true), Some("5")));
+    node.client().set_mining(Some(miner), 1).unwrap();
+    confirmed(&renewed);
+    assert_eq!(shown(&renewed)["price_coins"], "5");
+    assert_eq!(balance(), 100 * COIN - 10 * COIN - 3 * FEE);
+
+    // Handing it over costs the fee alone.
+    let given = send(3, NameAction::Transfer { name: "glibx".into(), to: Address([0x22; 32]) });
+    confirmed(&given);
+    assert_eq!(shown(&given)["price_coins"], serde_json::Value::Null);
+
+    stop.store(true, Ordering::SeqCst);
+    node.stop();
 }

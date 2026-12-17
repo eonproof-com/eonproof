@@ -43,6 +43,7 @@ use crate::rpc::{Handler, HttpRequest, Reply, format_coins, serve_http};
 use eonproof_core::block::Block;
 use eonproof_core::hash::Hash32;
 use eonproof_core::names::NameAction;
+use eonproof_core::params::ChainParams;
 use eonproof_core::sig::Address;
 use eonproof_core::codec::to_hex;
 use eonproof_core::tx::{Tx, TxAction, memo_text};
@@ -650,6 +651,7 @@ impl Explorer {
             // the sizes it reports for such a transaction are of what it kept.
             object.insert("signature_discarded".into(), json!(tx.signature.is_empty()));
             object.insert("registers_key".into(), json!(tx.auth_key.as_ref().map(|key| key.describe())));
+            object.insert("price_coins".into(), json!(name_price(&self.client.params, tx, block.header.height).map(format_coins)));
         }
         Page::Json(value)
     }
@@ -662,6 +664,7 @@ impl Explorer {
             Ok(None) => return Page::NotFound("no transaction with this id is known, confirmed or waiting".into()),
             Ok(Some(found)) => found,
         };
+        let Ok(status) = self.client.status() else { return Page::Unavailable };
         let mut value = tx_summary(&tx, 0, 0);
         if let Some(object) = value.as_object_mut() {
             object.insert("pending".into(), json!(true));
@@ -672,6 +675,8 @@ impl Explorer {
             object.insert("signature_bytes".into(), json!(tx.signature.len()));
             object.insert("signature_discarded".into(), json!(false));
             object.insert("registers_key".into(), json!(tx.auth_key.as_ref().map(|key| key.describe())));
+            // The price follows the block reward, so this is what the next block would take.
+            object.insert("price_coins".into(), json!(name_price(&self.client.params, &tx, status.height + 1).map(format_coins)));
         }
         Page::Json(value)
     }
@@ -1242,8 +1247,7 @@ impl Explorer {
                     let deposit = format_coins(self.client.params.account_charge_at(height));
                     fact(&mut body, "Paid to reserve", &format!("{deposit} EPROOF, which nobody can spend again. It comes off the price if the name is registered"));
                 }
-                if matches!(action, NameAction::Register { .. } | NameAction::Renew { .. }) {
-                    let paid = action.name().map_or(0, |name| eonproof_core::names::price(&self.client.params, name, height));
+                if let Some(paid) = name_price(&self.client.params, tx, height) {
                     let what = if matches!(action, NameAction::Register { .. }) { "Price of the name" } else { "Paid for the name" };
                     let less = if matches!(action, NameAction::Register { .. }) && self.client.params.account_charge_at(height) > 0 {
                         ". What was paid to reserve it is part of this"
@@ -1421,6 +1425,15 @@ fn tx_table<'a>(out: &mut String, txs: impl Iterator<Item = (Option<u64>, &'a Tx
 fn capitalised(text: &str) -> String {
     let mut letters = text.chars();
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}
+
+/// What a year of the name costs, for a transaction that registers or renews one in a block at
+/// `height`; nothing for any other. For a registration, what was paid to reserve the name is part of it.
+fn name_price(params: &ChainParams, tx: &Tx, height: u64) -> Option<u64> {
+    match &tx.body.action {
+        TxAction::Name(NameAction::Register { name, .. } | NameAction::Renew { name }) => Some(eonproof_core::names::price(params, name, height)),
+        _ => None,
+    }
 }
 
 /// A transaction as JSON, with the block that confirmed it.

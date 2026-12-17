@@ -74,6 +74,8 @@ export type TxDetail = Tx & {
   nonce: string;
   signature_bytes: number;
   registers_key: string | null;
+  /** What was paid for the name, besides the fee; null unless one is registered or renewed. Absent from older nodes. */
+  price_coins?: string | null;
 };
 
 export type Block = {
