@@ -384,7 +384,7 @@ function Payment({ tx, me, names, site, tip, onClose }: { tx: HistoryTx; me: str
           {tx.type === "rotate_key" && line("New key", tx.new_scheme ?? "")}
           {tx.name && line("Name", tx.name)}
           {(tx.type === "name_register" || tx.type === "name_renew") &&
-            line("Price", <span className="text-slate">The price of the name also left this account, and nobody can spend it again. It is not part of the fee shown here; an explorer shows the amount.</span>)}
+            line("Price", <span className="text-slate">The price of the name also left this account, and nobody can spend it again. It is not part of the fee shown here.</span>)}
           {line(
             "Fee",
             <span className="selectable tabular-nums">
