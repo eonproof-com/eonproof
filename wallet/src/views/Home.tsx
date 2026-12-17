@@ -285,12 +285,13 @@ function describe(tx: HistoryTx, me: string, names: Names): { title: string; det
     detail = `New key: ${tx.new_scheme ?? ""}`;
   } else if (tx.type === "name_commit") {
     // A reservation does not say which name: that is its purpose.
-    [title, detail, plain] = ["Name reserved", "The name shows once it is registered", true];
+    [title, detail, plain] = ["Name reserved", "The registration shows which name", true];
   } else if (tx.type === "name_register" || tx.type === "name_renew") {
     [title, detail, plain] = [tx.type === "name_register" ? "Name registered" : "Name renewed", tx.name ?? "", true];
   } else if (tx.type === "name_transfer") {
-    title = sent ? "Name given away" : "Name received";
-    detail = `${tx.name ?? "A name"} ${sent ? "to" : "from"} ${who(sent ? tx.to : tx.from)}`;
+    // The chain lets an owner hand a name to their own address; nothing changes hands then.
+    title = toSelf ? "Name kept" : sent ? "Name given away" : "Name received";
+    detail = toSelf ? `${tx.name ?? "A name"}, handed to this same account` : `${tx.name ?? "A name"} ${sent ? "to" : "from"} ${who(sent ? tx.to : tx.from)}`;
     plain = true;
   } else if (toSelf) {
     title = "Sent to yourself";
@@ -382,6 +383,8 @@ function Payment({ tx, me, names, site, tip, onClose }: { tx: HistoryTx; me: str
           {tx.to && line("To", address(tx.to))}
           {tx.type === "rotate_key" && line("New key", tx.new_scheme ?? "")}
           {tx.name && line("Name", tx.name)}
+          {(tx.type === "name_register" || tx.type === "name_renew") &&
+            line("Price", <span className="text-slate">The price of the name also left this account, and nobody can spend it again. It is not part of the fee shown here; an explorer shows the amount.</span>)}
           {line(
             "Fee",
             <span className="selectable tabular-nums">
