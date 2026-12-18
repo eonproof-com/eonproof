@@ -133,7 +133,9 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="border-b border-line bg-card">
+      {/* The bar keeps the same room for a scroll bar as the page under it, so the two line up in a narrow window too.
+          It never scrolls; hiding overflow is what lets it keep that room. */}
+      <header className="overflow-y-hidden border-b border-line bg-card [scrollbar-gutter:stable_both-edges]">
         <div className="mx-auto flex w-full max-w-4xl items-center gap-x-3 px-6 py-3">
           <Wordmark bar />
           <nav className="flex flex-1 shrink-0 gap-0.5" aria-label="Sections">
@@ -209,7 +211,7 @@ export default function App() {
         />
       )}
 
-      <footer className="border-t border-line bg-card">
+      <footer className="overflow-y-hidden border-t border-line bg-card [scrollbar-gutter:stable_both-edges]">
         <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-x-4 px-6 py-2 text-xs text-slate">
           <span className="font-semibold text-amber">Experimental · use at your own risk</span>
           {overview === null ? (
