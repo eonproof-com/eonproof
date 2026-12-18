@@ -34,7 +34,7 @@ export function Names({ me, onBack }: { me: string; onBack: () => void }) {
     <div className="space-y-10">
       <div>
         <Button variant="quiet" onClick={onBack}>
-          Back to settings
+          Back to tools
         </Button>
         <h1 className="mt-4 font-display text-2xl font-bold">Names</h1>
         <p className="mt-1 text-slate">

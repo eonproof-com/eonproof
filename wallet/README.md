@@ -147,7 +147,7 @@ wallet looks up the address the name leads to now, shows that address whole
 in the review, and pays the address. A name can change hands, so the review
 says so.
 
-Names, under Settings, registers one for the open account. The wallet first
+Names, under Tools, registers one for the open account. The wallet first
 reserves the name without showing it, then registers it a few blocks later,
 so nobody who sees the request can take the name first; the page follows
 this through, and picks it up again if the wallet was closed in between.
@@ -162,7 +162,7 @@ lead somewhere it does not.
 
 ## Signed messages
 
-Signed messages, under Settings, sign a piece of text with the account's key, to show
+Signed messages, under Tools, sign a piece of text with the account's key, to show
 that the address is yours without sending anything: for a proof of reserves,
 or to someone who asks "is this address really you?". Signing asks for the
 password. The result is a block of text to copy to whoever asked; they paste
@@ -173,7 +173,7 @@ never be turned into a payment. Shared accounts cannot sign messages yet.
 
 ## Stamp a file
 
-Stamp a file, under Settings, timestamps a document. Choose the file; the
+Stamp a file, under Tools, timestamps a document. Choose the file; the
 wallet works out its SHA-256 fingerprint on this computer and shows the fee.
 Stamping sends the smallest payment from the address to itself with the memo
 `stamp:` and the fingerprint, exactly as `eonproof stamp` does. Once a block

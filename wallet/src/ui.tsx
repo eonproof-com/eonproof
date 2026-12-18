@@ -166,12 +166,14 @@ export function Mark({ size = 28 }: { size?: number }) {
   );
 }
 
-export function Wordmark() {
+/** The mark and the name. `bar` is for the bar at the top of an open wallet, where room is short:
+ *  the word "wallet" is left out, and in a narrow window the name too, so that the tabs and Lock fit. */
+export function Wordmark({ bar = false }: { bar?: boolean }) {
   return (
-    <span className="flex items-baseline gap-2">
+    <span className="flex shrink-0 items-baseline gap-2">
       <Mark />
-      <span className="font-display text-2xl font-extrabold tracking-tight">Eonproof</span>
-      <span className="hidden text-sm text-slate min-[800px]:inline">wallet</span>
+      <span className={`font-display text-2xl font-extrabold tracking-tight ${bar ? "hidden min-[900px]:inline" : ""}`}>Eonproof</span>
+      {!bar && <span className="hidden text-sm text-slate min-[800px]:inline">wallet</span>}
     </span>
   );
 }

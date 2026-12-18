@@ -9,8 +9,9 @@ import { Send } from "./views/Send";
 import { Mine, MiningNote } from "./views/Mine";
 import { SettingsView } from "./views/Settings";
 import { Shared } from "./views/Shared";
+import { Tools } from "./views/Tools";
 
-type Tab = "home" | "send" | "receive" | "shared" | "mine" | "settings";
+type Tab = "home" | "send" | "receive" | "shared" | "mine" | "tools" | "settings";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "home", label: "Balance" },
@@ -18,6 +19,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "receive", label: "Receive" },
   { id: "shared", label: "Shared" },
   { id: "mine", label: "Mine" },
+  { id: "tools", label: "Tools" },
   { id: "settings", label: "Settings" },
 ];
 
@@ -133,7 +135,7 @@ export default function App() {
     <div className="flex h-full flex-col">
       <header className="border-b border-line bg-card">
         <div className="mx-auto flex w-full max-w-4xl items-center gap-x-3 px-6 py-3">
-          <Wordmark />
+          <Wordmark bar />
           <nav className="flex flex-1 shrink-0 gap-0.5" aria-label="Sections">
             {TABS.map((item) => (
               <button
@@ -178,6 +180,7 @@ export default function App() {
           {tab === "receive" && <Receive session={session} />}
           {tab === "shared" && <Shared key={session.address} overview={overview} />}
           {tab === "mine" && <Mine overview={overview} />}
+          {tab === "tools" && <Tools key={session.address} session={session} onSent={refresh} />}
           {tab === "settings" && <SettingsView session={session} overview={overview} onChanged={refresh} />}
         </div>
       </main>
