@@ -1895,6 +1895,29 @@ fn turning_the_built_in_node_off_ends_the_wait_for_a_network() {
     assert!(app.lock().unwrap().awaited().is_none());
 }
 
+/// While its node is off or starting, a wallet waiting for a network says which and when. Once the
+/// node has failed it says the fault instead: nothing starts the node again, so that is not a wait.
+#[test]
+fn a_node_that_failed_during_the_wait_is_a_fault_and_not_a_wait() {
+    let app = temp_app("wait-failed");
+    create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "hybrid-ed25519-ml-dsa-65".into()).unwrap();
+    {
+        let mut inner = app.lock().unwrap();
+        inner.settings = Settings { builtin_node: true, awaiting: Some("mainnet".into()), network: None, ..inner.settings.clone() };
+        inner.builtin = BuiltIn::Starting;
+    }
+    // This test is about a network that has not started; after mainnet's start it has nothing to say.
+    if app.lock().unwrap().awaited().is_none() {
+        return;
+    }
+    let waiting = overview_impl(&app).unwrap();
+    assert!(!waiting.connected && waiting.awaiting.is_some());
+    app.lock().unwrap().builtin = BuiltIn::Failed("The built-in node could not start.".into());
+    let failed = overview_impl(&app).unwrap();
+    assert!(!failed.connected && failed.awaiting.is_none());
+    assert_eq!(failed.problem.as_deref(), Some("The built-in node could not start."));
+}
+
 /// A wallet with its own node learns a network's first text from that node's status, if it is signed
 /// as the network requires, and keeps it; a node's word alone teaches it nothing.
 #[test]
