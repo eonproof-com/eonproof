@@ -1,7 +1,4 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Messages } from "./Messages";
-import { Names } from "./Names";
-import { Stamp } from "./Stamp";
 import {
   api,
   message,
@@ -33,9 +30,6 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
   const [moveTo, setMoveTo] = useState<NetworkChoice | null>(null);
   const [moving, setMoving] = useState(false);
   const [networkError, setNetworkError] = useState<string | null>(null);
-  const [messages, setMessages] = useState(false);
-  const [namesOpen, setNamesOpen] = useState(false);
-  const [stampOpen, setStampOpen] = useState(false);
 
   const load = (s: Settings) => {
     setSettings(s);
@@ -90,15 +84,27 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
   };
 
   if (!settings) return null;
-  if (messages) return <Messages me={session.address} onBack={() => setMessages(false)} />;
-  if (namesOpen) return <Names me={session.address} onBack={() => setNamesOpen(false)} />;
-  if (stampOpen) return <Stamp me={session.address} onBack={() => setStampOpen(false)} onSent={onChanged} />;
 
   return (
     <div className="space-y-8">
-      <h1 className="font-display text-2xl font-bold">Settings</h1>
+      <div>
+        <h1 className="font-display text-2xl font-bold">Settings</h1>
+        {/* The page is long; these lead to its parts. */}
+        <nav className="mt-3 flex flex-wrap gap-1.5" aria-label="Parts of this page">
+          {["This wallet", "Connection", "Network"].map((part) => (
+            <button
+              key={part}
+              type="button"
+              onClick={() => document.getElementById(`settings-${part.toLowerCase().replace(" ", "-")}`)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              className="rounded-full border border-line px-3 py-1 text-xs font-semibold text-slate hover:bg-tint/50 hover:text-ink"
+            >
+              {part}
+            </button>
+          ))}
+        </nav>
+      </div>
 
-      <section className="space-y-3">
+      <section id="settings-this-wallet" className="scroll-mt-4 space-y-3">
         <h2 className="font-display text-lg font-bold">This wallet</h2>
         <Card className="space-y-4 p-6 text-sm">
           <div>
@@ -107,33 +113,6 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
           </div>
           <KeyChange session={session} overview={overview} onChanged={onChanged} />
           <RecoveryPhrase session={session} />
-          <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
-            <div>
-              <p className="font-medium">Names</p>
-              <p className="text-slate">Register a short name on the chain that leads to this address, so people can pay it instead.</p>
-            </div>
-            <Button variant="quiet" onClick={() => setNamesOpen(true)}>
-              Open
-            </Button>
-          </div>
-          <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
-            <div>
-              <p className="font-medium">Signed messages</p>
-              <p className="text-slate">Show that this address is yours without sending anything, or check someone else&apos;s claim.</p>
-            </div>
-            <Button variant="quiet" onClick={() => setMessages(true)}>
-              Open
-            </Button>
-          </div>
-          <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
-            <div>
-              <p className="font-medium">Stamp a file</p>
-              <p className="text-slate">Put a file&apos;s fingerprint on the chain, to show later that it existed by now and that this address said so.</p>
-            </div>
-            <Button variant="quiet" onClick={() => setStampOpen(true)}>
-              Open
-            </Button>
-          </div>
           <div className="border-t border-line pt-4">
             <p className="text-slate">Wallet files are kept in</p>
             <p className="selectable font-mono text-xs break-all">{folder}</p>
@@ -149,7 +128,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
         </Card>
       </section>
 
-      <section className="space-y-3">
+      <section id="settings-connection" className="scroll-mt-4 space-y-3">
         <h2 className="font-display text-lg font-bold">Connection</h2>
         <Card className="p-6">
           <form onSubmit={save} className="space-y-5">
@@ -208,7 +187,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
         </Card>
       </section>
 
-      <section className="space-y-3">
+      <section id="settings-network" className="scroll-mt-4 space-y-3">
         <h2 className="font-display text-lg font-bold">Network</h2>
         <Card className="space-y-4 p-6 text-sm">
           <div className="space-y-2">

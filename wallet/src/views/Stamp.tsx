@@ -58,7 +58,7 @@ export function Stamp({ me, onBack, onSent }: { me: string; onBack: () => void; 
     <div className="space-y-8">
       <div>
         <Button variant="quiet" onClick={onBack}>
-          Back to settings
+          Back to tools
         </Button>
         <h1 className="mt-4 font-display text-2xl font-bold">Stamp a file</h1>
         <p className="mt-1 text-slate">
