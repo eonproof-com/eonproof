@@ -23,7 +23,8 @@ export function Waiting({ overview, names, me, onListed }: { overview: Overview 
   // Asked again whenever the count or the chain moves: that is when the list can have changed.
   useEffect(() => {
     if (pending > 0) refresh();
-    else setList([]);
+    // The answer is forgotten with the list, or a count that came back to the same number would pass for answered.
+    else (setList([]), setAnsweredFor(null));
   }, [pending, height, refresh]);
 
   // The balance card says that something is waiting only for what this list does not show, and only once that is
