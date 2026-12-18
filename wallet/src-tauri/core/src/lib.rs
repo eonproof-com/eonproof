@@ -1745,7 +1745,10 @@ pub fn overview_impl(app: &App) -> Reply<Overview> {
             Ok(node) => (address, node, inner.explorer()),
             // The built-in node is not up (yet): say so on the balance screen.
             Err(problem) if inner.settings.builtin_node => {
-                let awaiting = inner.awaited().map(|known| Awaiting { title: known.title, starts: known.start_time() });
+                // A node that failed during the wait is a fault, not a wait: nothing starts it again by itself,
+                // so it is shown as the problem it is and not as a countdown.
+                let failed = matches!(inner.builtin, BuiltIn::Failed(_));
+                let awaiting = inner.awaited().filter(|_| !failed).map(|known| Awaiting { title: known.title, starts: known.start_time() });
                 return Ok(Overview { awaiting, ..Overview::offline(problem) });
             }
             Err(problem) => return Err(problem),
