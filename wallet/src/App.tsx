@@ -171,7 +171,9 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 overflow-y-auto">
+      {/* Room for the scroll bar is kept on both sides whether or not a page needs one, so that the
+          content stays under the bar above and does not jump sideways between a short page and a long one. */}
+      <main className="flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges]">
         <div className="mx-auto w-full max-w-4xl px-6 py-8">
           {tab === "home" && <Home session={session} overview={overview} go={setTab} />}
           {tab === "send" && <Send key={session.address} me={session.address} overview={overview} onSent={refresh} go={setTab} />}
