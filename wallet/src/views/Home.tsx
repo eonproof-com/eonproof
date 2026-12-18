@@ -1,13 +1,15 @@
 import type { Tab } from "../App";
 import { api, coins, group, shorten, TICKER, when, type HistoryTx, type Overview, type Session } from "../api";
 import { useEffect, useState } from "react";
-import { AddressBlock, Alert, Button, Card, CopyButton, SchemeBadge } from "../ui";
+import { AddressBlock, Alert, Button, Card, CopyButton } from "../ui";
 import { useNames, type Names } from "./Contacts";
 import { Waiting } from "./Waiting";
 
 export function Home({ session, overview, go }: { session: Session; overview: Overview | null; go: (tab: Tab) => void }) {
   const offline = overview !== null && !overview.connected;
   const [shown, setShown] = useState<HistoryTx | null>(null);
+  // How many waiting payments the section below lists. The card mentions a wait only for what is not listed there.
+  const [listed, setListed] = useState(0);
   const { names } = useNames(session.address);
 
   // Waiting for a network to start: there is no balance and no history to show, only when it starts.
@@ -56,7 +58,7 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
           {overview?.connected ? <Balance amount={overview.balance} /> : "–"}
           <span className="ml-3 text-xl font-semibold text-slate">{TICKER}</span>
         </p>
-        {overview?.connected && overview.pending > 0 && (
+        {overview?.connected && overview.pending > listed && (
           <p className="mt-2 text-sm text-amber">
             {overview.pending === 1 ? "1 payment is" : `${overview.pending} payments are`} waiting for a block. The
             balance updates when {overview.pending === 1 ? "it is" : "they are"} confirmed.
@@ -82,13 +84,9 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
             </ExplorerLink>
           )}
         </div>
-        <div className="mt-6 border-t border-line pt-4 text-sm">
-          <span className="text-slate">Signs with </span>
-          <SchemeBadge name={session.scheme} />
-        </div>
       </Card>
 
-      <Waiting overview={overview} names={names} me={session.address} />
+      <Waiting overview={overview} names={names} me={session.address} onListed={setListed} />
 
       <section>
         <h2 className="mb-3 font-display text-lg font-bold">Activity</h2>
@@ -316,8 +314,8 @@ function Row({ tx, me, names, onOpen }: { tx: HistoryTx; me: string; names: Name
       <button type="button" onClick={onOpen} className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left hover:bg-tint/50">
         <div className="min-w-0">
           <div className="font-semibold">{title}</div>
-          <div className={`truncate text-xs text-slate ${named ? "" : "font-mono"}`}>{detail}</div>
-          {tx.type === "transfer" && tx.memo && <div className="truncate text-xs text-slate">Memo: {tx.memo}</div>}
+          <div className={`truncate text-sm text-slate ${named ? "" : "font-mono"}`}>{detail}</div>
+          {tx.type === "transfer" && tx.memo && <div className="truncate text-sm text-slate">Memo: {tx.memo}</div>}
         </div>
         <div className="shrink-0 text-right">
           {amount && (
@@ -325,7 +323,7 @@ function Row({ tx, me, names, onOpen }: { tx: HistoryTx; me: string; names: Name
               {amount} <span className="font-sans text-xs font-normal text-slate">{TICKER}</span>
             </div>
           )}
-          <div className="text-xs text-slate">
+          <div className="text-[13px] text-slate">
             {when(tx.timestamp)} · block {group(tx.block_height)}
             {sent && ` · fee ${tx.fee_coins}`}
           </div>
