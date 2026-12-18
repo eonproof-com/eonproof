@@ -8,8 +8,8 @@ import { Waiting } from "./Waiting";
 export function Home({ session, overview, go }: { session: Session; overview: Overview | null; go: (tab: Tab) => void }) {
   const offline = overview !== null && !overview.connected;
   const [shown, setShown] = useState<HistoryTx | null>(null);
-  // How many waiting payments the section below lists. The card mentions a wait only for what is not listed there.
-  const [listed, setListed] = useState(0);
+  // How many waiting payments the section below lists, once it knows. The card mentions a wait only for what is not listed there.
+  const [listed, setListed] = useState<number | null>(null);
   const { names } = useNames(session.address);
 
   // Waiting for a network to start: there is no balance and no history to show, only when it starts.
@@ -58,10 +58,14 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
           {overview?.connected ? <Balance amount={overview.balance} /> : "–"}
           <span className="ml-3 text-xl font-semibold text-slate">{TICKER}</span>
         </p>
-        {overview?.connected && overview.pending > listed && (
+        {overview?.connected && listed !== null && overview.pending > listed && (
           <p className="mt-2 text-sm text-amber">
-            {overview.pending === 1 ? "1 payment is" : `${overview.pending} payments are`} waiting for a block. The
-            balance updates when {overview.pending === 1 ? "it is" : "they are"} confirmed.
+            {listed > 0
+              ? // The section below lists the others; only the rest is said here.
+                `${overview.pending - listed} more ${overview.pending - listed === 1 ? "is" : "are"} waiting for a block, sent from elsewhere or not a payment.`
+              : `${overview.pending === 1 ? "1 payment is" : `${overview.pending} payments are`} waiting for a block. The balance updates when ${
+                  overview.pending === 1 ? "it is" : "they are"
+                } confirmed.`}
           </p>
         )}
         {overview?.connected && overview.maturing_rewards > 0 && (
