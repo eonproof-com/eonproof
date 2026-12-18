@@ -5,28 +5,40 @@ import type { Names } from "./Contacts";
 
 /** Payments sent from this device that no block has taken yet. Each can still
  *  be replaced: by itself at a higher fee, or by a payment to this account. */
-export function Waiting({ overview, names, me }: { overview: Overview | null; names: Names; me: string }) {
+export function Waiting({ overview, names, me, onListed }: { overview: Overview | null; names: Names; me: string; onListed?: (count: number | null) => void }) {
   const [list, setList] = useState<WaitingPayment[]>([]);
   const [acting, setActing] = useState<{ payment: WaitingPayment; cancel: boolean } | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const pending = overview?.connected ? overview.pending : 0;
   const height = overview?.connected ? overview.height : 0;
 
+  // The count the list was last asked for. Until the list has been answered for the present count,
+  // nobody knows how much of what waits it shows.
+  const [answeredFor, setAnsweredFor] = useState<number | null>(null);
+
   const refresh = useCallback(() => {
-    api.waiting().then(setList, () => setList([]));
-  }, []);
+    const settle = (found: WaitingPayment[]) => (setList(found), setAnsweredFor(pending));
+    api.waiting().then(settle, () => settle([]));
+  }, [pending]);
   // Asked again whenever the count or the chain moves: that is when the list can have changed.
   useEffect(() => {
     if (pending > 0) refresh();
-    else setList([]);
+    // The answer is forgotten with the list, or a count that came back to the same number would pass for answered.
+    else (setList([]), setAnsweredFor(null));
   }, [pending, height, refresh]);
+
+  // The balance card says that something is waiting only for what this list does not show, and only once that is
+  // known: a line that appeared for the length of one request and then went would move the page for nothing.
+  const listed = pending === 0 ? 0 : answeredFor === pending ? list.length : null;
+  useEffect(() => onListed?.(listed), [listed, onListed]);
 
   if (list.length === 0 && !done) return null;
   return (
     <section>
       <h2 className="mb-1 font-display text-lg font-bold">Waiting for a block</h2>
       <p className="mb-3 max-w-2xl text-sm text-slate">
-        Sent, but not confirmed. Until a block includes a payment you can raise its fee to have it taken sooner, or cancel it.
+        Sent, but not confirmed; the balance updates when a block includes a payment. Until then you can raise its fee to have it taken
+        sooner, or cancel it.
       </p>
       {done && (
         <div className="mb-3">
@@ -47,10 +59,10 @@ export function Waiting({ overview, names, me }: { overview: Overview | null; na
                       </span>
                     )}
                   </div>
-                  <div className={`truncate text-xs text-slate ${p.cancels || names.has(p.to) ? "" : "font-mono"}`}>
+                  <div className={`truncate text-sm text-slate ${p.cancels || names.has(p.to) ? "" : "font-mono"}`}>
                     {p.cancels ? "A payment to this account stands in its place; only the fee is spent" : `To ${names.get(p.to) ?? shorten(p.to, 12, 8)}`}
                   </div>
-                  <div className="text-xs text-slate">
+                  <div className="text-[13px] text-slate">
                     Fee {p.fee}
                     {p.blocks_left !== null && ` · ${left(p.blocks_left, overview?.block_time_secs ?? 0)}`}
                   </div>

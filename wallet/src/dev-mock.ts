@@ -203,7 +203,7 @@ mockIPC(async (command, args) => {
       if (awaiting) return { connected: false, problem: "Eonproof has not started yet. The wallet is waiting and will connect by itself when it does.", awaiting: { title: "Eonproof", starts: MAINNET_STARTS } };
       return {
         awaiting: null,
-        connected: true, problem: null, found_accounts: [], balance: "1284.49994543", pending: 1, network: "Testnet", network_test: true, chain_tag: "EPT1", explorer_site: "explorer.testnet.eonproof.com", maturing: "3120", maturing_rewards: 312, unlock_in_blocks: 188, block_time_secs: 120, height: 48211, peers: 6, chain_id: 2005440426, light: false, behind: false,
+        connected: true, problem: null, found_accounts: [], balance: "1284.49994543", pending: new URLSearchParams(window.location.search).get("waiting") === "more" ? 3 : 2, network: "Testnet", network_test: true, chain_tag: "EPT1", explorer_site: "explorer.testnet.eonproof.com", maturing: "3120", maturing_rewards: 312, unlock_in_blocks: 188, block_time_secs: 120, height: 48211, peers: 6, chain_id: 2005440426, light: false, behind: false,
         genesis: "5e97806f55486abe", chain_scheme: session.scheme, key_missing: false, key_change: "none", new_scheme: null,
         history: [
           { id: "a1".repeat(32), type: "transfer", from: friend, to: address, amount_coins: "250", new_scheme: null, fee_coins: "0.00003541", block_height: 48190, timestamp: now - 2400 },
