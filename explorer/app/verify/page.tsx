@@ -16,7 +16,7 @@ export default function VerifyPage() {
       <h2 className="mt-12 mb-3 font-display text-xl font-bold">Signing a message</h2>
       <div className="max-w-2xl space-y-3 text-slate">
         <p>
-          In the wallet, open Settings and then Signed messages, write the text and copy the result. From the command line:
+          In the wallet, open Tools and then Signed messages, write the text and copy the result. From the command line:
         </p>
         <pre className="selectable overflow-x-auto rounded-lg border border-line bg-card px-4 py-3 font-mono text-sm text-ink">eonproof sign-message --wallet my.json --message &quot;It is me&quot;</pre>
         <p>

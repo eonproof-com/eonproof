@@ -135,7 +135,7 @@ export default function App() {
     <div className="flex h-full flex-col">
       <header className="border-b border-line bg-card">
         <div className="mx-auto flex w-full max-w-4xl items-center gap-x-3 px-6 py-3">
-          <Wordmark />
+          <Wordmark bar />
           <nav className="flex flex-1 shrink-0 gap-0.5" aria-label="Sections">
             {TABS.map((item) => (
               <button
