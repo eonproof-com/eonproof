@@ -1906,15 +1906,29 @@ fn a_node_that_failed_during_the_wait_is_a_fault_and_not_a_wait() {
         inner.settings = Settings { builtin_node: true, awaiting: Some("mainnet".into()), network: None, ..inner.settings.clone() };
         inner.builtin = BuiltIn::Starting;
     }
-    // This test is about a network that has not started; after mainnet's start it has nothing to say.
+    // Whatever the error's words, a failed node is not one that is starting; and one that is, is.
+    {
+        let mut inner = app.lock().unwrap();
+        inner.settings = Settings { awaiting: None, ..inner.settings.clone() };
+    }
+    let starting = overview_impl(&app).unwrap();
+    assert!(starting.starting && starting.problem.as_deref() == Some(NODE_STARTING));
+    app.lock().unwrap().builtin = BuiltIn::Failed("The built-in node could not start: error starting the listener".into());
+    assert!(!overview_impl(&app).unwrap().starting);
+    {
+        let mut inner = app.lock().unwrap();
+        inner.settings = Settings { awaiting: Some("mainnet".into()), ..inner.settings.clone() };
+        inner.builtin = BuiltIn::Starting;
+    }
+    // The rest is about a network that has not started; after mainnet's start it has nothing to say.
     if app.lock().unwrap().awaited().is_none() {
         return;
     }
     let waiting = overview_impl(&app).unwrap();
-    assert!(!waiting.connected && waiting.awaiting.is_some());
+    assert!(!waiting.connected && waiting.awaiting.is_some() && waiting.starting);
     app.lock().unwrap().builtin = BuiltIn::Failed("The built-in node could not start.".into());
     let failed = overview_impl(&app).unwrap();
-    assert!(!failed.connected && failed.awaiting.is_none());
+    assert!(!failed.connected && failed.awaiting.is_none() && !failed.starting);
     assert_eq!(failed.problem.as_deref(), Some("The built-in node could not start."));
 }
 
