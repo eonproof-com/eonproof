@@ -235,7 +235,7 @@ export default function App() {
                 {overview.chain_tag ? ` · ${overview.chain_tag}` : ` · chain id ${overview.chain_id}`}
               </span>
             </>
-          ) : overview.awaiting || overview.problem?.includes("starting") || overview.problem?.includes("fetching") ? (
+          ) : overview.starting ? (
             // A wait that ends by itself is not a fault, and is not shown in a fault's colour.
             <span className="flex items-center gap-1.5 text-amber">
               <i className="h-2 w-2 rounded-full bg-amber" /> {overview.problem}

@@ -1653,6 +1653,10 @@ pub struct Overview {
     found_accounts: Vec<String>,
     /// Set while the wallet waits for a network to start: what it is called and when it starts.
     awaiting: Option<Awaiting>,
+    /// True while there is no connection because the built-in node is on its way up: starting, waiting
+    /// for a network to start, or in light mode with no block header yet. That ends by itself; any other missing connection is a fault. The screens
+    /// go by this and not by the words of `problem`.
+    starting: bool,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -1690,6 +1694,7 @@ impl Overview {
             behind: false,
             found_accounts: Vec::new(),
             awaiting: None,
+            starting: false,
         }
     }
 }
@@ -1749,7 +1754,7 @@ pub fn overview_impl(app: &App) -> Reply<Overview> {
                 // so it is shown as the problem it is and not as a countdown.
                 let failed = matches!(inner.builtin, BuiltIn::Failed(_));
                 let awaiting = inner.awaited().filter(|_| !failed).map(|known| Awaiting { title: known.title, starts: known.start_time() });
-                return Ok(Overview { awaiting, ..Overview::offline(problem) });
+                return Ok(Overview { awaiting, starting: !failed, ..Overview::offline(problem) });
             }
             Err(problem) => return Err(problem),
         }
@@ -1776,7 +1781,12 @@ pub fn overview_impl(app: &App) -> Reply<Overview> {
     let account = match client::call(node, "GET", &format!("/account/{address}"), "") {
         Ok(account) => account,
         // In light mode there is no balance until the headers are in and a server has proved it.
-        Err(problem) if light => return Ok(Overview::offline(problem)),
+        // With no header yet the wallet is still fetching them, which ends by itself; with headers in,
+        // a balance that cannot be proved is a fault.
+        Err(problem) if light => {
+            let starting = status["height"].as_u64().unwrap_or(0) == 0;
+            return Ok(Overview { starting, ..Overview::offline(problem) });
+        }
         Err(problem) => return Err(problem),
     };
     let behind = light && tip_is_old(&status, eonproof::node::unix_now());
@@ -1802,6 +1812,7 @@ pub fn overview_impl(app: &App) -> Reply<Overview> {
     };
     Ok(Overview {
         awaiting: None,
+        starting: false,
         connected: true,
         problem: None,
         balance: account["balance_coins"].as_str().unwrap_or("0").to_string(),

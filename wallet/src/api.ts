@@ -108,6 +108,8 @@ export type Overview = {
   found_accounts: string[];
   /** Set while the wallet waits for a network to start: its name and its start time (seconds since 1970). */
   awaiting: { title: string; starts: number } | null;
+  /** True while there is no connection because the built-in node is on its way up. It ends by itself; anything else is a fault. */
+  starting: boolean;
 };
 
 export type Quote = {
