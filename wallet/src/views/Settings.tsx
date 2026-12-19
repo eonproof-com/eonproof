@@ -85,6 +85,8 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
 
   if (!settings) return null;
 
+  // The built-in node is not up and is not on its way up either: a fault to show, not a "Connecting…".
+  const stopped = !!overview && !overview.connected && !overview.awaiting && !!overview.problem && !/starting|fetching/.test(overview.problem);
   return (
     <div className="space-y-8">
       <div>
@@ -218,7 +220,12 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
               <Alert tone="caution">
                 Your addresses and keys stay the same. Balances and history are separate on each network, and mining stops.
                 {moveTo.starts !== null
-                  ? ahead(moveTo.starts)
+                  ? !settings.builtin_node
+                    ? // Waiting and fetching are the built-in node's work; without it the move is refused, and is not promised here.
+                      ahead(moveTo.starts)
+                      ? ` ${moveTo.title} has not started. With the built-in node off the wallet cannot wait for it: turn the built-in node on first, or come back once it has started.`
+                      : ` This wallet does not have ${moveTo.title}'s first block yet, and fetches it only with the built-in node on. Turn it on first.`
+                    : ahead(moveTo.starts)
                     ? ` ${moveTo.title} has not started: the wallet will wait and connect by itself when it does, and until then it shows no balance. You can switch back at any time.`
                     : ` The wallet will fetch ${moveTo.title}'s first block and then connect.`
                   : settings.builtin_node
@@ -245,8 +252,11 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
                   ? `${overview.network}${overview.chain_tag ? ` · ${overview.chain_tag}` : ""}`
                   : overview?.awaiting
                     ? `Waiting for ${overview.awaiting.title} to start`
-                    : "Connecting…"}
+                    : stopped
+                      ? "Not connected"
+                      : "Connecting…"}
               </p>
+              {stopped && <p className="text-danger">{overview?.problem}</p>}
               <p className="text-slate">
                 The built-in node joins this network and the wallet signs for no other.
                 {overview?.connected && overview.network_test && " Its coins have no value."}

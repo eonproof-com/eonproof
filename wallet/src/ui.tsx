@@ -172,7 +172,7 @@ export function Wordmark({ bar = false }: { bar?: boolean }) {
   return (
     <span className="flex shrink-0 items-baseline gap-2">
       <Mark />
-      <span className={`font-display text-2xl font-extrabold tracking-tight ${bar ? "hidden min-[900px]:inline" : ""}`}>Eonproof</span>
+      <span className={`font-display text-2xl font-extrabold tracking-tight ${bar ? "hidden min-[940px]:inline" : ""}`}>Eonproof</span>
       {!bar && <span className="hidden text-sm text-slate min-[800px]:inline">wallet</span>}
     </span>
   );
