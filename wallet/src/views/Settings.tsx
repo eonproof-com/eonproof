@@ -86,7 +86,7 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
   if (!settings) return null;
 
   // The built-in node is not up and is not on its way up either: a fault to show, not a "Connecting…".
-  const stopped = !!overview && !overview.connected && !overview.awaiting && !!overview.problem && !/starting|fetching/.test(overview.problem);
+  const stopped = !!overview && !overview.connected && !overview.starting && !!overview.problem;
   return (
     <div className="space-y-8">
       <div>
